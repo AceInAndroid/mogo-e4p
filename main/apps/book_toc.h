@@ -19,6 +19,14 @@
 #define BOOK_TOC_JUMP_CANCEL (-8)
 #define BOOK_TOC_JUMP_CONFIRM (-9)
 #define BOOK_TOC_JUMP_TRACK (-10)
+#define BOOK_TOC_PAGE_JUMP (-11)
+#define BOOK_TOC_JUMP_DEC (-12)
+#define BOOK_TOC_JUMP_INC (-13)
+
+typedef enum {
+    BOOK_TOC_JUMP_MODE_PROGRESS = 0, ///< 跳到全书阅读进度 / Jump to whole-book reading progress
+    BOOK_TOC_JUMP_MODE_TOC = 1,      ///< 跳到目录分页位置 / Jump to a TOC listing page
+} book_toc_jump_mode_t;
 
 int book_toc_pages(size_t chapters);
 int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters);
@@ -27,5 +35,8 @@ int book_toc_jump_percent(uint16_t x);
 int book_toc_page_from_percent(int percent, int pages);
 EpdRect book_toc_row_rect(int row);
 void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
-                     size_t current, int page, const char *message);
-void book_toc_render_jump(uint8_t *fb, size_t chapters, int percent);
+                     size_t current, int page, unsigned reading_percent,
+                     const char *message);
+void book_toc_render_jump(uint8_t *fb, book_toc_jump_mode_t mode,
+                          size_t chapters, int percent,
+                          const char *preview_label, const char *preview_title);

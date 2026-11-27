@@ -34,10 +34,15 @@ size_t book_epub_chapter_count(const book_epub_t *book);
 size_t book_epub_navigation_count(book_epub_t *book);
 size_t book_epub_navigation_chapter(book_epub_t *book, size_t position);
 esp_err_t book_epub_navigation_title(book_epub_t *book, size_t position, char *buf, size_t cap);
+/// 仅读取已在内存中的目录标题，不解压 ZIP；未缓存返回 ESP_ERR_NOT_FOUND。
+/// Read an already-cached navigation title without inflating ZIP entries; return ESP_ERR_NOT_FOUND when uncached.
+esp_err_t book_epub_navigation_title_cached(book_epub_t *book, size_t position, char *buf, size_t cap);
 const char *book_epub_navigation_anchor(book_epub_t *book, size_t position);
 size_t book_epub_navigation_source_offset(book_epub_t *book, size_t position);
 /// 复制 UTF-8 标题，容量不足报错而不截断。/ Copy a UTF-8 title; report insufficient capacity instead of truncating.
 esp_err_t book_epub_chapter_title(book_epub_t *book, size_t index, char *buf, size_t cap);
+/// 仅复制已缓存的章节标题，不读取未解析的 ZIP 条目。/ Copy an already-cached chapter title without reading unparsed ZIP entries.
+esp_err_t book_epub_chapter_title_cached(const book_epub_t *book, size_t index, char *buf, size_t cap);
 /// 复制该章容器文件名（不含目录）；正文内链靠它判断目标是否在本章。
 /// Copy the chapter's container file name without its directory; body links use it to decide
 /// whether the target lives in this chapter.

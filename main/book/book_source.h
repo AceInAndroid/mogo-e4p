@@ -37,6 +37,8 @@ size_t book_chapter_count(void);
 size_t book_navigation_count(void);
 size_t book_navigation_chapter(size_t position);
 esp_err_t book_navigation_title(size_t position, char *buf, size_t cap);
+/// 仅读取已在内存中的目录标题，不触发磁盘读取。/ Read an already-cached navigation title without disk I/O.
+esp_err_t book_navigation_title_cached(size_t position, char *buf, size_t cap);
 const char *book_navigation_anchor(size_t position);
 /// 目录目标偏移；TXT 的逻辑目录返回 Part 内 UTF-8 偏移。/ TOC target offset; logical TXT entries use UTF-8 bytes within a Part.
 size_t book_navigation_source_offset(size_t position);
@@ -45,6 +47,8 @@ size_t book_navigation_source_offset(size_t position);
 bool book_navigation_txt_position(size_t chapter, size_t text_offset, size_t *position);
 /// 复制 UTF-8 标题，空间不足返回错误。/ Copy a UTF-8 title, failing if capacity is insufficient.
 esp_err_t book_chapter_title(size_t i, char *buf, size_t cap);
+/// 仅复制已在内存中的章节标题，不触发磁盘读取。/ Copy an already-cached chapter title without disk I/O.
+esp_err_t book_chapter_title_cached(size_t i, char *buf, size_t cap);
 /// 复制该章在容器里的文件名（不含目录）；用于判断正文链接是否指向本章。
 /// Copy the chapter's container file name without its directory; body links use it to tell
 /// whether a target lives in this chapter.

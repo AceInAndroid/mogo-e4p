@@ -247,6 +247,10 @@ int main(int argc, char **argv) {
             }
             html_text_free(&blocks);
             assert(book_chapter_title(i, title, sizeof(title)) == ESP_OK);
+            char cached[256] = {0};
+            if (title[0]) {
+                assert(book_chapter_title_cached(i, cached, sizeof(cached)) == ESP_OK && !strcmp(cached, title));
+            }
             sum += len; free(out);
         }
         printf("fixture %s: %zu chapters, %zu UTF-8 bytes\n", argv[a], book_chapter_count(), sum);

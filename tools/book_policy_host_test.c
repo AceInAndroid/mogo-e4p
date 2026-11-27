@@ -17,6 +17,34 @@ int main(void) {
     assert(book_position_bytes(100, 200, 150, 100) == 200);
     assert(book_position_bytes(100, 200, 0, 0) == 100);
     assert(book_position_bytes(0, UINT32_MAX, UINT32_MAX, UINT32_MAX) == UINT32_MAX);
+    // 百分比反算字节与章内 UTF-8 偏移：覆盖边界、极小文件、防溢出及与正算的一致性。
+    // Percentage-to-byte and byte-to-UTF-8-offset inversions: boundaries, tiny files, overflow safety and round-trips.
+    assert(book_percent_to_bytes(0, 50) == 0);
+    assert(book_percent_to_bytes(100000, 0) == 0);
+    assert(book_percent_to_bytes(100000, 1) == 1000);
+    assert(book_percent_to_bytes(100000, 50) == 50000);
+    assert(book_percent_to_bytes(100000, 99) == 99000);
+    assert(book_percent_to_bytes(100000, 100) == 100000);
+    assert(book_percent_to_bytes(100000, 120) == 100000);
+    assert(book_percent_to_bytes(100001, 50) == 50001);
+    assert((uint64_t)book_percent_to_bytes(100001, 50) * 100 / 100001 == 50);
+    assert(book_percent_to_bytes(50, 99) == 49);
+    assert(book_percent_to_bytes(1, 50) == 0);
+    assert(book_percent_to_bytes(UINT32_MAX, 99) < UINT32_MAX);
+    assert(book_percent_to_bytes(UINT32_MAX, 100) == UINT32_MAX);
+    assert(book_offset_from_bytes(100, 200, 100, 300) == 0);
+    assert(book_offset_from_bytes(100, 200, 150, 300) == 150);
+    assert(book_offset_from_bytes(100, 200, 200, 300) == 300);
+    assert(book_offset_from_bytes(100, 200, 250, 300) == 300);
+    assert(book_offset_from_bytes(100, 100, 100, 300) == 0);
+    assert(book_offset_from_bytes(100, 200, 150, 0) == 0);
+    assert(book_offset_from_bytes(0, UINT32_MAX, UINT32_MAX / 2, 100000) == 49999);
+    for (unsigned pct = 0; pct <= 100; ++pct) {
+        uint32_t b = book_percent_to_bytes(40000, pct);
+        size_t off = book_offset_from_bytes(0, 40000, b, 60000);
+        uint32_t back = book_position_bytes(0, 40000, off, 60000);
+        assert((unsigned)((uint64_t)back * 100 / 40000) == pct);
+    }
     book_shake_gate_t g = {0};
     // 任意持机角度先锚定基线；一次向右甩动在 +250mg 上穿沿翻下一页，同向后续帧不重复触发。
     // Anchor at any holding angle first; one right swing turns forward on the +250mg crossing

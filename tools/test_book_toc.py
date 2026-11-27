@@ -60,15 +60,25 @@ HARNESS = r'''
 static int cards;
 static int labels;
 static int large_titles,skip_labels,jump_summary,borders,pager_labels,jump_labels;
+static int progress_titles,toc_modal_titles,step_labels,current_badges,selected_dots;
 static size_t nav_shift,seen_sources[8];
 static int seen_count;
-static int title_fits,title_draws,selected_titles,white_titles;
+static int title_fits,title_draws,white_titles,gray_cards;
 void epd_fill_rect(EpdRect rect,uint8_t color,uint8_t *fb){(void)rect;(void)color;(void)fb;}
 void ui_fill_rect_fast(EpdRect rect,uint8_t color,uint8_t *fb){epd_fill_rect(rect,color,fb);}
-void epd_fill_circle(int x,int y,int radius,uint8_t color,uint8_t *fb){(void)x;(void)y;(void)radius;(void)color;(void)fb;}
+void epd_fill_circle(int x,int y,int radius,uint8_t color,uint8_t *fb){
+    (void)fb;
+    if(color==UI_GRAY_BLACK){assert(radius==8 && x==TOC_RIGHT-34 && y>=TOC_ROW_TOP);selected_dots++;}
+}
 void epd_draw_circle(int x,int y,int radius,uint8_t color,uint8_t *fb){(void)x;(void)y;(void)radius;(void)color;(void)fb;}
 void ui_clear_page(uint8_t *fb){(void)fb;}
-void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){(void)fb;(void)r;(void)radius;(void)gray;cards++;}
+void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
+    (void)fb;(void)radius;
+    // 仅允许轨道(高 8px)和实黑确认键(0x40)使用非白填充；目录行、页码胶囊与预览卡全部纯白。
+    // Only the 8px slider track and solid-black Confirm button use non-white fills; rows, pager pills and preview cards stay pure white.
+    if(gray!=UI_GRAY_WHITE && !(r.height==8 && (gray==0x80 || gray==0x40)) && !(r.y==850 && gray==0x40)) gray_cards++;
+    cards++;
+}
 void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){(void)fb;(void)r;(void)radius;assert(gray<=0x60);borders++;}
 void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFlags align,bool inverse){
     (void)fb;(void)x;(void)y;(void)px;(void)align;(void)inverse;
@@ -76,7 +86,11 @@ void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontF
     if(px==30) large_titles++;
     if(strstr(text,"10页")){assert(px>=24);skip_labels++;}
     if(strstr(text,"上页")||strstr(text,"下页")){assert(px>=26);pager_labels++;}
-    if(strstr(text,"按百分比跳转")){assert(px>=28);jump_labels++;}
+    if(strstr(text,"进度跳转")){assert(px>=28);jump_labels++;}
+    if(strstr(text,"跳到阅读进度")) progress_titles++;
+    if(strstr(text,"跳到目录位置")) toc_modal_titles++;
+    if(!strcmp(text,"−")||!strcmp(text,"+")) step_labels++;
+    if(!strcmp(text,"当前")) current_badges++;
     if(strstr(text,"第 99～105 节")) jump_summary++;
     labels++;
 }
@@ -89,8 +103,8 @@ int ui_text_title_fit(char *text,int px,int width,const char *sample){
 }
 void ui_text_title_background_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *sample,enum EpdFontFlags align,uint8_t background){
     assert(title_fits==title_draws+1&&strstr(sample,text)==sample);++title_draws;
-    if(px==30){assert(background==0xc0||background==255);selected_titles+=background==0xc0;white_titles+=background==255;}
-    else assert(background==0xe0);
+    assert(background==UI_GRAY_WHITE);
+    if(px==30) white_titles++;
     ui_text_fixed(fb,x,y,px,text,align,false);
 }
 EpdRect ui_inset_rect(EpdRect r,int d){return (EpdRect){r.x+d,r.y+d,r.width-2*d,r.height-2*d};}
@@ -116,8 +130,11 @@ int main(void){
     assert(book_toc_hit(600,1060,0,8)==BOOK_TOC_SKIP_NEXT);
     assert(book_toc_hit(98,1060,0,80)==BOOK_TOC_SKIP_PREV);
     assert(book_toc_hit(190,1060,0,80)==BOOK_TOC_PREV);
+    assert(book_toc_hit(340,1060,0,80)==BOOK_TOC_PAGE_JUMP);
     assert(book_toc_hit(480,1060,0,80)==BOOK_TOC_NEXT);
     assert(book_toc_hit(320,1130,0,80)==BOOK_TOC_JUMP);
+    assert(book_toc_jump_hit(120,540)==BOOK_TOC_JUMP_DEC);
+    assert(book_toc_jump_hit(550,540)==BOOK_TOC_JUMP_INC);
     assert(book_toc_jump_hit(120,880)==BOOK_TOC_JUMP_CANCEL);
     assert(book_toc_jump_hit(480,880)==BOOK_TOC_JUMP_CONFIRM);
     assert(book_toc_jump_hit(342,640)==BOOK_TOC_JUMP_TRACK);
@@ -131,15 +148,17 @@ int main(void){
     char long_title[160]; memset(long_title,'A',sizeof(long_title)-1);long_title[159]=0;
     fit_line(long_title,30,100);assert(strstr(long_title,"…")!=NULL);
     uint8_t fb=0;
-    book_toc_render(&fb,"书名\n下一行",8,1,0,"");
-    assert(cards==13 && labels>=17 && large_titles==7 && skip_labels==2);
-    assert(borders==26 && pager_labels==2 && jump_labels==1);
-    assert(title_draws==8&&selected_titles==1&&white_titles==6);
-    book_toc_render_jump(&fb,168,60);
-    assert(jump_summary==1);
-    nav_shift=1;seen_count=0;book_toc_render(&fb,"目录",4,1,0,"");
-    assert(seen_count==4&&seen_sources[0]==1&&seen_sources[3]==4);
-    puts("book_toc: pages, taps, overflow, single-line titles, stable title font path and selected-row backgrounds passed");
+    book_toc_render(&fb,"书名\n下一行",8,1,0,42,"");
+    assert(cards==13 && labels>=16 && large_titles==7 && skip_labels==2);
+    assert(borders==28 && pager_labels==2 && jump_labels==1);
+    assert(title_draws==8 && white_titles==7 && selected_dots==1 && current_badges==0 && gray_cards==0);
+    book_toc_render_jump(&fb,BOOK_TOC_JUMP_MODE_PROGRESS,168,60,"目标位置 · 第 12 / 48 节","第十二章\n夜航");
+    assert(progress_titles==1 && step_labels==2 && title_draws==9 && gray_cards==0);
+    book_toc_render_jump(&fb,BOOK_TOC_JUMP_MODE_TOC,168,60,NULL,NULL);
+    assert(toc_modal_titles==1 && jump_summary==1 && step_labels==4 && gray_cards==0);
+    nav_shift=1;seen_count=0;book_toc_render(&fb,"目录",4,1,0,100,"");
+    assert(seen_count==4&&seen_sources[0]==1&&seen_sources[3]==4 && selected_dots==2 && gray_cards==0);
+    puts("book_toc: pages, taps, overflow, single-line titles, white black-dot selection and progress/TOC jump modals passed");
     return 0;
 }
 '''

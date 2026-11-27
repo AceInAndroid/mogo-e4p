@@ -4,6 +4,8 @@
  * English: The directory only navigates chapters and shares no shelf or demo-menu rendering.
  * 用户修复：书名与章名统一使用当前系统字体的标题路径；原生字号、整行字体来源和灰阶抗锯齿保持一致，不放大补充点阵。
  * User fix: book/chapter names share the active system title path with native sizes, stable whole-line font selection and gray antialiasing, without enlarged bitmap supplements.
+ * 用户2026-11-27修订：目录页与跳转弹窗改用纯白卡片，当前章节改为加粗黑框加右侧实心黑圆点（移除灰底与「当前」字样以减轻正文残影）；底栏升级为全书阅读进度百分比跳转入口，分页栏中间页码胶囊保留目录跳页入口。
+ * User revision 2026-11-27: use pure-white cards throughout TOC and its jump modal, highlight the active chapter with a thicker black border and right-side solid black dot instead of a gray fill or text badge to reduce body-text ghosting, upgrade the footer bar to whole-book reading progress jump, and retain TOC-page jump on the center page pill.
  */
 #include "../ui/ui_locale.h"
 #include "book_toc.h"
@@ -81,6 +83,7 @@ int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
     if (y >= 1018 && y < 1086) {
         if (x >= 36 && x < 136) return BOOK_TOC_SKIP_PREV;
         if (x >= 146 && x < 258) return BOOK_TOC_PREV;
+        if (x >= 268 && x < 416) return BOOK_TOC_PAGE_JUMP;
         if (x >= 426 && x < 538) return BOOK_TOC_NEXT;
         if (x >= 548 && x < 648) return BOOK_TOC_SKIP_NEXT;
     }
@@ -94,6 +97,8 @@ int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
 }
 
 int book_toc_jump_hit(uint16_t x, uint16_t y) {
+    if (x >= 92 && x < 164 && y >= 514 && y < 574) return BOOK_TOC_JUMP_DEC;
+    if (x >= 520 && x < 592 && y >= 514 && y < 574) return BOOK_TOC_JUMP_INC;
     if (x >= 75 && x < 330 && y >= 850 && y < 907) return BOOK_TOC_JUMP_CANCEL;
     if (x >= 354 && x < 609 && y >= 850 && y < 907) return BOOK_TOC_JUMP_CONFIRM;
     if (x >= 75 && x < 609 && y >= 600 && y < 711) return BOOK_TOC_JUMP_TRACK;
@@ -113,45 +118,50 @@ int book_toc_page_from_percent(int percent, int pages) {
     return page < pages ? page : pages - 1;
 }
 
-// 双像素深色轮廓让白色卡片在墨水屏上仍有清晰边界。/ Dark two-pixel outlines keep white cards legible on e-paper.
+// 白色卡片靠清晰深色轮廓分层；选中态加粗一圈内框，不铺灰底以减轻正文残影。
+// White cards rely on crisp dark outlines; selected cards add one inner stroke instead of a gray fill to avoid body ghosting.
 static void toc_border(uint8_t *fb, EpdRect rect, int radius, bool selected) {
     uint8_t gray = selected ? 0x38 : 0x60;
     ui_draw_round_rect(fb, rect, radius, gray);
     ui_draw_round_rect(fb, (EpdRect){rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2},
                        radius - 1, gray);
+    if (selected && rect.width > 4 && rect.height > 4 && radius > 2)
+        ui_draw_round_rect(fb, (EpdRect){rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4},
+                           radius - 2, gray);
 }
 
 static void toc_pill(uint8_t *fb, EpdRect rect, const char *text, int px, bool selected) {
-    ui_fill_round_rect(fb, rect, 20, selected ? 0xc0 : UI_GRAY_WHITE);
+    ui_fill_round_rect(fb, rect, 20, UI_GRAY_WHITE);
     toc_border(fb, rect, 20, selected);
     char label[160];
     one_line(label, sizeof(label), text);
     fit_line(label, px, rect.width - 16);
-    ui_text_box(fb,ui_inset_rect(rect,8),px,label,EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb, ui_inset_rect(rect, 8), px, label, EPD_DRAW_ALIGN_CENTER, false);
 }
 
 void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
-                     size_t current, int page, const char *message) {
+                     size_t current, int page, unsigned reading_percent,
+                     const char *message) {
     ui_clear_page(fb);
     ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT}, UI_GRAY_WHITE, fb);
     ui_nav_status(fb);
     ui_nav_back(fb, TOC_LEFT, 79);
-    ui_text_box(fb,(EpdRect){120,79,444,72},34,"目录",EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb, (EpdRect){120, 79, 444, 72}, 34, "目录", EPD_DRAW_ALIGN_CENTER, false);
 
     char title[160];
     one_line(title, sizeof(title), book_title ? book_title : "");
     if (!title[0]) strcpy(title, ui_tr("当前书籍"));
-    toc_title(fb, (EpdRect){TOC_LEFT,160,420,48}, 23, title, 0xe0);
+    toc_title(fb, (EpdRect){TOC_LEFT, 160, 420, 48}, 23, title, UI_GRAY_WHITE);
     char total[48];
     snprintf(total, sizeof(total), ui_tr("%u 节"), (unsigned)chapters);
-    ui_text_box(fb,(EpdRect){482,160,166,48},23,total,EPD_DRAW_ALIGN_RIGHT,false);
+    ui_text_box(fb, (EpdRect){482, 160, 166, 48}, 23, total, EPD_DRAW_ALIGN_RIGHT, false);
     ui_fill_rect_fast((EpdRect){TOC_LEFT, 213, TOC_RIGHT - TOC_LEFT, 2}, UI_GRAY_BLACK, fb);
 
     if (message && *message) {
-        char info[160];one_line(info,sizeof(info),message);fit_line(info,ui_text_effective_px(23),540);
-        ui_text_box(fb,(EpdRect){72,408,540,72},23,info,EPD_DRAW_ALIGN_CENTER,false);
+        char info[160]; one_line(info, sizeof(info), message); fit_line(info, ui_text_effective_px(23), 540);
+        ui_text_box(fb, (EpdRect){72, 408, 540, 72}, 23, info, EPD_DRAW_ALIGN_CENTER, false);
     } else if (!chapters) {
-        ui_text_box(fb,(EpdRect){72,408,540,72},25,"这本书没有可用目录",EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_box(fb, (EpdRect){72, 408, 540, 72}, 25, "这本书没有可用目录", EPD_DRAW_ALIGN_CENTER, false);
     } else {
         for (int row = 0; row < BOOK_TOC_ROWS; ++row) {
             size_t index = (size_t)page * BOOK_TOC_ROWS + row;
@@ -160,10 +170,10 @@ void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
             if (source_index == SIZE_MAX) break;
             EpdRect r = book_toc_row_rect(row);
             bool selected = index == current;
-            ui_fill_round_rect(fb, r, 20, selected ? 0xc0 : UI_GRAY_WHITE);
+            ui_fill_round_rect(fb, r, 20, UI_GRAY_WHITE);
             toc_border(fb, r, 20, selected);
             char number[16]; snprintf(number, sizeof(number), "%02u", (unsigned)index + 1);
-            ui_text_box(fb,(EpdRect){r.x+14,r.y+11,58,72},21,number,EPD_DRAW_ALIGN_LEFT,false);
+            ui_text_box(fb, (EpdRect){r.x + 14, r.y + 11, 58, 72}, 21, number, EPD_DRAW_ALIGN_LEFT, false);
             char raw[160] = "", label[160];
             if (book_navigation_title(index, raw, sizeof(raw)) != ESP_OK || !raw[0])
                 snprintf(raw, sizeof(raw), ui_tr("第 %u 节"), (unsigned)index + 1);
@@ -173,10 +183,10 @@ void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
                 snprintf(raw, sizeof(raw), ui_tr("第 %u 节"), (unsigned)index + 1);
             one_line(label, sizeof(label), raw);
             if (!label[0]) snprintf(label, sizeof(label), ui_tr("第 %u 节"), (unsigned)index + 1);
-            toc_title(fb, (EpdRect){r.x+79,r.y+9,selected?420:495,76}, 30, label,
-                       selected ? 0xc0 : UI_GRAY_WHITE);
+            toc_title(fb, (EpdRect){r.x + 79, r.y + 9, selected ? 468 : 495, 76}, 30, label,
+                      UI_GRAY_WHITE);
             if (selected)
-                ui_text_box(fb,(EpdRect){r.x+r.width-93,r.y+11,71,72},24,"当前",EPD_DRAW_ALIGN_RIGHT,false);
+                epd_fill_circle(r.x + r.width - 34, r.y + r.height / 2, 8, UI_GRAY_BLACK, fb);
         }
     }
     const int pages = book_toc_pages(chapters);
@@ -189,23 +199,36 @@ void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
     EpdRect jump = {36, 1100, 612, 74};
     ui_fill_round_rect(fb, jump, 21, UI_GRAY_WHITE);
     toc_border(fb, jump, 21, false);
-    ui_text_box(fb,(EpdRect){58,1109,388,56},28,"按百分比跳转",EPD_DRAW_ALIGN_LEFT,false);
+    ui_text_box(fb, (EpdRect){58, 1109, 388, 56}, 28, "进度跳转", EPD_DRAW_ALIGN_LEFT, false);
+    unsigned pct = reading_percent > 100 ? 100 : reading_percent;
     char percent[24];
-    snprintf(percent, sizeof(percent), "%d%%  ›", (page + 1) * 100 / pages);
-    ui_text_box(fb,(EpdRect){468,1109,158,56},28,percent,EPD_DRAW_ALIGN_RIGHT,false);
+    snprintf(percent, sizeof(percent), "%u%%  ›", pct);
+    ui_text_box(fb, (EpdRect){468, 1109, 158, 56}, 28, percent, EPD_DRAW_ALIGN_RIGHT, false);
 }
 
-void book_toc_render_jump(uint8_t *fb, size_t chapters, int percent) {
+static void toc_stepper(uint8_t *fb, EpdRect rect, const char *symbol) {
+    ui_fill_round_rect(fb, rect, 16, UI_GRAY_WHITE);
+    toc_border(fb, rect, 16, false);
+    ui_text_box(fb, ui_inset_rect(rect, 6), 30, symbol, EPD_DRAW_ALIGN_CENTER, false);
+}
+
+void book_toc_render_jump(uint8_t *fb, book_toc_jump_mode_t mode,
+                          size_t chapters, int percent,
+                          const char *preview_label, const char *preview_title) {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     EpdRect card = {44, 356, 596, 572};
     ui_fill_round_rect(fb, card, 30, UI_GRAY_WHITE);
     toc_border(fb, card, 30, true);
-    ui_text_box(fb,(EpdRect){(342)-250,393,500,44},32,"跳到目录位置",EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_box(fb,(EpdRect){(342)-250,450,500,44},24,"选择百分比，先预览目标位置",
-                  EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){(342) - 250, 393, 500, 44}, 32,
+                mode == BOOK_TOC_JUMP_MODE_PROGRESS ? "跳到阅读进度" : "跳到目录位置",
+                EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){(342) - 250, 450, 500, 44}, 24, "选择百分比，先预览目标位置",
+                EPD_DRAW_ALIGN_CENTER, false);
+    toc_stepper(fb, (EpdRect){92, 514, 72, 60}, "−");
+    toc_stepper(fb, (EpdRect){520, 514, 72, 60}, "+");
     char value[24]; snprintf(value, sizeof(value), "%d%%", percent);
-    ui_text_fixed(fb, 342, 515, 55, value,EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_fixed(fb, 342, 515, 55, value, EPD_DRAW_ALIGN_CENTER, false);
     ui_fill_round_rect(fb, (EpdRect){92, 637, 500, 8}, 4, 0x80);
     int width = 500 * percent / 100;
     if (width) ui_fill_round_rect(fb, (EpdRect){92, 637, width, 8}, 4, 0x40);
@@ -214,24 +237,35 @@ void book_toc_render_jump(uint8_t *fb, size_t chapters, int percent) {
     epd_draw_circle(knob, 641, 25, UI_GRAY_BLACK, fb);
     static const char *ticks[] = {"0", "25", "50", "75", "100%"};
     for (int i = 0; i < 5; ++i)
-        ui_text_box(fb,(EpdRect){(92 + i * 125)-250,678,500,44},24,ticks[i],EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_box(fb, (EpdRect){(92 + i * 125) - 250, 678, 500, 44}, 24, ticks[i], EPD_DRAW_ALIGN_CENTER, false);
     EpdRect target_card = {75, 740, 534, 84};
-    ui_fill_round_rect(fb, target_card, 19, 0xe8);
+    ui_fill_round_rect(fb, target_card, 19, UI_GRAY_WHITE);
     toc_border(fb, target_card, 19, false);
-    ui_text_box(fb,(EpdRect){99,747,486,30},23,"目标位置",EPD_DRAW_ALIGN_LEFT,false);
-    int pages = book_toc_pages(chapters);
-    int target = book_toc_page_from_percent(percent, pages);
-    size_t first = (size_t)target * BOOK_TOC_ROWS + 1;
-    size_t last = first + BOOK_TOC_ROWS - 1;
-    if (last > chapters) last = chapters;
-    char summary[160];
-    if (chapters)
-        snprintf(summary, sizeof(summary), ui_tr("约第 %d / %d 页 · 第 %u～%u 节"),
-                 target + 1, pages, (unsigned)first, (unsigned)last);
-    else snprintf(summary, sizeof(summary), ui_tr("这本书没有可用目录"));
-    fit_line(summary, 25, 486);
-    ui_text_box(fb,(EpdRect){99,783,486,34},25,summary,EPD_DRAW_ALIGN_LEFT,false);
+    if (mode == BOOK_TOC_JUMP_MODE_PROGRESS) {
+        char head[160];
+        one_line(head, sizeof(head), preview_label && *preview_label ? preview_label : ui_tr("目标位置"));
+        fit_line(head, ui_text_effective_px(23), 486);
+        ui_text_box(fb, (EpdRect){99, 747, 486, 30}, 23, head, EPD_DRAW_ALIGN_LEFT, false);
+        char summary[160];
+        one_line(summary, sizeof(summary), preview_title ? preview_title : "");
+        if (!summary[0]) snprintf(summary, sizeof(summary), ui_tr("第 %u 节"), 1u);
+        toc_title(fb, (EpdRect){99, 783, 486, 34}, 25, summary, UI_GRAY_WHITE);
+    } else {
+        ui_text_box(fb, (EpdRect){99, 747, 486, 30}, 23, "目标位置", EPD_DRAW_ALIGN_LEFT, false);
+        int pages = book_toc_pages(chapters);
+        int target = book_toc_page_from_percent(percent, pages);
+        size_t first = (size_t)target * BOOK_TOC_ROWS + 1;
+        size_t last = first + BOOK_TOC_ROWS - 1;
+        if (last > chapters) last = chapters;
+        char summary[160];
+        if (chapters)
+            snprintf(summary, sizeof(summary), ui_tr("约第 %d / %d 页 · 第 %u～%u 节"),
+                     target + 1, pages, (unsigned)first, (unsigned)last);
+        else snprintf(summary, sizeof(summary), ui_tr("这本书没有可用目录"));
+        fit_line(summary, 25, 486);
+        ui_text_box(fb, (EpdRect){99, 783, 486, 34}, 25, summary, EPD_DRAW_ALIGN_LEFT, false);
+    }
     toc_pill(fb, (EpdRect){75, 850, 255, 57}, "取消", 26, false);
     ui_fill_round_rect(fb, (EpdRect){354, 850, 255, 57}, 20, 0x40);
-    ui_text_box(fb,(EpdRect){362,858,239,41},26,"跳转",EPD_DRAW_ALIGN_CENTER,true);
+    ui_text_box(fb, (EpdRect){362, 858, 239, 41}, 26, "跳转", EPD_DRAW_ALIGN_CENTER, true);
 }

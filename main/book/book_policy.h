@@ -26,6 +26,24 @@ static inline uint32_t book_position_bytes(uint32_t start, uint32_t end, size_t 
     return start + (uint64_t)(end - start) * off / len;
 }
 
+/// 将全书百分比映射到目标源字节位置（0..total）；0 返回 0，>=100 返回 total。
+/// Map whole-book percentage to a target source byte (0..total); 0 -> 0, >=100 -> total.
+static inline uint32_t book_percent_to_bytes(uint32_t total, unsigned pct) {
+    if (!total || !pct) return 0;
+    if (pct >= 100) return total;
+    uint32_t byte = (uint32_t)(((uint64_t)total * (uint64_t)pct + 99u) / 100u);
+    return byte < total ? byte : total - 1u;
+}
+
+/// 将源字节范围 [start, end] 内的目标字节反算为章内 UTF-8 字节偏移（0..len）。
+/// Invert book_position_bytes: map a target source byte in [start, end] to a UTF-8 offset in [0, len].
+static inline size_t book_offset_from_bytes(uint32_t start, uint32_t end,
+                                            uint32_t target, size_t len) {
+    if (end <= start || !len || target <= start) return 0;
+    if (target >= end) return len;
+    return (size_t)((uint64_t)(target - start) * (uint64_t)len / (uint64_t)(end - start));
+}
+
 enum {
     /// 基线每帧 1/32 递推，50ms 采样下时间常数约 1.6s：慢倾斜跟得上，甩动半程拖不走。
     /// / Baseline EMA 1/32 per feed, ~1.6s at 50ms: tracks slow tilts, survives a swing.

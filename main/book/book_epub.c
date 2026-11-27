@@ -1590,6 +1590,21 @@ esp_err_t book_epub_navigation_title(book_epub_t *book, size_t position, char *b
     return ESP_OK;
 }
 
+esp_err_t book_epub_navigation_title_cached(book_epub_t *book, size_t position, char *buf, size_t cap) {
+    if (!buf || !cap) return ESP_ERR_INVALID_ARG;
+    buf[0] = 0;
+    if (!book || !book->navigation_ready) return ESP_ERR_NOT_FOUND;
+    nav_entry_t *entry = navigation_entry(book, position);
+    if (!entry) {
+        size_t chapter = book_epub_navigation_chapter(book, position);
+        return chapter == SIZE_MAX ? ESP_ERR_INVALID_ARG : book_epub_chapter_title_cached(book, chapter, buf, cap);
+    }
+    size_t n = strlen(entry->title);
+    if (n >= cap) return ESP_ERR_INVALID_SIZE;
+    memcpy(buf, entry->title, n + 1);
+    return ESP_OK;
+}
+
 const char *book_epub_navigation_anchor(book_epub_t *book, size_t position) {
     nav_entry_t *entry = navigation_entry(book, position);
     return entry && entry->anchor && entry->anchor[0] ? entry->anchor : NULL;
@@ -1605,6 +1620,15 @@ esp_err_t book_epub_chapter_title(book_epub_t *book, size_t i, char *buf, size_t
     buf[0] = 0; size_t n = strlen(book->chapters[i].title);
     if (n >= cap) return ESP_ERR_INVALID_SIZE;
     memcpy(buf, book->chapters[i].title, n + 1); return ESP_OK;
+}
+esp_err_t book_epub_chapter_title_cached(const book_epub_t *book, size_t i, char *buf, size_t cap) {
+    if (!book || i >= book->count || !buf || !cap) return ESP_ERR_INVALID_ARG;
+    buf[0] = 0;
+    if (!book->chapters[i].titled || !book->chapters[i].title[0]) return ESP_ERR_NOT_FOUND;
+    size_t n = strlen(book->chapters[i].title);
+    if (n >= cap) return ESP_ERR_INVALID_SIZE;
+    memcpy(buf, book->chapters[i].title, n + 1);
+    return ESP_OK;
 }
 esp_err_t book_epub_chapter_name(book_epub_t *book, size_t i, char *buf, size_t cap) {
     if (!book || i >= book->count || !buf || !cap) return ESP_ERR_INVALID_ARG;
