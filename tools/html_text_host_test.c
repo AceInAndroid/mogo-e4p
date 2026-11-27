@@ -269,5 +269,26 @@ int main(void) {
     assert(t.run_count == 0 && t.runs == NULL);
     html_text_free(&t);
 
+    // 共享脚注提取与 URI 解码：剥离 [N]、拒绝正文段中返回点、按 UTF-8 字符边界截断。
+    // Shared note extraction and URI decoding: strip [N], reject mid-block backlinks, safe UTF-8 truncation.
+    char uri_out[64];
+    size_t uri_len = 0;
+    assert(html_text_decode_uri("part%301.html&amp;a%20b", 23, uri_out, sizeof(uri_out), &uri_len));
+    assert(uri_len == strlen("part01.html&a b") && !strcmp(uri_out, "part01.html&a b"));
+    assert(!html_text_decode_uri("abcdef", 6, uri_out, 4, &uri_len));
+    t = parse("<p>Body <a id='back'>[1]</a> prose.</p><p><a id='fn1'>[1]</a> 中文脚注正文。</p>",
+              "Body [1] prose.\n[1] 中文脚注正文。");
+    size_t off = SIZE_MAX;
+    char note[64];
+    assert(html_text_find_anchor(&t, "back", 4, &off));
+    assert(!html_text_extract_note(t.utf8, t.len, t.blocks, t.count, off, note, sizeof(note)));
+    assert(html_text_find_anchor(&t, "fn1", 3, &off));
+    assert(html_text_extract_note(t.utf8, t.len, t.blocks, t.count, off, note, sizeof(note)));
+    assert(!strcmp(note, "中文脚注正文。"));
+    char short_note[10];
+    assert(html_text_extract_note(t.utf8, t.len, t.blocks, t.count, off, short_note, sizeof(short_note)));
+    assert(!strcmp(short_note, "中文…"));
+    html_text_free(&t);
+
     puts("html_text_host_test: PASS");
 }

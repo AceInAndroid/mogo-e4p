@@ -2172,6 +2172,63 @@ esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,
 esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
     return book_epub_load_anchor(book, i, NULL, NULL, out);
 }
+
+#define EPUB_NOTE_MAX_BYTES (512u * 1024u)
+#define EPUB_NOTE_PSRAM_RESERVE (1024u * 1024u)
+
+esp_err_t book_epub_resolve_note(book_epub_t *book, size_t current_chapter,
+                                 const char *href, size_t href_len, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (!book || current_chapter >= book->count || !href || !href_len || !out || cap < 5u) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *hash = memchr(href, '#', href_len);
+    if (!hash || hash == href || hash + 1 >= href + href_len) return ESP_ERR_NOT_FOUND;
+    // 仅还原路径中的 &amp;，保留 %XX 交由 resolve_path 统一做安全路径校验。
+    // Unescape &amp; in the path only and let resolve_path handle %XX and traversal/scheme checks.
+    char raw_path[EPUB_PATH_CAP];
+    size_t raw_path_len = 0;
+    size_t src_path_len = (size_t)(hash - href);
+    for (size_t i = 0; i < src_path_len; ++i) {
+        char c = href[i];
+        if (c == '&' && i + 5 <= src_path_len && !memcmp(href + i, "&amp;", 5)) {
+            c = '&';
+            i += 4;
+        }
+        if (raw_path_len + 1 >= sizeof(raw_path)) return ESP_ERR_INVALID_ARG;
+        raw_path[raw_path_len++] = c;
+    }
+    raw_path[raw_path_len] = 0;
+    char frag[128];
+    size_t frag_len = 0;
+    if (!html_text_decode_uri(hash + 1, href_len - (size_t)(hash + 1 - href),
+                              frag, sizeof(frag), &frag_len) || !frag_len) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char resolved[EPUB_PATH_CAP];
+    int cur_zip = book->chapters[current_chapter].zip_index;
+    const char *base = zip_entry_name(book->zip, cur_zip);
+    if (!base || !resolve_path(base, raw_path, resolved)) return ESP_ERR_NOT_FOUND;
+    int entry = zip_find(book->zip, resolved);
+    if (entry < 0 || entry == cur_zip) return ESP_ERR_NOT_FOUND;
+    size_t entry_size = zip_entry_size(book->zip, entry);
+    if (!entry_size || entry_size > EPUB_NOTE_MAX_BYTES) return ESP_ERR_INVALID_SIZE;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < EPUB_NOTE_PSRAM_RESERVE) return ESP_ERR_NO_MEM;
+
+    char *html = NULL;
+    size_t html_len = 0;
+    esp_err_t err = load_entry(book, entry, &html, &html_len);
+    if (err != ESP_OK) return err;
+    html_text_t tmp = {0};
+    err = html_to_blocks_with_css_target(html, html_len, NULL, 0, NULL, NULL, SIZE_MAX, NULL, &tmp);
+    free(html);
+    if (err != ESP_OK) return err;
+    size_t anchor_off = SIZE_MAX;
+    bool ok = html_text_find_anchor(&tmp, frag, frag_len, &anchor_off) &&
+              html_text_extract_note(tmp.utf8, tmp.len, tmp.blocks, tmp.count, anchor_off, out, cap);
+    html_text_free(&tmp);
+    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
 esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src,
                           uint8_t **data, size_t *size, bool *png) {
     if (!book || chapter >= book->count || !src || !data || !size || !png) return ESP_ERR_INVALID_ARG;

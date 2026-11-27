@@ -13,6 +13,7 @@
 
 - [docs/HANDOFF.md](../HANDOFF.md)
 - [docs/ONBOARDING.md](../ONBOARDING.md)
+- [docs/development/guides/AZW3.md](guides/AZW3.md)
 - [docs/development/guides/BLUETOOTH.md](guides/BLUETOOTH.md)
 - [docs/development/guides/CALENDAR.md](guides/CALENDAR.md)
 - [docs/development/guides/CLOUDZAO_TRANSFER.md](guides/CLOUDZAO_TRANSFER.md)

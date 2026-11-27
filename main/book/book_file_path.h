@@ -8,12 +8,13 @@
 #include <string.h>
 #include <strings.h>
 
-/// 仅检查完整文件名的TXT/EPUB/MOBI扩展名，真实格式由后端校验。
-/// Check TXT/EPUB/MOBI extensions only; each backend validates the actual format.
+/// 仅检查完整文件名的TXT/EPUB/MOBI/AZW3扩展名，真实格式由后端校验。
+/// Check TXT/EPUB/MOBI/AZW3 extensions only; each backend validates the actual format.
 static inline bool book_file_path_supported(const char *path) {
     if (!path || !*path) return false;
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     const char *ext = strrchr(name, '.');
-    return ext && (!strcasecmp(ext, ".txt") || !strcasecmp(ext, ".epub") || !strcasecmp(ext, ".mobi"));
+    return ext && (!strcasecmp(ext, ".txt") || !strcasecmp(ext, ".epub") ||
+                   !strcasecmp(ext, ".mobi") || !strcasecmp(ext, ".azw3"));
 }

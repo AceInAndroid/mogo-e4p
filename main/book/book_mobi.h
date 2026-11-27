@@ -19,6 +19,10 @@ esp_err_t book_mobi_chapter_title(const book_mobi_t *book, size_t index, char *b
 esp_err_t book_mobi_chapter_name(const book_mobi_t *book, size_t index, char *buf, size_t cap);
 esp_err_t book_mobi_load_target(book_mobi_t *book, size_t index, const char *anchor,
                                 size_t source_offset, size_t *text_offset, html_text_t *out);
+/// 按需解析跨分段 MOBI6 脚注（mobi-pos:offset），提取单段纯文本到 out，不切换分段。
+/// Resolve a cross-segment MOBI6 footnote (mobi-pos:offset) into out without switching segments.
+esp_err_t book_mobi_resolve_note(book_mobi_t *book, size_t current_chapter,
+                                 const char *href, size_t href_len, char *out, size_t cap);
 uint32_t book_mobi_total_bytes(const book_mobi_t *book);
 uint32_t book_mobi_chapter_byte_offset(const book_mobi_t *book, size_t index);
 esp_err_t book_mobi_image(book_mobi_t *book, size_t chapter, const char *src,

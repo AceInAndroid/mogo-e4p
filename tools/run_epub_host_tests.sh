@@ -24,7 +24,8 @@ build/book-tests/epub-html
 # Link TXT and EPUB together so dispatch changes retain the existing source behavior.
 cc "${flags[@]}" "${includes[@]}" tools/book_source_host_test.c tools/reader_session_no_layout_stubs.c \
     main/book/reader_session.c main/book/book_source.c main/book/book_txt.c main/book/gbk.c \
-    main/book/book_mobi.c main/book/book_mobi_markup.c components/mobi_codec/palm_doc.c \
+    main/book/book_mobi.c main/book/book_mobi_markup.c main/book/book_kf8.c main/book/book_kf8_indx.c main/book/book_kf8_markup.c \
+    components/mobi_codec/palm_doc.c components/mobi_codec/huff_cdic.c \
     main/book/book_epub.c main/book/book_index_cache.c main/image/book_image_header.c main/book/zip_reader.c main/book/html_text.c \
     -lz -o build/book-tests/epub-source
 shopt -s nullglob

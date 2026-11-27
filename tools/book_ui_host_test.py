@@ -212,7 +212,7 @@ static bool book_progress_load(const char* p,uint32_t n,book_progress_t* out){
 }
 static bool book_progress_load_handle(uintptr_t h,const char* p,uint32_t n,book_progress_t* out){assert(h==1);return book_progress_load(p,n,out);}
 static bool book_progress_last_path(char* out,size_t cap){if(!test_recent_path[0])return false;snprintf(out,cap,"%s",test_recent_path);return true;}
-static bool book_metadata_supported(const char *path){const char *ext=strrchr(path,'.');return ext&&(!strcasecmp(ext,".epub")||!strcasecmp(ext,".mobi"));}
+static bool book_metadata_supported(const char *path){const char *ext=strrchr(path,'.');return ext&&(!strcasecmp(ext,".epub")||!strcasecmp(ext,".mobi")||!strcasecmp(ext,".azw3"));}
 static unsigned author_reads;
 static int book_metadata_read(const char* path,char* title,size_t tcap,char* author,size_t acap){++author_reads;snprintf(title,tcap,"%s",strstr(path,"placeholder")?"《示例》作者：书名署名":"原书名");snprintf(author,acap,"%s",strstr(path,"placeholder")?" 未知 ":"作者");return ESP_OK;}
 static int book_metadata_cached(const char* path,char* title,size_t tcap,char* author,size_t acap){if(strstr(path,"cold"))return ESP_FAIL;return book_metadata_read(path,title,tcap,author,acap);}

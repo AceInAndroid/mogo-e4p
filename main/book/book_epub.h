@@ -48,6 +48,10 @@ esp_err_t book_epub_load_anchor(book_epub_t *book, size_t index, const char *anc
                                  size_t *anchor_offset, html_text_t *out);
 esp_err_t book_epub_load_target(book_epub_t *book, size_t index, const char *anchor,
                                  size_t source_offset, size_t *text_offset, html_text_t *out);
+/// 按需解析跨章 EPUB 脚注（相对路径#锚点），提取单段纯文本到 out；不改动活动章节、CSS 缓存或字体槽。
+/// Resolve a cross-chapter EPUB footnote (relative path#anchor) into out without mutating active state, CSS cache or fonts.
+esp_err_t book_epub_resolve_note(book_epub_t *book, size_t current_chapter,
+                                 const char *href, size_t href_len, char *out, size_t cap);
 /// 加载章内 JPEG/PNG/WebP；仅允许 ZIP 内相对路径，调用方释放数据；png 仅标记 PNG。
 /// Load an in-book JPEG/PNG/WebP from a relative path; caller frees data, png marks PNG only.
 esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src, uint8_t **data, size_t *size, bool *png);

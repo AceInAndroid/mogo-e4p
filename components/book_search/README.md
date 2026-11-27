@@ -1,8 +1,8 @@
 # 离线书名匹配 / Offline filename matching
 
-`book_search_match(filename, query)` 无文件访问、无堆分配，可重入。输入是 UTF-8 书名（最多255字节）与查询（最多64字节），不是路径。NULL、超长或非法UTF-8返回false。忽略最后的`.txt`/`.epub`扩展名；空查询及纯ASCII空白查询匹配全部。
+`book_search_match(filename, query)` 无文件访问、无堆分配，可重入。输入是 UTF-8 书名（最多255字节）与查询（最多64字节），不是路径。NULL、超长或非法UTF-8返回false。忽略最后的`.txt`/`.epub`/`.mobi`/`.azw3`扩展名；空查询及纯ASCII空白查询匹配全部。
 
-The matcher is reentrant, allocation-free and performs no file access. Inputs are UTF-8 filenames (not paths, at most 255 bytes) and queries (at most 64 bytes). NULL, oversized or invalid UTF-8 inputs return false. Final `.txt`/`.epub` extensions are ignored. Empty or ASCII-whitespace-only queries match all.
+The matcher is reentrant, allocation-free and performs no file access. Inputs are UTF-8 filenames (not paths, at most 255 bytes) and queries (at most 64 bytes). NULL, oversized or invalid UTF-8 inputs return false. Final `.txt`/`.epub`/`.mobi`/`.azw3` extensions are ignored. Empty or ASCII-whitespace-only queries match all.
 
 三个独立匹配通道：原文子串（ASCII忽略大小写）、无声调拼音子串、中英首字母子串。拼音查询可用空格分隔，`v`或`ü`表示ü；英文首字母按ASCII单词边界，数字逐位保留。ASCII分隔符在拼音通道中忽略；未知非ASCII字符中断拼音匹配，但仍能按原文搜索。全拼支持从音节内部开始的子串，首字母和全拼不在同一通道混用。
 

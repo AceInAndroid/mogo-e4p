@@ -10,6 +10,7 @@ import tempfile
 import summarize_reader_memory as summary
 from test_book_epub import make_book, make_large_book
 from test_book_mobi import make_mobi
+from test_book_kf8 import make_kf8
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,10 +51,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix='source-memory-') as directory:
         folder = Path(directory)
         test_summary(folder)
-        make_book(folder / 'small.epub', lambda files: files.update({'OPS/fonts/Example.ttf': b'font-test'}))
+        make_book(folder / 'small.epub', lambda files: files.update({
+            'OPS/fonts/Example.ttf': b'font-test',
+            'OPS/notes.xhtml': (b'<html><body><p id="fn1">[1] Cross-chapter EPUB footnote.</p>'
+                                b'<p>Body <a id="mid">[2]</a> prose.</p></body></html>'),
+        }))
         make_large_book(folder / 'large.epub', 256)
         (folder / 'sample.txt').write_text('第一章 开始\n正文\n第二章 返回\n正文\n')
         make_mobi(folder / 'sample.mobi', hybrid=True)
+        make_kf8(folder / 'sample.azw3', compression=17480, hybrid=True)
         (folder / 'parts.txt').write_text(''.join(f'{n+2}.第{n}章 测试\n正文\n'
                                                  for n in range(1, 81)))
         (folder / 'sdkconfig.h').write_text('#define CONFIG_READER_PERF 1\n#define CONFIG_READER_MEMORY 1\n')
@@ -65,9 +71,10 @@ def main():
                  '-Imain', "-Imain/diagnostics", '-Imain/book', '-Icomponents/mobi_codec/include']
         objects = []
         for name in ('book_source', 'book_txt', 'gbk', 'book_epub', 'book_index_cache',
-                     'book_mobi', 'book_mobi_markup', 'palm_doc', 'book_image_header', 'zip_reader', 'html_text'):
+                     'book_mobi', 'book_mobi_markup', 'book_kf8', 'book_kf8_indx', 'book_kf8_markup',
+                     'palm_doc', 'huff_cdic', 'book_image_header', 'zip_reader', 'html_text'):
             obj = folder / (name+'.o')
-            source = ('components/mobi_codec/' if name == 'palm_doc' else
+            source = ('components/mobi_codec/' if name in ('palm_doc', 'huff_cdic') else
                       'main/image/' if name == 'book_image_header' else 'main/book/') + name + '.c'
             subprocess.run(flags + ['-Dmalloc=tracked_malloc', '-Dcalloc=tracked_calloc',
                                    '-Drealloc=tracked_realloc', '-Dfree=tracked_free',
@@ -77,13 +84,14 @@ def main():
         subprocess.run(flags + ['tools/reader_source_memory_host_test.c', *objects, '-lz', '-o', str(exe)],
                        cwd=ROOT, check=True)
         subprocess.run([str(exe), str(folder/'sample.txt'), str(folder/'small.epub'),
-                        str(folder/'large.epub'), str(folder/'sample.mobi'), str(folder/'parts.txt')],
+                        str(folder/'large.epub'), str(folder/'sample.mobi'), str(folder/'sample.azw3'),
+                        str(folder/'parts.txt')],
                        cwd=ROOT, check=True)
         # 产品和纯计时配置不得引入资源遍历符号。/ Product and timing-only configurations must not introduce resource-walk symbols.
         for config in ('#define CONFIG_READER_PERF 0\n',
                        '#define CONFIG_READER_PERF 1\n#define CONFIG_READER_MEMORY 0\n'):
             (folder/'sdkconfig.h').write_text(config)
-            for name in ('book_source', 'book_epub', 'book_mobi', 'zip_reader'):
+            for name in ('book_source', 'book_epub', 'book_mobi', 'book_kf8', 'zip_reader'):
                 obj = folder/(name+'-disabled.o')
                 subprocess.run(flags+['-c', 'main/book/'+name+'.c', '-o', str(obj)], cwd=ROOT, check=True)
                 assert 'memory_stats' not in subprocess.check_output(['nm', str(obj)], text=True)

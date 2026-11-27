@@ -57,6 +57,8 @@ static bool equal_ascii(const char* a, const char* b, size_t n) {
 static size_t stem_length(const char* name, size_t n) {
     if (n >= 4 && equal_ascii(name + n - 4, ".txt", 4)) return n - 4;
     if (n >= 5 && equal_ascii(name + n - 5, ".epub", 5)) return n - 5;
+    if (n >= 5 && equal_ascii(name + n - 5, ".mobi", 5)) return n - 5;
+    if (n >= 5 && equal_ascii(name + n - 5, ".azw3", 5)) return n - 5;
     return n;
 }
 static int lookup(uint32_t cp) {

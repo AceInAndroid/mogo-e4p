@@ -53,7 +53,8 @@ int ttf_font_open_mem(uint8_t *data,size_t size,const char *label) {
 }
 void ttf_font_close_embedded(void) {}
 static size_t capacity(reader_source_memory_stats_t s) {
-    return s.txt_index+s.mobi_state+s.mobi_index+s.epub_state+s.epub_index+s.epub_text+s.epub_faces+
+    return s.txt_index+s.mobi_state+s.mobi_index+s.azw3_state+s.azw3_index+s.azw3_text+
+        s.epub_state+s.epub_index+s.epub_text+s.epub_faces+
         s.zip_state+s.zip_index+s.zip_names+s.zip_directory;
 }
 static reader_source_memory_stats_t snapshot(void) {
@@ -66,14 +67,16 @@ static void closed(void) {
     assert(!capacity(s)&&!s.open_files&&!live);
 }
 int main(int argc,char **argv) {
-    assert(argc==6);closed();assert(!queries);
-    for(unsigned round=0;round<20;++round)for(int book=1;book<=4;++book) {
+    assert(argc==7);closed();assert(!queries);
+    for(unsigned round=0;round<20;++round)for(int book=1;book<=5;++book) {
         assert(book_open(argv[book])==ESP_OK);
         reader_source_memory_stats_t before=snapshot();
         assert(capacity(before)==live&&before.open_files==1);
         if(book==1) assert(before.txt_index&&!before.epub_state&&!before.zip_state);
         else if(book==4) assert(book_kind()==BOOK_KIND_MOBI&&before.mobi_state&&before.mobi_index&&
-                               !before.txt_index&&!before.epub_state&&!before.zip_state);
+                               !before.txt_index&&!before.epub_state&&!before.zip_state&&!before.azw3_state);
+        else if(book==5) assert(book_kind()==BOOK_KIND_AZW3&&before.azw3_state&&before.azw3_index&&
+                               !before.txt_index&&!before.epub_state&&!before.zip_state&&!before.mobi_state);
         else assert(!before.txt_index&&before.epub_state&&before.epub_index&&before.epub_text&&
                     before.zip_state&&before.zip_index&&before.zip_names&&!before.zip_directory);
         size_t last=book_chapter_count()-1;
@@ -85,10 +88,20 @@ int main(int argc,char **argv) {
             if(chapter==last)break;
         }
         (void)book_navigation_count();assert(capacity(snapshot())==live);
+        if(book==2&&round==0) {
+            char note[256];
+            assert(book_source_resolve_note(0,"../notes.xhtml#fn1",18,note,sizeof(note))==ESP_OK);
+            assert(!strcmp(note,"Cross-chapter EPUB footnote."));
+            assert(book_source_resolve_note(0,"../notes.xhtml#mid",18,note,sizeof(note))==ESP_ERR_NOT_FOUND);
+            assert(book_source_resolve_note(0,"../../../notes.xhtml#fn1",24,note,sizeof(note))==ESP_ERR_NOT_FOUND);
+            assert(capacity(snapshot())==live);
+        }
         closed();
     }
     size_t failures=0;
-    for(int book=2;book<=4;book+=2) {
+    const int fault_books[]={2,4,5};
+    for(size_t fi=0;fi<3;++fi) {
+    int book=fault_books[fi];
     calls=0;assert(book_open(argv[book])==ESP_OK);size_t open_calls=calls;closed();
     failures+=open_calls;
     for(size_t i=0;i<open_calls;++i) {
@@ -100,11 +113,11 @@ int main(int argc,char **argv) {
     }
     }
     // 目录分配失败必须丢弃不完整的索引，原分段仍能读。/ A failed TOC allocation drops the partial index and keeps Parts readable.
-    calls=0;assert(book_open(argv[5])==ESP_OK && book_navigation_count()==80);
+    calls=0;assert(book_open(argv[6])==ESP_OK && book_navigation_count()==80);
     size_t txt_open_calls=calls;assert(capacity(snapshot())==live);closed();
     size_t optional_failures=0;
     for(size_t i=0;i<txt_open_calls;++i) {
-        calls=0;fail_at=(long)i;esp_err_t error=book_open(argv[5]);fail_at=-1;
+        calls=0;fail_at=(long)i;esp_err_t error=book_open(argv[6]);fail_at=-1;
         if(error==ESP_OK) {
             ++optional_failures;
             assert(book_navigation_count()==book_chapter_count() && book_chapter_count()==1);
@@ -115,7 +128,8 @@ int main(int argc,char **argv) {
         closed();
     }
     assert(optional_failures>=2);failures+=txt_open_calls;
-    assert(book_open(argv[4])==ESP_OK);
+    for(int book=4;book<=5;++book) {
+    assert(book_open(argv[book])==ESP_OK);
     calls=0;html_text_t text={0};assert(book_chapter_load_blocks(1,&text)==ESP_OK);
     size_t load_calls=calls;html_text_free(&text);
     failures+=load_calls;
@@ -125,6 +139,7 @@ int main(int argc,char **argv) {
         html_text_free(&text);assert(capacity(snapshot())==live);
     }
     closed();
+    }
     assert(book_open("/tmp/source-memory-missing.unknown")==ESP_ERR_NOT_SUPPORTED);closed();
-    printf("PASS: 80 real TXT/EPUB/MOBI open/parse/navigation/close cycles, %zu allocation-failure points, allocation capacities, live-base-only queries and repeated zero exit\n",failures);
+    printf("PASS: 100 real TXT/EPUB/MOBI/AZW3 open/parse/navigation/close cycles, %zu allocation-failure points, allocation capacities, live-base-only queries and repeated zero exit\n",failures);
 }

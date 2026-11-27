@@ -13,7 +13,8 @@ static void miss(const char* name, const char* q) { assert(!book_search_match(na
 int main(void) {
     match("三体.txt", "st"); match("三体.TXT", "san ti"); match("三体.txt", "SANTI");
     match("三体.txt", "体"); match("三体.txt", ""); match("三体.epub", "   ");
-    miss("三体.txt", "txt"); miss("三体.EPUB", "epub"); miss("三体.txt", "santi2");
+    miss("三体.txt", "txt"); miss("三体.EPUB", "epub"); miss("三体.mobi", "mobi"); miss("三体.AZW3", "azw3"); miss("三体.txt", "santi2");
+    match("百年孤独.azw3", "bngd"); match("百年孤独.AZW3", "bainiangudu");
     match("重庆.epub", "chongqing"); match("重庆.epub", "zhongqing"); match("重庆.epub", "cq");
     match("长安.txt", "changan"); match("长安.txt", "zhang an");
     match("女儿与绿茶.epub", "nver"); match("女儿与绿茶.epub", "lvcha");

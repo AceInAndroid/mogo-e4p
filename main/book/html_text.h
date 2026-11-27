@@ -106,5 +106,17 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                                           const html_font_map_t* fonts,
                                           const char* anchor, size_t source_offset,
                                           size_t* text_offset, html_text_t* out);
+/// 解码链接中的 &amp; 与 %XX；无法解码的字节保持原样，容量不足返回 false。
+/// Decode &amp; and %XX escapes inside a link path or fragment; invalid escapes pass through unchanged.
+bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, size_t* out);
+/// 在已解析锚点表中查找精确匹配的 fragment，命中时写入正文偏移并返回 true。
+/// Look up an exact fragment match in parsed anchors and return its normalized text offset.
+bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t fragment_len, size_t* offset);
+/// 从已解析的正文块表中提取位于 offset 的脚注段落纯文本到 out（NUL 结尾）；
+/// 拒绝段中返回锚点，剥离段首 "[N]" 标记并按 UTF-8 字符边界截断追加省略号。
+/// Extract one plain-text footnote paragraph at offset into NUL-terminated out, rejecting
+/// mid-paragraph backlink targets, stripping leading "[N]" markers and truncating safely with "…".
+bool html_text_extract_note(const char* utf8, size_t text_len, const blk_t* blocks, size_t block_count,
+                            size_t offset, char* out, size_t cap);
 /// 释放文本与块表并清零；可重复调用。/ Free text and blocks and reset; safe to repeat.
 void html_text_free(html_text_t* text);

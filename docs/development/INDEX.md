@@ -32,6 +32,7 @@ This page owns navigation, authority and scope, not per-task summaries. Use the 
 - [阅读字典](guides/READER_DICTIONARY.md)：选字交互、阅读字体、TF 词库安装、来源许可、格式和取消边界。/ Selection, reader fonts, card packages, licensing, format and cancellation.
 - [阅读方向](guides/READER_ORIENTATION.md)：快捷栏自动旋转与锁定、四向重排、输入及系统竖屏边界。/ Quick auto-rotation/lock, four-way reflow, input and system portrait boundaries.
 - [MOBI 阅读](guides/MOBI.md)：格式边界、目录与进度坐标、缓存和资源限制，以及解码组件许可。/ Format scope, navigation/progress coordinates, caches, resource limits and decoder licensing.
+- [AZW3 阅读](guides/AZW3.md)：纯/混合 KF8、PalmDOC/HUFF-CDIC、骨架装配、DFS 目录、外链 CSS/SVG、静态 WebP、缓存与资源限制。/ Pure/hybrid KF8, PalmDOC/HUFF-CDIC, spine assembly, DFS TOC, external CSS/SVG, static WebP, caches and resource limits.
 - [平台 OTA 操作](guides/PLATFORM_OTA.md)、[OTA 日志要求](../ota-release-notes/README.md)：构建提交草稿与管理员发布不同。/ Draft submission is distinct from administrator publication.
 - [板级入口](../../components/board_support/README.md)、[电源组件](../../components/device_power/README.md)、[离线检索](../../components/book_search/README.md)：模块旁文档保留原位。电源组件的 `docs/` 是旧 CW32 协议参考，不是当前板级事实。/ Keep component documentation in place; the power component's docs are legacy CW32 references, not current board specifications.
 

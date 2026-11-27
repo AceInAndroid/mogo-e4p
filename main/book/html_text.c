@@ -1007,3 +1007,101 @@ esp_err_t html_to_blocks_with_css(const char* html, size_t len,
 esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
     return html_to_blocks_with_css(html, len, NULL, 0, out);
 }
+
+bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, size_t* out) {
+    if (!dst || !cap || (!src && len)) return false;
+    size_t n = 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '&' && i + 5 <= len && !memcmp(src + i, "&amp;", 5)) {
+            c = '&';
+            i += 4;
+        } else if (c == '%' && i + 2 < len) {
+            int hi = src[i + 1] >= '0' && src[i + 1] <= '9' ? src[i + 1] - '0' :
+                     src[i + 1] >= 'a' && src[i + 1] <= 'f' ? src[i + 1] - 'a' + 10 :
+                     src[i + 1] >= 'A' && src[i + 1] <= 'F' ? src[i + 1] - 'A' + 10 : -1;
+            int lo = src[i + 2] >= '0' && src[i + 2] <= '9' ? src[i + 2] - '0' :
+                     src[i + 2] >= 'a' && src[i + 2] <= 'f' ? src[i + 2] - 'a' + 10 :
+                     src[i + 2] >= 'A' && src[i + 2] <= 'F' ? src[i + 2] - 'A' + 10 : -1;
+            if (hi >= 0 && lo >= 0) {
+                c = (unsigned char)((hi << 4) | lo);
+                i += 2;
+            }
+        }
+        if (n + 1 >= cap) return false;
+        dst[n++] = (char)c;
+    }
+    dst[n] = 0;
+    if (out) *out = n;
+    return true;
+}
+
+bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t fragment_len, size_t* offset) {
+    if (!text || !text->anchors || !text->strings || !fragment || !fragment_len || !offset) return false;
+    for (size_t i = 0; i < text->anchor_count; ++i) {
+        const html_anchor_t* anchor = &text->anchors[i];
+        if (anchor->id_len == fragment_len &&
+            !memcmp(text->strings + anchor->id, fragment, fragment_len)) {
+            *offset = anchor->offset;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool html_text_extract_note(const char* utf8, size_t text_len, const blk_t* blocks, size_t block_count,
+                            size_t offset, char* out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (!utf8 || offset >= text_len || !out || cap < 5) return false;
+    const blk_t* block = NULL;
+    if (blocks && block_count) {
+        size_t lo = 0, hi = block_count;
+        while (lo + 1 < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (blocks[mid].offset <= offset) lo = mid;
+            else hi = mid;
+        }
+        block = &blocks[lo];
+    }
+    size_t start = offset, end = text_len;
+    if (block) {
+        // 段中间的锚点是脚注标记的返回点，不是注释段落；展开正文只会得到半段话。
+        // An anchor in the middle of a block is the note's backlink target, not a note paragraph.
+        for (size_t i = block->offset; i < start && i < text_len; ++i) {
+            if ((unsigned char)utf8[i] > ' ') return false;
+        }
+        size_t block_end = block->offset + block->len;
+        if (start >= block_end && (size_t)(block - blocks) + 1 < block_count) {
+            ++block;
+            block_end = block->offset + block->len;
+        }
+        if (start < block->offset) start = block->offset;
+        end = block_end;
+    }
+    if (start >= end) return false;
+    while (start < end && ((unsigned char)utf8[start] <= ' ' || utf8[start] == '\r')) ++start;
+    // 注释段常以返回标记 "[1]" 开头；弹层里不需要它。
+    // Note paragraphs often open with a "[1]" backlink marker; strip it for the sheet.
+    if (start < end && utf8[start] == '[') {
+        size_t close = start + 1;
+        while (close < end && close - start <= 8 && utf8[close] != ']') ++close;
+        if (close < end && utf8[close] == ']') {
+            start = close + 1;
+            while (start < end && (unsigned char)utf8[start] <= ' ') ++start;
+        }
+    }
+    while (end > start && (unsigned char)utf8[end - 1] <= ' ') --end;
+    if (start >= end) return false;
+    size_t len = end - start, limit = cap - 4;
+    bool cut = len > limit;
+    if (cut) {
+        len = limit;
+        // 截断只能落在整字边界上，避免末尾出现半个多字节字符。
+        // Truncate on a UTF-8 codepoint boundary so the tail never splits a character.
+        while (len && ((unsigned char)utf8[start + len] & 0xc0u) == 0x80u) --len;
+    }
+    memcpy(out, utf8 + start, len);
+    out[len] = 0;
+    if (cut) memcpy(out + len, "\xe2\x80\xa6", 4);
+    return true;
+}

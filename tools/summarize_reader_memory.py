@@ -59,7 +59,8 @@ def summarize(samples):
 
 
 
-SOURCE_FIELDS = ('id txt_index mobi_state mobi_index epub_state epub_index epub_text epub_faces zip_state '
+SOURCE_FIELDS = ('id txt_index mobi_state mobi_index azw3_state azw3_index azw3_text '
+                 'epub_state epub_index epub_text epub_faces zip_state '
                  'zip_index zip_names zip_directory open_files').split()
 
 
@@ -74,9 +75,12 @@ def parse_source_samples(text):
             row = dict(word.split('=', 1) for word in words)
             if len(row) != len(words) or row.get('v') != '1' or row.get('event') not in EVENTS:
                 raise ValueError('schema, duplicate key or event')
-            legacy = (set(SOURCE_FIELDS) - {'mobi_state', 'mobi_index'}) | {'v', 'event'}
-            if set(row) == legacy:
-                row.update(mobi_state='0', mobi_index='0')
+            legacy_no_mobi = (set(SOURCE_FIELDS) - {'mobi_state', 'mobi_index', 'azw3_state', 'azw3_index', 'azw3_text'}) | {'v', 'event'}
+            legacy_no_azw3 = (set(SOURCE_FIELDS) - {'azw3_state', 'azw3_index', 'azw3_text'}) | {'v', 'event'}
+            if set(row) == legacy_no_mobi:
+                row.update(mobi_state='0', mobi_index='0', azw3_state='0', azw3_index='0', azw3_text='0')
+            elif set(row) == legacy_no_azw3:
+                row.update(azw3_state='0', azw3_index='0', azw3_text='0')
             if set(row) != set(SOURCE_FIELDS) | {'v', 'event'}:
                 raise ValueError('missing or extra fields')
             for key in SOURCE_FIELDS:

@@ -218,9 +218,12 @@ esp_err_t book_mobi_markup(const char *raw, size_t len, uint32_t start, uint32_t
                 count = snprintf(replacement, sizeof(replacement), "<img src=\"mobi-%u\"/>", (unsigned)(first_image + num - 1));
             else count = snprintf(replacement, sizeof(replacement), " ");
         } else if (!strcmp(t.name, "a") && book_mobi_attr(&t, "filepos", &v, &vn)) {
-            if (book_mobi_number(v, vn, &num) && num >= start && num - start < len)
-                count = snprintf(replacement, sizeof(replacement), "<a href=\"#mobi-%u\">", (unsigned)num);
-            else count = snprintf(replacement, sizeof(replacement), "<a>");
+            if (book_mobi_number(v, vn, &num)) {
+                if (num >= start && num - start < len)
+                    count = snprintf(replacement, sizeof(replacement), "<a href=\"#mobi-%u\">", (unsigned)num);
+                else
+                    count = snprintf(replacement, sizeof(replacement), "<a href=\"mobi-pos:%u\">", (unsigned)num);
+            } else count = snprintf(replacement, sizeof(replacement), "<a>");
         }
         if (count) {
             if (!append(&normalized, replacement, (size_t)count)) { err = ESP_ERR_NO_MEM; goto done; }

@@ -37,16 +37,16 @@ def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         template = ('<html><head><guide><reference type="toc" filepos="{toc:010d}"/></guide></head><body>'
                     '<p>Front matter</p><mbp:pagebreak/>'
                     '<p id="one">Chapter 1</p><p>Caf\u00e9 \u20ac &amp; words '
-                    '<a filepos="{note:010d}">[1]</a></p><img recindex="1"/>'
+                    '<a filepos="{note:010d}">[1]</a> <a filepos="{xnote:010d}">[2]</a></p><img recindex="1"/>'
                     '<p id="note">A readable footnote.</p><mbp:pagebreak/><p id="two">Chapter 2</p>'
-                    '<p>Last paragraph.</p><mbp:pagebreak/><div id="toc">'
+                    '<p>Last paragraph.</p><p id="xnote">[2] Cross-segment MOBI footnote.</p><mbp:pagebreak/><div id="toc">'
                     '<a filepos="{one:010d}">Chapter 1</a><br/>'
                     '<a filepos="{two:010d}">Chapter 2</a></div></body></html>')
         codec = 'utf-8' if encoding == 65001 else 'cp1252'
-        initial = template.format(toc=0, note=0, one=0, two=0).encode(codec)
+        initial = template.format(toc=0, note=0, xnote=0, one=0, two=0).encode(codec)
         positions = {name: initial.index(needle) for name, needle in
                      [('one', b'<p id="one">'), ('two', b'<p id="two">'),
-                      ('note', b'<p id="note">'), ('toc', b'<div id="toc">')]}
+                      ('note', b'<p id="note">'), ('xnote', b'<p id="xnote">'), ('toc', b'<div id="toc">')]}
         raw = template.format(**positions).encode(codec)
     records = [raw[i:i+chunk] for i in range(0, len(raw), chunk)]
     count = len(records)

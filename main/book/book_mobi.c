@@ -558,6 +558,106 @@ done:
     return err;
 }
 
+#define MOBI_NOTE_LOOKBACK 512u
+#define MOBI_NOTE_WINDOW 8192u
+#define MOBI_NOTE_PSRAM_RESERVE (512u * 1024u)
+
+static size_t mobi_trim_slice_head(const char *s, size_t local_off) {
+    for (size_t i = 0; i < local_off; ++i) {
+        if (s[i] == '<') return i;
+        if (s[i] == '>') return i + 1u;
+    }
+    return local_off;
+}
+
+static size_t mobi_trim_slice_tail(const char *s, size_t len, size_t min_len, uint32_t encoding) {
+    if (encoding == 65001u && len > min_len) {
+        size_t back = 0;
+        while (len - back > min_len && back < 4u && ((uint8_t)s[len - 1u - back] & 0xc0u) == 0x80u) {
+            ++back;
+        }
+        if (len - back > min_len) {
+            uint8_t lead = (uint8_t)s[len - 1u - back];
+            size_t need = (lead & 0x80u) == 0u ? 1u :
+                          (lead & 0xe0u) == 0xc0u ? 2u :
+                          (lead & 0xf0u) == 0xe0u ? 3u :
+                          (lead & 0xf8u) == 0xf0u ? 4u : 1u;
+            if (back + 1u < need) len -= (back + 1u);
+        }
+    }
+    for (size_t i = len; i > min_len; --i) {
+        if (s[i - 1u] == '>') break;
+        if (s[i - 1u] == '<') {
+            len = i - 1u;
+            break;
+        }
+    }
+    return len;
+}
+
+esp_err_t book_mobi_resolve_note(book_mobi_t *b, size_t current_chapter,
+                                 const char *href, size_t href_len, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (!b || !href || !href_len || !out || cap < 5u) return ESP_ERR_INVALID_ARG;
+    if (href_len <= 9u || memcmp(href, "mobi-pos:", 9) != 0) return ESP_ERR_NOT_FOUND;
+    uint32_t pos = 0;
+    if (!book_mobi_number(href + 9, href_len - 9u, &pos) || pos >= b->total) return ESP_ERR_NOT_FOUND;
+    size_t seg = chapter_at(b, pos);
+    if (seg >= b->count || seg == current_chapter) return ESP_ERR_NOT_FOUND;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < MOBI_NOTE_PSRAM_RESERVE) return ESP_ERR_NO_MEM;
+
+    uint32_t seg_begin = b->segments[seg];
+    uint32_t seg_end = seg + 1u < b->count ? b->segments[seg + 1u] : b->total;
+    uint32_t begin = pos - seg_begin > MOBI_NOTE_LOOKBACK ? pos - MOBI_NOTE_LOOKBACK : seg_begin;
+    uint32_t avail = seg_end - pos;
+    uint32_t end = avail > MOBI_NOTE_WINDOW ? pos + MOBI_NOTE_WINDOW : seg_end;
+    size_t len = end - begin;
+    if (!len) return ESP_ERR_NOT_FOUND;
+
+    char *slice = allocate(len);
+    uint8_t *compressed = allocate(RECORD_BYTES), *raw = allocate(RECORD_BYTES);
+    esp_err_t err = ESP_ERR_NO_MEM;
+    if (!slice || !compressed || !raw) goto done;
+    size_t written = 0;
+    for (size_t r = 1; r <= b->text_records; ++r) {
+        record_t *record = &b->record[r];
+        if (record->raw >= end) break;
+        if (record->raw + record->len <= begin) continue;
+        size_t n = 0;
+        if ((err = decode_record(b, r, compressed, raw, &n)) != ESP_OK) goto done;
+        if (n < record->len) { err = ESP_ERR_INVALID_SIZE; goto done; }
+        uint32_t from = record->raw < begin ? begin - record->raw : 0;
+        uint32_t to = record->raw + record->len > end ? end - record->raw : record->len;
+        memcpy(slice + written, raw + from, to - from);
+        written += to - from;
+    }
+    free(compressed); compressed = NULL;
+    free(raw); raw = NULL;
+    if (written != len) { err = ESP_ERR_INVALID_SIZE; goto done; }
+
+    size_t local_off = (size_t)(pos - begin);
+    size_t head_trim = begin > seg_begin ? mobi_trim_slice_head(slice, local_off) : 0u;
+    const char *sub = slice + head_trim;
+    size_t sub_len = len - head_trim;
+    size_t sub_off = local_off - head_trim;
+    if (end < seg_end) sub_len = mobi_trim_slice_tail(sub, sub_len, sub_off + 1u, b->encoding);
+
+    html_text_t tmp = {0};
+    size_t text_offset = SIZE_MAX;
+    err = book_mobi_markup(sub, sub_len, begin + (uint32_t)head_trim, b->encoding,
+                           b->first_image, b->records, NULL, sub_off, &text_offset, &tmp);
+    free(slice); slice = NULL;
+    if (err != ESP_OK) return err;
+    bool ok = text_offset < tmp.len &&
+              html_text_extract_note(tmp.utf8, tmp.len, tmp.blocks, tmp.count, text_offset, out, cap);
+    html_text_free(&tmp);
+    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+
+done:
+    free(slice); free(compressed); free(raw);
+    return err;
+}
+
 static bool image_record(book_mobi_t *b, const char *src, uint32_t *index) {
     return b && src && !strncmp(src, "mobi-", 5) && book_mobi_number(src + 5, strlen(src + 5), index) &&
         *index >= b->first_image && *index < b->records;

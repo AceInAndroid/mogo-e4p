@@ -236,7 +236,13 @@ int main(void) {
     assert(decode_name_limit("%E4%B8%AD%E6%96%87.epub", name, sizeof(name), 0));
     assert(!strcmp(name, "中文.epub"));
     assert(decode_name_limit("%E4%B8%AD%E6%96%87.MOBI", name, sizeof(name), 0) && !strcmp(name, "中文.MOBI"));
+    assert(decode_name_limit("%E4%B8%AD%E6%96%87.AZW3", name, sizeof(name), 0) && !strcmp(name, "中文.AZW3"));
     assert(!decode_name_limit("bad.mobi.exe", name, sizeof(name), 0));
+    assert(!decode_name_limit("bad.azw3.exe", name, sizeof(name), 0));
+    char azw_path[448]; snprintf(azw_path, sizeof(azw_path), "%s/sample.AZW3", root);
+    write_fixture(azw_path, "kf8!");
+    assert(delete_managed(azw_path, change_callback).changed && cleanup_calls == 1);
+    cleanup_calls = 0;
     char mobi_path[448]; snprintf(mobi_path, sizeof(mobi_path), "%s/test.MOBI", root);
     write_fixture(mobi_path, "mobi");
     transfer_book_page_t mobi_listing;

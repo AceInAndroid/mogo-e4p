@@ -35,18 +35,19 @@ for name in ('transfer_book_file', 'transfer_file_deleted', 'transfer_file_moved
     unit += function(name, page) + '\n'
 unit += r'''
 int main(void){
- const char *extensions[]={"mobi","MOBI","epub","txt","bin"};
- for(unsigned i=0;i<5;++i){
+ const char *extensions[]={"mobi","MOBI","azw3","AZW3","epub","txt","bin"};
+ for(unsigned i=0;i<7;++i){
   snprintf(old_path,sizeof(old_path),"/sdcard/books/old.%s",extensions[i]);
   snprintf(new_path,sizeof(new_path),"/sdcard/books/new.%s",extensions[i]);strcpy(last,old_path);
-  saves=forgets=titles=0;bool book=i<4;
+  saves=forgets=titles=0;bool book=i<6;
   assert(transfer_book_file(old_path)==book); full=true; assert(transfer_file_moved(old_path,new_path,77)==!book && !saves && !forgets && !titles); full=false; assert(transfer_file_moved(old_path,new_path,77));
   assert(saves==book&&forgets==book&&titles==book&&!strcmp(last,book?new_path:old_path));
   saves=forgets=titles=0;transfer_file_deleted(old_path);
   assert(!saves&&forgets==book&&titles==book);
  }
  assert(!transfer_book_file("/sdcard/bad.mobi.exe"));
- puts("PASS: MOBI/TXT/EPUB transfer moves preserve progress and latest path; deletes clear state; unrelated files stay untouched");
+ assert(!transfer_book_file("/sdcard/bad.azw3.exe"));
+ puts("PASS: AZW3/MOBI/TXT/EPUB transfer moves preserve progress and latest path; deletes clear state; unrelated files stay untouched");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='mogo-mobi-product-') as directory:

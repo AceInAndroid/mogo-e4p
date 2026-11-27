@@ -2,8 +2,8 @@
 
 ## 格式与入口 / Formats And Entry Points
 
-仅接收 `.mobi`，内容还须通过 PDB `BOOKMOBI`、MOBI6 普通电子书、无加密校验。支持 compression 1/2（未压缩/PalmDOC）、encoding 65001/1252（UTF-8/Windows-1252）。混合 MOBI6+KF8 固定选 record 0 的 MOBI6；拒绝 HUFF/CDIC、纯 KF8、词典和非普通电子书。AZW3、PRC、KFX 不在文件入口白名单内。
-Only `.mobi` enters the reader, followed by PDB/BOOKMOBI, ordinary MOBI6 and no-encryption checks. Compression 1/2 and encoding 65001/1252 are supported. Hybrid books always select record 0's MOBI6. HUFF/CDIC, pure KF8 and non-ordinary/dictionary books are rejected; AZW3/PRC/KFX extensions are not accepted.
+仅接收 `.mobi`，内容还须通过 PDB `BOOKMOBI`、MOBI6 普通电子书、无加密校验。支持 compression 1/2（未压缩/PalmDOC）、encoding 65001/1252（UTF-8/Windows-1252）。混合 MOBI6+KF8 固定选 record 0 的 MOBI6；拒绝 HUFF/CDIC、纯 KF8、词典和非普通电子书。`.azw3` 由独立 KF8 后端处理（见 [AZW3 契约](AZW3.md)），PRC、KFX 不在文件入口白名单内。
+Only `.mobi` enters the MOBI6 reader, followed by PDB/BOOKMOBI, ordinary MOBI6 and no-encryption checks. Compression 1/2 and encoding 65001/1252 are supported. Hybrid `.mobi` books always select record 0's MOBI6. HUFF/CDIC, pure KF8 and non-ordinary/dictionary books are rejected; `.azw3` uses the separate KF8 backend (`AZW3.md`), while PRC/KFX extensions are not accepted.
 
 保留既有上传名称限制：网页书籍快捷入口最多 120 个 UTF-8 字节，较长原名可用「添加其他文件」或 USB/TF 卡拷入；通用上传仍受完整相对路径限制，不自动改名或截断。本轮样书原名为 219 字节，可走通用入口。
 Existing upload-name limits remain: the typed book shortcut allows 120 UTF-8 bytes. Longer original names can use the general-file action or USB/SD copy, subject to full relative-path limits, without automatic renaming/truncation. The supplied sample's 219-byte name fits the general route.
@@ -27,8 +27,8 @@ Changing branch selection, segmentation or normalization requires an explicit mi
 最多 16,384 条 PDB 记录，单记录输入/解压结果最多 64 KiB，选定正文最多 64 MiB，元数据头最多 1 MiB。分段目标 96 KiB、硬上限 256 KiB，分段和目录各最多 2,048 项。记录解压与编码校验流式完成，UTF-8 可跨记录；设备索引每 16 条记录让出调度，整体超过 30 秒报失败。该时限不保证 UI 中途取消或 TF 硬件故障恢复的时延。
 Limits: 16,384 PDB records, 64 KiB encoded/decoded per record, 64 MiB selected text and 1 MiB metadata header. Segment target/hard limits are 96/256 KiB, with at most 2,048 segments and navigation entries. Streaming decoding validates UTF-8 across records. Device indexing yields every 16 records and fails after 30 seconds; this does not guarantee mid-open UI cancellation or physical-media fault latency.
 
-仅使用系统/用户字体；书内字体、跨分段脚注弹层及复杂 CSS/固定版式不实现。同分段数字标记复用现有注释弹层，所有脚注正文继续保留。JPEG/PNG 读取最多 4 MiB，受调用方预算及 PSRAM 预留共同限制，解码仍由公共 image 层限制。所有临时分配失败和文件错误交由现有开书/图片失败路径处理，不更改硬件、刷屏或媒体所有权。
-Only system/user fonts are used. Embedded fonts, cross-segment note popups and complex CSS/fixed layout are not implemented. Same-segment numeric markers reuse the note sheet; note bodies remain readable. JPEG/PNG reads are capped at 4 MiB, caller budget and PSRAM reserve; shared image decoding adds its own bounds. Allocation/I/O failures follow existing reader/image failure paths without changing hardware, presentation or media ownership.
+仅使用系统/用户字体；书内字体及复杂 CSS/固定版式不实现。同分段数字脚注直接复用内存注释弹层，跨分段 `filepos` 脚注改写为内部 `mobi-pos:<offset>` 并按需有界切片弹出注释卡，不切换当前分段，所有脚注正文继续保留。JPEG/PNG 读取最多 4 MiB，受调用方预算及 PSRAM 预留共同限制，解码仍由公共 image 层限制。所有临时分配失败和文件错误交由现有开书/图片失败路径处理，不更改硬件、刷屏或媒体所有权。
+Only system/user fonts are used. Embedded fonts and complex CSS/fixed layout are not implemented. Same-segment numeric markers reuse the in-RAM note sheet, and cross-segment `filepos` notes rewrite to internal `mobi-pos:<offset>` for bounded on-demand popups without switching segments; note bodies remain readable. JPEG/PNG reads are capped at 4 MiB, caller budget and PSRAM reserve; shared image decoding adds its own bounds. Allocation/I/O failures follow existing reader/image failure paths without changing hardware, presentation or media ownership.
 
 ## 验证与许可 / Verification And Licensing
 

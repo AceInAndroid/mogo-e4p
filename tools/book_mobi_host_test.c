@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
         assert(!strstr(text.utf8, "KF8 TEXT MUST NOT APPEAR"));
         if (fixture && strstr(text.utf8, "Caf")) {
             assert(strstr(text.utf8, "Caf\xc3\xa9 \xe2\x82\xac & words"));
-            assert(text.image_count == 1 && text.link_count >= 1 && text.anchor_count >= 1);
+            assert(text.image_count == 1 && text.link_count >= 2 && text.anchor_count >= 1);
             char id[64];
             assert(text.links[0].href_len > 1 && text.links[0].href_len < sizeof(id));
             assert(text.strings[text.links[0].href] == '#');
@@ -132,6 +132,11 @@ int main(int argc, char **argv) {
             size_t target = 0; html_text_t again = {0};
             assert(book_mobi_load_target(b, i, id, SIZE_MAX, &target, &again) == ESP_OK);
             assert(!strncmp(again.utf8 + target, "A readable footnote.", strlen("A readable footnote.")));
+            char xnote[256];
+            assert(book_mobi_resolve_note(b, i, text.strings + text.links[1].href,
+                                          text.links[1].href_len, xnote, sizeof(xnote)) == ESP_OK);
+            assert(!strcmp(xnote, "Cross-segment MOBI footnote."));
+            assert(book_mobi_resolve_note(b, i, "mobi-pos:999999", 15, xnote, sizeof(xnote)) == ESP_ERR_NOT_FOUND);
             uint8_t *data = NULL; size_t size = 0; bool png = false; unsigned w,h;
             assert(book_mobi_image(b, i, text.images[0], &data, &size, &png) == ESP_OK && png && size);
             free(data);

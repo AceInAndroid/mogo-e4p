@@ -3083,7 +3083,7 @@ static EpdRect title_style_window_rect(int index) {
 // The line above the cards: a book without a horizontal heading says so, otherwise the selected
 // style's description.
 static const char* title_style_note(void) {
-    if (!book_has_chapter_headings()) return "当前书籍没有章节题头，样式对 EPUB / MOBI 生效";
+    if (!book_has_chapter_headings()) return "当前书籍没有章节题头，样式对 EPUB / MOBI / AZW3 生效";
     if (app_settings_book_vertical()) return "竖排沿用两列题头，样式对横排生效";
     return s_title_style_details[app_settings_book_title_style()];
 }
@@ -3390,44 +3390,6 @@ static void draw_reader_stats_recent(uint8_t* fb) {
 
 /* ---- 脚注 / Footnotes ---- */
 
-// 链接里的 %XX 只在文件名和锚点上出现；解不开就当作普通字节。
-// %XX appears only in file names and fragments; undecodable bytes pass through unchanged.
-static bool note_decode(const char *src, size_t len, char *dst, size_t cap, size_t *out) {
-    size_t n = 0;
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)src[i];
-        // XHTML 里文件名中的 & 必须写成 &amp;；比较前还原，否则带 & 的文件名永远对不上。
-        // XHTML requires &amp; for an ampersand in a file name; restore it before comparing or
-        // such a name never matches.
-        if (c == '&' && i + 5 <= len && !memcmp(src + i, "&amp;", 5)) { c = '&'; i += 4; }
-        else if (c == '%' && i + 2 < len) {
-            int hi = src[i + 1] >= '0' && src[i + 1] <= '9' ? src[i + 1] - '0' :
-                     src[i + 1] >= 'a' && src[i + 1] <= 'f' ? src[i + 1] - 'a' + 10 :
-                     src[i + 1] >= 'A' && src[i + 1] <= 'F' ? src[i + 1] - 'A' + 10 : -1;
-            int lo = src[i + 2] >= '0' && src[i + 2] <= '9' ? src[i + 2] - '0' :
-                     src[i + 2] >= 'a' && src[i + 2] <= 'f' ? src[i + 2] - 'a' + 10 :
-                     src[i + 2] >= 'A' && src[i + 2] <= 'F' ? src[i + 2] - 'A' + 10 : -1;
-            if (hi >= 0 && lo >= 0) { c = (unsigned char)((hi << 4) | lo); i += 2; }
-        }
-        if (n + 1 >= cap) return false;
-        dst[n++] = (char)c;
-    }
-    dst[n] = 0;
-    if (out) *out = n;
-    return true;
-}
-
-static const blk_t *note_block_at(size_t off) {
-    if (!s_blocks || !s_block_count) return NULL;
-    size_t lo = 0, hi = s_block_count;
-    while (lo + 1 < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (s_blocks[mid].offset <= off) lo = mid;
-        else hi = mid;
-    }
-    return &s_blocks[lo];
-}
-
 // 只有 "[1]" 这样的标记才当脚注：目录链接、正文超链接仍按原翻页规则处理。
 // Only markers like "[1]" count as footnotes; TOC entries and body hyperlinks keep the usual
 // page-turn rules.
@@ -3441,90 +3403,54 @@ static bool note_is_marker(const char *text, size_t len) {
     return digits && i < len && text[i] == ']';
 }
 
-// 点中的内链若指向本章锚点，就把锚点所在段落收进弹层。跨章链接暂不处理：
-// 阅读页没有返回栈，跳过去会把当前位置弄丢。
-// A tapped link that resolves to an anchor in this chapter puts that paragraph on the sheet.
-// Cross-chapter targets are left alone: the reader has no back stack, so jumping would lose
-// the current position.
+// 点中的脚注标记若指向本章锚点，直接从内存表取段；若指向其他章节/分段，按需提取目标段落
+// 进弹层，不切换当前章节、不丢阅读位置。
+// A tapped footnote marker pulls same-chapter notes directly from RAM, or resolves cross-chapter
+// targets on demand into the note sheet without switching chapters or losing reading position.
 static bool note_open_link(int link) {
     if (link < 0 || (size_t)link >= s_link_count || !s_links || !s_link_strings) return false;
     const html_link_t *entry = &s_links[link];
     if (entry->offset >= s_text_len || entry->len > s_text_len - entry->offset) return false;
     if (!note_is_marker(s_text + entry->offset, entry->len)) return false;
     const char *href = s_link_strings + entry->href;
-    const char *hash = entry->href_len ? memchr(href, '#', entry->href_len) : NULL;
-    if (!hash || hash + 1 >= href + entry->href_len) return false;
-    size_t path_len = (size_t)(hash - href);
-    if (path_len) {
-        char chapter_name[128];
-        if (book_chapter_source_name(s_reader_session.position.chapter, chapter_name, sizeof(chapter_name)) != ESP_OK)
-            return false;
-        char path[160];
-        size_t path_bytes = 0;
-        if (!note_decode(href, path_len, path, sizeof(path), &path_bytes)) return false;
-        const char *base = strrchr(path, '/');
-        base = base ? base + 1 : path;
-        if (strcmp(base, chapter_name)) return false;
-    }
-    char fragment[128];
-    size_t fragment_len = 0;
-    if (!note_decode(hash + 1, entry->href_len - (size_t)(hash + 1 - href),
-                     fragment, sizeof(fragment), &fragment_len) || !fragment_len)
-        return false;
-    size_t offset = SIZE_MAX;
-    for (size_t i = 0; i < s_anchor_count; ++i) {
-        const html_anchor_t *anchor = &s_anchors[i];
-        if (anchor->id_len == fragment_len &&
-            !memcmp(s_link_strings + anchor->id, fragment, fragment_len)) {
-            offset = anchor->offset;
-            break;
+    if (!entry->href_len) return false;
+    const char *hash = memchr(href, '#', entry->href_len);
+    bool same_chapter = false;
+    if (hash && hash + 1 < href + entry->href_len) {
+        size_t path_len = (size_t)(hash - href);
+        if (!path_len) {
+            same_chapter = true;
+        } else {
+            char chapter_name[128];
+            char path[160];
+            size_t path_bytes = 0;
+            if (book_chapter_source_name(s_reader_session.position.chapter,
+                                         chapter_name, sizeof(chapter_name)) == ESP_OK &&
+                html_text_decode_uri(href, path_len, path, sizeof(path), &path_bytes)) {
+                const char *base = strrchr(path, '/');
+                base = base ? base + 1 : path;
+                same_chapter = !strcmp(base, chapter_name);
+            }
         }
     }
-    if (offset == SIZE_MAX || offset >= s_text_len) return false;
-    // 锚点通常落在注释段落的起点；落在段尾时让给下一段。
-    // The anchor normally sits at the start of the note paragraph; at a block end, use the next one.
-    const blk_t *block = note_block_at(offset);
-    size_t start = offset, end = s_text_len;
-    if (block) {
-        // 段中间的锚点是脚注标记的返回点，不是注释段落；展开正文只会得到一个半段话。
-        // An anchor in the middle of a block is the note's backlink target, not a note
-        // paragraph; expanding it would show half a body paragraph.
-        for (size_t i = block->offset; i < start && i < s_text_len; ++i)
-            if ((unsigned char)s_text[i] > ' ') return false;
-        size_t block_end = block->offset + block->len;
-        if (start >= block_end && (size_t)(block - s_blocks) + 1 < s_block_count) {
-            ++block;
-            block_end = block->offset + block->len;
+    bool resolved = false;
+    if (same_chapter) {
+        char fragment[128];
+        size_t fragment_len = 0;
+        if (html_text_decode_uri(hash + 1, entry->href_len - (size_t)(hash + 1 - href),
+                                 fragment, sizeof(fragment), &fragment_len) && fragment_len) {
+            html_text_t view = {.anchors = s_anchors, .anchor_count = s_anchor_count, .strings = s_link_strings};
+            size_t offset = SIZE_MAX;
+            if (html_text_find_anchor(&view, fragment, fragment_len, &offset)) {
+                resolved = html_text_extract_note(s_text, s_text_len, s_blocks, s_block_count,
+                                                  offset, s_note_text, sizeof(s_note_text));
+            }
         }
-        if (start < block->offset) start = block->offset;
-        end = block_end;
+    } else {
+        resolved = book_source_resolve_note(s_reader_session.position.chapter, href, entry->href_len,
+                                            s_note_text, sizeof(s_note_text)) == ESP_OK && s_note_text[0] != 0;
     }
-    if (start >= end) return false;
-    while (start < end && ((unsigned char)s_text[start] <= ' ' || s_text[start] == '\r'))
-        ++start;
-    // 注释段以返回标记 "[1]" 开头；弹层里不需要它。
-    // The note paragraph opens with the "[1]" backlink; the sheet does not need it.
-    if (start < end && s_text[start] == '[') {
-        size_t close = start + 1;
-        while (close < end && close - start <= 8 && s_text[close] != ']') ++close;
-        if (close < end && s_text[close] == ']') {
-            start = close + 1;
-            while (start < end && (unsigned char)s_text[start] <= ' ') ++start;
-        }
-    }
-    while (end > start && (unsigned char)s_text[end - 1] <= ' ') --end;
-    if (start >= end) return false;
-    size_t len = end - start, limit = READER_NOTE_BYTES - 4;
-    bool cut = len > limit;
-    if (cut) {
-        len = limit;
-        // 截断只能落在整字边界上，否则最后会多出一个半个汉字。
-        // Truncate on a codepoint boundary so the tail is not half a character.
-        while (len && ((unsigned char)s_text[start + len] & 0xc0) == 0x80) --len;
-    }
-    memcpy(s_note_text, s_text + start, len);
-    s_note_text[len] = 0;
-    if (cut) memcpy(s_note_text + len, "…", sizeof("…"));
+    if (!resolved) return false;
     s_reader_panel = READER_PANEL_NOTE;
     invalidate_prep();
     return true;
@@ -4918,7 +4844,7 @@ static bool reader_open_load(void *ctx, size_t chapter, size_t offset) {
 }
 static bool open_book_preflight(const char *path, uint32_t *size) {
     if (!book_file_path_supported(path)) {
-        copy_text(s_message, sizeof(s_message), "此版本仅支持 TXT、EPUB 和 MOBI 书籍");
+        copy_text(s_message, sizeof(s_message), "此版本仅支持 TXT、EPUB、MOBI 和 AZW3 书籍");
         return false;
     }
     if (!strncmp(path, "/sdcard/", 8)) {
@@ -5368,7 +5294,7 @@ static void scan_shelf(app_ctx_t* ctx) {
     else if (skipped) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "部分文件过大或名称过长，未列入");
     else if (s_pending_invalidated) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "图书已更新，旧待保存进度已作废");
     if (!recovered_legacy) copy_text(s_shelf_warning,sizeof(s_shelf_warning),"分类整理未完成，请在管理分类中重试恢复");
-    if (!s_count && !unreadable && !truncated) copy_text(s_message, sizeof(s_message), "暂无图书，请传入 TXT、EPUB 或 MOBI");
+    if (!s_count && !unreadable && !truncated) copy_text(s_message, sizeof(s_message), "暂无图书，请传入 TXT、EPUB、MOBI 或 AZW3");
     copy_text(s_cache_library,sizeof(s_cache_library),cache_sd.mounted?cache_sd.identity:"builtin");
     s_cache_sd_present = cache_sd.present;
     s_cache_sd_mounted = cache_sd.mounted;

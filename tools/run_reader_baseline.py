@@ -63,6 +63,7 @@ SUITES = {
     "memory_ui": [sys.executable, "tools/memory_ui_host_test.py"],
     "source_memory": [sys.executable, "tools/reader_source_memory_host_test.py"],
     "mobi": [sys.executable, "tools/test_book_mobi.py"],
+    "azw3": [sys.executable, "tools/test_book_kf8.py"],
     "perf": [sys.executable, "tools/reader_perf_host_test.py"],
     "clock": [sys.executable, "tools/time_service_host_test.py"],
     "lock_clock": [sys.executable, "tools/lock_clock_host_test.py"],
