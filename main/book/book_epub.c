@@ -43,6 +43,8 @@
 #define EPUB_META_CACHE_VERSION 2u
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
+#define EPUB_CSS_CACHE_MAX (64u * 1024u)
+#define EPUB_CSS_CACHE_LINKS_MAX 16u
 #define EPUB_FACE_MAX 8
 #define EPUB_FACE_NAME_CAP 96
 #define EPUB_FACE_SRC_CAP 256
@@ -113,6 +115,13 @@ struct book_epub {
     bool fonts_enabled; ///< 用户开关，默认开 / User toggle, on by default
     text_block_t* text_blocks; ///< 标题与锚点池 / Pool for titles and anchors
     text_block_t* text_last; ///< 池的尾块 / Tail block of the pool
+    char *css_cache; ///< 上一次合并并重定基的章节样式缓存 / Cached merged and rebased chapter CSS
+    size_t css_cache_len; ///< 样式缓存字节数 / Byte length of cached CSS
+    size_t css_cache_depth; ///< 样式缓存对应的章节目录深度 / Chapter directory depth for cached CSS
+    int css_cache_links[EPUB_CSS_CACHE_LINKS_MAX]; ///< 样式缓存对应的有序样式 ZIP 下标 / Ordered stylesheet ZIP indices for cached CSS
+    size_t css_cache_link_count; ///< 样式缓存对应的样式表数量 / Stylesheet count for cached CSS
+    size_t css_cache_face_count; ///< 预装字体时已知书内字体数 / Known face count when cached CSS preloaded fonts
+    bool css_cache_fonts_preloaded; ///< 样式缓存已执行字体预装 / Cached CSS already preloaded faces
 };
 typedef struct {
     uint32_t count;
@@ -1051,7 +1060,7 @@ void book_epub_close(book_epub_t *book) {
     // book would read the previous one's glyphs.
     if (book->face_count) ttf_font_close_embedded();
     text_pool_free(book);
-    zip_close(book->zip); free(book->visible_index); free(book->navigation);
+    zip_close(book->zip); free(book->css_cache); free(book->visible_index); free(book->navigation);
     free(book->chapters); free(book->faces); free(book);
 }
 // 书内字体装在全局字体槽里，换书由阅读页自己收尾；缺省的 close 也还回去。
@@ -1062,14 +1071,12 @@ void book_epub_set_fonts_enabled(book_epub_t *book, bool on) {
 }
 bool book_epub_is_comic(const book_epub_t *book) { return book && book->comic; }
 size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
-// 目录缺项时只解析当前可见章节的标题，不在开书时解压所有章节。
-// Resolve missing navigation labels lazily so opening a large book remains fast.
-static void chapter_heading(book_epub_t *book, size_t i) {
+// 从已载入的章节 HTML 解析首个 h1-h3 标题，避免载章后再次解压同一 ZIP 条目。
+// Extract the first h1-h3 heading from an already-loaded chapter buffer to avoid inflating the ZIP entry twice.
+static void chapter_heading_from_html(book_epub_t *book, size_t i, const char *html, size_t len) {
     chapter_t *chapter = &book->chapters[i];
-    if (chapter->titled || chapter->heading_checked) return;
+    if (chapter->titled || chapter->heading_checked || !html) return;
     chapter->heading_checked = true;
-    char *html = NULL; size_t len = 0;
-    if (load_entry(book, chapter->zip_index, &html, &len) != ESP_OK) return;
     const char *end = html + (len < 65536 ? len : 65536);
     const char *at = html;
     while (at < end && *at) {
@@ -1100,6 +1107,19 @@ static void chapter_heading(book_epub_t *book, size_t i) {
         }
         at = open + 1;
     }
+}
+
+// 目录缺项时只解析当前可见章节的标题，不在开书时解压所有章节。
+// Resolve missing navigation labels lazily so opening a large book remains fast.
+static void chapter_heading(book_epub_t *book, size_t i) {
+    chapter_t *chapter = &book->chapters[i];
+    if (chapter->titled || chapter->heading_checked) return;
+    char *html = NULL; size_t len = 0;
+    if (load_entry(book, chapter->zip_index, &html, &len) != ESP_OK) {
+        chapter->heading_checked = true;
+        return;
+    }
+    chapter_heading_from_html(book, i, html, len);
     free(html);
 }
 
@@ -1990,24 +2010,24 @@ fail:
     free(paths); free(out); return NULL;
 }
 
-// 仅提取章节引用的本地样式，超过预算的 CSS 忽略但不阻断正文。顺便把 @font-face
-// 记进字体表：样式表已经解压到手上，再单独读一遍是浪费。
-// Load bounded in-book stylesheets; oversized CSS never blocks chapter text. The same pass
-// records @font-face entries: the stylesheet is already in hand, so reading it twice would
-// be waste.
-static char *chapter_css(book_epub_t *book, const char *chapter_path,
-                         const char *html, size_t len, size_t *css_len) {
-    char *css = NULL; *css_len = 0;
-    if (!book->fonts_scanned) epub_scan_faces(book);
-    css_link_scratch_t* sc = heap_caps_malloc(sizeof(*sc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (sc == NULL) return NULL;
-    const char *at = html, *end = html + len;
+static size_t path_depth(const char *path) {
+    size_t depth = 0;
+    for (const char *p = path; p && *p; ++p) if (*p == '/') ++depth;
+    return depth;
+}
+
+// 跳到下一个 <link 标签并返回有效本地样式的 ZIP 下标；无匹配返回 -1。
+// Advance to the next <link> tag and return a valid local stylesheet ZIP index, or -1 when done.
+static int css_next_link(book_epub_t *book, const char *chapter_path,
+                         const char **cursor, const char *end, css_link_scratch_t *sc) {
+    const char *at = *cursor;
     while (at < end) {
-        const char *tag = at;
-        while (tag + 5 <= end && strncasecmp(tag, "<link", 5)) ++tag;
-        if (tag + 5 > end) break;
+        const char *tag = memchr(at, '<', (size_t)(end - at));
+        if (!tag || tag + 5 > end) break;
+        if (strncasecmp(tag, "<link", 5) != 0) { at = tag + 1; continue; }
         const char *close = memchr(tag + 5, '>', (size_t)(end - tag - 5));
         if (!close) break;
+        at = close + 1;
         const char *attrs_end = close;
         while (attrs_end > tag + 5 && space(attrs_end[-1])) --attrs_end;
         if (attrs_end > tag + 5 && attrs_end[-1] == '/') --attrs_end;
@@ -2015,39 +2035,97 @@ static char *chapter_css(book_epub_t *book, const char *chapter_path,
         if (attribute(t, "rel", sc->rel, sizeof(sc->rel)) &&
             attribute(t, "href", sc->href, sizeof(sc->href)) &&
             attribute(t, "type", sc->type, sizeof(sc->type)) && sc->href[0] &&
-            (word(sc->rel, "stylesheet") || !strcasecmp(sc->type, "text/css"))) {
-            if (resolve_path(chapter_path, sc->href, sc->path)) {
-                int index = zip_find(book->zip, sc->path);
-                size_t n = index >= 0 ? zip_entry_size(book->zip, index) : 0;
-                if (n && n <= EPUB_CSS_FILE_MAX && *css_len < EPUB_CSS_MAX &&
-                    n < EPUB_CSS_MAX - *css_len) {
-                    char *next = heap_caps_realloc(css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                    if (next) {
-                        css = next;
-                        if (zip_extract(book->zip, index, css + *css_len, n) == ESP_OK) {
-                            css_add_faces(book, sc->path, css + *css_len, n);
-                            size_t rebased_len = 0;
-                            char *rebased = css_rebase_urls(css + *css_len, n, sc->path,
-                                chapter_path, EPUB_CSS_MAX - *css_len - 1, &rebased_len);
-                            if (rebased) {
-                                next = heap_caps_realloc(css, *css_len + rebased_len + 1,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                                if (next) {
-                                    css = next;
-                                    memcpy(css + *css_len, rebased, rebased_len);
-                                    *css_len += rebased_len;
-                                    css[(*css_len)++] = '\n';
-                                }
-                                free(rebased);
-                            }
-                        }
-                    }
-                }
-            }
+            (word(sc->rel, "stylesheet") || !strcasecmp(sc->type, "text/css")) &&
+            resolve_path(chapter_path, sc->href, sc->path)) {
+            int index = zip_find(book->zip, sc->path);
+            size_t n = index >= 0 ? zip_entry_size(book->zip, index) : 0;
+            if (n && n <= EPUB_CSS_FILE_MAX) { *cursor = at; return index; }
         }
-        at = close + 1;
+    }
+    *cursor = end;
+    return -1;
+}
+
+static bool css_append_entry(book_epub_t *book, int index, const char *chapter_path,
+                             char **css, size_t *css_len) {
+    const char *css_path = zip_entry_name(book->zip, index);
+    size_t n = zip_entry_size(book->zip, index);
+    if (!css_path || !n || n > EPUB_CSS_FILE_MAX) return true;
+    if (*css_len >= EPUB_CSS_MAX || n >= EPUB_CSS_MAX - *css_len) return false;
+    char *next = heap_caps_realloc(*css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!next) return false;
+    *css = next;
+    if (zip_extract(book->zip, index, *css + *css_len, n) != ESP_OK) return false;
+    css_add_faces(book, css_path, *css + *css_len, n);
+    size_t rebased_len = 0;
+    char *rebased = css_rebase_urls(*css + *css_len, n, css_path,
+        chapter_path, EPUB_CSS_MAX - *css_len - 1, &rebased_len);
+    if (!rebased) return false;
+    next = heap_caps_realloc(*css, *css_len + rebased_len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!next) { free(rebased); return false; }
+    *css = next;
+    memcpy(*css + *css_len, rebased, rebased_len);
+    *css_len += rebased_len;
+    (*css)[(*css_len)++] = '\n';
+    free(rebased);
+    return true;
+}
+
+// 仅提取章节引用的本地样式，超过预算的 CSS 忽略但不阻断正文；同深度且样式表序列一致时复用跨章缓存。
+// 顺便把 @font-face 记进字体表：样式表已经解压到手上，再单独读一遍是浪费。
+// Load bounded in-book stylesheets; oversized CSS never blocks chapter text, and matching stylesheet
+// sequences at the same directory depth reuse the cross-chapter cache. The same pass records @font-face
+// entries because the stylesheet is already in hand.
+static char *chapter_css(book_epub_t *book, const char *chapter_path,
+                         const char *html, size_t len, size_t *css_len, bool *borrowed) {
+    *css_len = 0;
+    *borrowed = false;
+    if (!book->fonts_scanned) epub_scan_faces(book);
+    css_link_scratch_t *sc = heap_caps_malloc(sizeof(*sc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (sc == NULL) return NULL;
+    int links[EPUB_CSS_CACHE_LINKS_MAX];
+    size_t link_count = 0;
+    bool overflow = false;
+    const char *at = html, *end = html + len;
+    int index;
+    while ((index = css_next_link(book, chapter_path, &at, end, sc)) >= 0) {
+        if (link_count < EPUB_CSS_CACHE_LINKS_MAX) links[link_count++] = index;
+        else { overflow = true; break; }
+    }
+    if (!link_count && !overflow) { free(sc); return NULL; }
+    const size_t depth = path_depth(chapter_path);
+    if (!overflow && book->css_cache && book->css_cache_depth == depth &&
+        book->css_cache_link_count == link_count &&
+        !memcmp(book->css_cache_links, links, link_count * sizeof(links[0]))) {
+        free(sc);
+        *css_len = book->css_cache_len;
+        *borrowed = true;
+        return book->css_cache;
+    }
+    char *css = NULL;
+    bool complete = !overflow;
+    if (!overflow) {
+        for (size_t k = 0; k < link_count; ++k) {
+            if (!css_append_entry(book, links[k], chapter_path, &css, css_len)) complete = false;
+        }
+    } else {
+        at = html;
+        while ((index = css_next_link(book, chapter_path, &at, end, sc)) >= 0)
+            (void)css_append_entry(book, index, chapter_path, &css, css_len);
     }
     free(sc);
+    if (complete && css && *css_len > 0 && *css_len <= EPUB_CSS_CACHE_MAX) {
+        free(book->css_cache);
+        book->css_cache = css;
+        book->css_cache_len = *css_len;
+        book->css_cache_depth = depth;
+        memcpy(book->css_cache_links, links, link_count * sizeof(links[0]));
+        book->css_cache_link_count = link_count;
+        book->css_cache_face_count = 0;
+        book->css_cache_fonts_preloaded = false;
+        *borrowed = true;
+        return book->css_cache;
+    }
     return css;
 }
 
@@ -2057,14 +2135,24 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
     char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
     if (err != ESP_OK) return err;
+    chapter_heading_from_html(book, i, text, len);
     size_t css_len = 0;
-    char *css = chapter_css(book, zip_entry_name(book->zip, book->chapters[i].zip_index), text, len, &css_len);
+    bool css_borrowed = false;
+    char *css = chapter_css(book, zip_entry_name(book->zip, book->chapters[i].zip_index),
+                            text, len, &css_len, &css_borrowed);
     // 先装字体再解析：装载挂在解析回调上，inflate 会压在 html_text 的解析器帧之上，
     // 主任务栈就是那样被顶穿的。内联 style 里的写法仍由回调兜底。
     // Load the faces before parsing: driven from the parse callback the inflate sits on top of
     // html_text's parser frames, which is how the main stack got overrun. Inline styles still
     // fall back to the callback.
-    epub_preload_faces(book, css, css_len);
+    if (!css_borrowed || !book->css_cache_fonts_preloaded ||
+        book->css_cache_face_count != book->face_count) {
+        epub_preload_faces(book, css, css_len);
+        if (css_borrowed && book->fonts_enabled) {
+            book->css_cache_fonts_preloaded = true;
+            book->css_cache_face_count = book->face_count;
+        }
+    }
     html_font_map_t fonts = {0};
     if (book->fonts_enabled && book->face_count) {
         fonts.resolve = epub_face_slot;
@@ -2074,7 +2162,8 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
                                          fonts.resolve ? &fonts : NULL,
                                          anchor, source_offset, anchor_offset, out);
     if (err == ESP_OK) chapter_breaks_prepare(book, i, out);
-    free(css); free(text); return err;
+    if (!css_borrowed) free(css);
+    free(text); return err;
 }
 esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,
                                 size_t *anchor_offset, html_text_t *out) {
@@ -2296,27 +2385,41 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
     if (!resolve_path(zip_entry_name(book->zip, book->chapters[chapter].zip_index), src, path)) return ESP_ERR_INVALID_ARG;
     int entry = zip_find(book->zip, path);
     if (entry < 0) return ESP_ERR_NOT_FOUND;
-    size_t size = zip_entry_size(book->zip, entry);
-    if (!size || (book->comic && size > ZIP_OUTPUT_MAX)) return ESP_ERR_INVALID_SIZE;
-    // 漫画通常在首个扇区就有尺寸，少数较晚的帧头仍走完整读取。
-    // Comic dimensions usually fit in the first sector; late frame headers retain the full-read fallback.
-    const size_t cap = book->comic ? 1024u : 65536u;
-    if (size > cap) size = cap;
-    uint8_t *header = psram(size);
-    if (!header) return ESP_ERR_NO_MEM;
-    esp_err_t err = zip_extract_prefix(book->zip, entry, header, size);
-    if (err == ESP_OK) {
-        bool png = size >= 8 && !memcmp(header, "\x89PNG\r\n\x1a\n", 8);
-        if (!book_image_dimensions(header, size, png, width, height)) err = ESP_ERR_NOT_SUPPORTED;
+    size_t full_size = zip_entry_size(book->zip, entry);
+    if (!full_size || full_size > ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
+    // 先探测前 1 KiB（覆盖 PNG/WebP 与绝大多数 JPEG）；仅当 JPEG 帧头更晚时升级到 64 KiB，
+    // 其余晚帧头与 SVG 包装仍走完整读取回退。
+    // Probe the first 1 KiB first (covers PNG/WebP and most JPEGs); escalate to 64 KiB only for
+    // JPEGs whose frame header lies past 1 KiB, retaining full reads for very late headers or SVG wrappers.
+    static const size_t probe_caps[] = {1024u, 65536u};
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+    for (size_t pass = 0; pass < sizeof(probe_caps) / sizeof(probe_caps[0]); ++pass) {
+        size_t size = full_size < probe_caps[pass] ? full_size : probe_caps[pass];
+        uint8_t *header = psram(size);
+        if (!header) return ESP_ERR_NO_MEM;
+        err = zip_extract_prefix(book->zip, entry, header, size);
+        bool retry_jpeg = false;
+        if (err == ESP_OK) {
+            bool png = size >= 8 && !memcmp(header, "\x89PNG\r\n\x1a\n", 8);
+            if (!book_image_dimensions(header, size, png, width, height) || !*width || !*height) {
+                *width = *height = 0;
+                err = ESP_ERR_NOT_SUPPORTED;
+                retry_jpeg = pass == 0 && full_size > size &&
+                    size >= 2 && header[0] == 0xff && header[1] == 0xd8;
+            }
+        }
+        free(header);
+        if (err != ESP_ERR_NOT_SUPPORTED || !retry_jpeg) break;
     }
-    free(header);
     if (err == ESP_ERR_NOT_SUPPORTED) {
         // 头部不足或 SVG 包装时，复用插图读取路径；缓存到块中，避免每页重复读取。
         // For a late frame header or SVG wrapper, reuse image loading; callers cache dimensions in blocks.
         uint8_t *image = NULL; size_t bytes = 0; bool png = false;
         err = book_epub_image(book, chapter, src, &image, &bytes, &png);
-        if (err == ESP_OK && !book_image_dimensions(image, bytes, png, width, height))
+        if (err == ESP_OK && (!book_image_dimensions(image, bytes, png, width, height) || !*width || !*height)) {
+            *width = *height = 0;
             err = ESP_ERR_NOT_SUPPORTED;
+        }
         free(image);
     }
     return err;
@@ -2329,7 +2432,7 @@ void book_epub_memory_stats(const book_epub_t *book, reader_source_memory_stats_
     stats->epub_index = reader_memory_owned(book->chapters) + reader_memory_owned(book->navigation) +
         reader_memory_owned(book->visible_index);
     stats->epub_faces = reader_memory_owned(book->faces);
-    stats->epub_text = 0;
+    stats->epub_text = reader_memory_owned(book->css_cache);
     for (const text_block_t *block = book->text_blocks; block; block = block->next)
         stats->epub_text += reader_memory_owned(block);
     zip_reader_memory_stats(book->zip, stats);

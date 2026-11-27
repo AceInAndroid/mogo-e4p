@@ -14,12 +14,12 @@ typedef enum {
 
 typedef struct {
     void *context; ///< 仅本次同步调用借用 / Borrowed only during this synchronous call
-    void (*save)(void *context); ///< 跨章前保存，失败仍沿用原加载策略 / Save before crossing; retain the original load policy after save failure
+    void (*save)(void *context); ///< 跨章前可选保存；为空时由调用方延后合并保存 / Optional save before crossing; NULL lets the caller coalesce saves later
     bool (*load)(void *context, size_t chapter, bool last); ///< 沿用原章节交还、布局和位置提交 / Retain original chapter handoff, layout and position commit
 } reader_turn_ops_t;
 
-/// 调用方保证正文有效、计数属于当前布局；同章只改页码，跨章先保存再同步加载。
-/// Callers provide valid content and current counts; same-chapter turns change only page, crossings save then load synchronously.
+/// 调用方保证正文有效、计数属于当前布局；同章只改页码，跨章按需先保存再同步加载。
+/// Callers provide valid content and current counts; same-chapter turns change only page, crossings optionally save then load synchronously.
 /// 不代替加载器提交章节位置，也不在失败后回滚位置或释放资源。
 /// Never commit chapter position for the loader, roll position back on failure, or free resources.
 reader_turn_result_t reader_turn_move(reader_position_t *position, int direction,

@@ -136,6 +136,9 @@ int main(int argc, char **argv) {
             assert(book_mobi_image(b, i, text.images[0], &data, &size, &png) == ESP_OK && png && size);
             free(data);
             assert(book_mobi_image_dimensions(b, i, text.images[0], &w, &h) == ESP_OK && w == 17 && h == 23);
+            char late_src[32];
+            snprintf(late_src, sizeof(late_src), "mobi-%u", (unsigned)(b->first_image + 2));
+            assert(book_mobi_image_dimensions(b, i, late_src, &w, &h) == ESP_OK && w == 64 && h == 32);
             html_text_free(&again);
         }
         if (sample) for (size_t image = 0; image < text.image_count; ++image) {

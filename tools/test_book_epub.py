@@ -272,6 +272,47 @@ def main():
             # A genuinely large, incompressible unused asset must not reject the entire book.
             files['OPS/images/unused.bin'] = os.urandom(24 * 1024 * 1024)
         case('good_resources', resources)
+        def cross_chapter_opt(files):
+            files['OPS/pkg/book.opf'] = (
+                '<package><manifest>'
+                '<item id="c1" href="../text/ch1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="c2" href="../text/interlude.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="c3" href="../text/ch2.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="c4" href="../text/sub/ch3.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="toc" href="../toc/book.ncx" media-type="application/x-dtbncx+xml"/>'
+                '</manifest><spine toc="toc">'
+                '<itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="c4"/>'
+                '</spine></package>')
+            files.pop('OPS/toc/nav.xhtml')
+            # 刻意省略第一章目录项，验证载章时顺带解析正文 h1 标题，不再二次解压。
+            # Deliberately omit chapter 0 from NCX to verify loading resolves its h1 heading in one pass.
+            files['OPS/toc/book.ncx'] = (
+                '<ncx><navMap>'
+                '<navPoint><navLabel><text>插页</text></navLabel><content src="../text/interlude.xhtml"/></navPoint>'
+                '<navPoint><navLabel><text>第二幕</text></navLabel><content src="../text/ch2.xhtml"/></navPoint>'
+                '<navPoint><navLabel><text>深层章</text></navLabel><content src="../text/sub/ch3.xhtml"/></navPoint>'
+                '</navMap></ncx>')
+            files['OPS/styles/book.css'] = (
+                '@font-face{font-family:"CustomFace";src:url("../fonts/custom.ttf");}'
+                'body{background-image:url("../images/mid.jpg");font-family:"CustomFace",serif;}'
+                '.center{text-align:center;}')
+            files['OPS/fonts/custom.ttf'] = b'OTTO' + b'\x00' * 64
+            # SOF follows 4 KiB of EXIF metadata: misses the 1 KiB probe and hits the 64 KiB pass.
+            files['OPS/images/mid.jpg'] = (
+                b'\xff\xd8' + b'\xff\xe1' + struct.pack('>H', 4096) + b'x' * 4094 +
+                b'\xff\xc0\x00\x0b\x08\x00\x14\x00\x50\x01\x01\x11\x00\xff\xd9')
+            files['OPS/text/ch1.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../styles/book.css"/></head>'
+                '<body><h1>第一幕 标题</h1><p class="center">正文一</p></body></html>')
+            files['OPS/text/interlude.xhtml'] = (
+                '<html><body><p>无样式插页</p></body></html>')
+            files['OPS/text/ch2.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../styles/book.css"/></head>'
+                '<body><p class="center">正文二</p></body></html>')
+            files['OPS/text/sub/ch3.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../../styles/book.css"/></head>'
+                '<body><p class="center">正文三</p></body></html>')
+        case('good_cross_chapter_opt', cross_chapter_opt)
         case('bad_escape', replace_opf('../text/part%201%26x.xhtml#start', '../../../escape.xhtml'))
         case('bad_url', replace_opf('../text/part%201%26x.xhtml#start', 'https://example.org/a.xhtml'))
         for name, href in (

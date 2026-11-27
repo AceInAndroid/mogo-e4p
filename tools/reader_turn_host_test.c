@@ -11,7 +11,7 @@ typedef struct {
     reader_position_t saved;
     unsigned saves, loads;
     size_t loaded_chapter;
-    bool loaded_last, fail, discard;
+    bool loaded_last, fail, discard, expect_save;
 } fixture_t;
 
 static void save(void *context) {
@@ -23,8 +23,9 @@ static void save(void *context) {
 
 static bool load(void *context, size_t chapter, bool last) {
     fixture_t *f = context;
-    assert(f->saves == 1 && f->loads == 0);
-    assert(f->position.chapter == f->saved.chapter && f->position.page == f->saved.page);
+    assert(f->saves == (f->expect_save ? 1u : 0u) && f->loads == 0);
+    if (f->expect_save)
+        assert(f->position.chapter == f->saved.chapter && f->position.page == f->saved.page);
     ++f->loads;
     f->loaded_chapter = chapter;
     f->loaded_last = last;
@@ -32,9 +33,14 @@ static bool load(void *context, size_t chapter, bool last) {
     return !f->fail;
 }
 
-static reader_turn_result_t move(fixture_t *f, int direction) {
-    reader_turn_ops_t ops = {.context = f, .save = save, .load = load};
+static reader_turn_result_t move_with(fixture_t *f, int direction, bool with_save) {
+    f->expect_save = with_save;
+    reader_turn_ops_t ops = {.context = f, .save = with_save ? save : NULL, .load = load};
     return reader_turn_move(&f->position, direction, 4, 3, &ops);
+}
+
+static reader_turn_result_t move(fixture_t *f, int direction) {
+    return move_with(f, direction, true);
 }
 
 int main(void) {
@@ -49,6 +55,17 @@ int main(void) {
     f = (fixture_t){.position = {1, 0}};
     assert(move(&f, -1) == READER_TURN_MOVED);
     assert(f.loaded_chapter == 0 && f.loaded_last && f.position.chapter == 0 && f.position.page == 6);
+    // 延后保存模式（save == NULL）：跨章直接加载，不阻塞写盘。
+    // Deferred-save mode (save == NULL): cross-chapter moves load directly without synchronous save.
+    f = (fixture_t){.position = {1, 3}};
+    assert(move_with(&f, 1, false) == READER_TURN_MOVED && f.saves == 0 && f.loads == 1);
+    assert(f.loaded_chapter == 2 && !f.loaded_last && f.position.chapter == 2 && f.position.page == 0);
+    f = (fixture_t){.position = {1, 0}};
+    assert(move_with(&f, -1, false) == READER_TURN_MOVED && f.saves == 0 && f.loads == 1);
+    assert(f.loaded_chapter == 0 && f.loaded_last && f.position.chapter == 0 && f.position.page == 6);
+    f = (fixture_t){.position = {1, 3}, .fail = true};
+    assert(move_with(&f, 1, false) == READER_TURN_LOAD_FAILED && f.saves == 0 && f.loads == 1);
+    assert(f.position.chapter == 1 && f.position.page == 3);
     for (int failed = 0; failed < 2; ++failed) {
         f = (fixture_t){.position = {1, 3}, .fail = true, .discard = failed};
         assert(move(&f, 1) == READER_TURN_LOAD_FAILED && f.saves == 1 && f.loads == 1);

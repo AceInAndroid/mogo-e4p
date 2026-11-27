@@ -62,9 +62,9 @@
  * 单本管理仍为书架弹窗；原文件批量管理保留其筛选、搜索及重扫清除勾选的语义。
  * 失败进度仅按变更路径失效；删除后的清理重试保留到本次开机结束，不随切页释放。
  * 卡失效时先保存进度并关闭阅读资源，再由主循环回退字体；禁止自动续读失效挂载。
- * 周期进度保存等正文出屏、输入空闲后再合并写入；换章、离开、锁屏和失卡仍同步提交待保存的位置。
+ * 周期与跨章翻页进度保存等正文出屏、输入空闲后再合并写入；换章翻页立即标满待保存并在停翻后落盘，离开、锁屏、失卡及跨章加载失败退回目录仍同步提交待保存的位置。
  * 已确认且未变的书位不重复写；跨页退出由离页回调保存，避免返回时重复写盘。
- * Periodic progress waits for body presentation and quiet input; chapter changes, exit, lock and media loss still commit pending positions synchronously.
+ * Periodic and cross-chapter turn progress waits for body presentation and quiet input: a chapter turn immediately arms the idle checkpoint so the new chapter renders first, while exit, lock, media loss and failed-load TOC fallback still commit pending positions synchronously.
  * Do not rewrite an unchanged, confirmed checkpoint. The exit callback owns cross-page saves to avoid duplicate writes on return.
  * 用户2026-11-22修订：在封面和列表样式之外增加便签本，白底每页十本，不加载封面，作者列统一左对齐；不改变收录与移出规则。
  * 冻结修订：连续逐行局刷会削弱静止书名的墨色。便签本首屏仍不等冷书，逐本核对后只合并刷新当前页的作者列。
@@ -1876,10 +1876,11 @@ static void save_progress(void) {
     else { if (!s_unsaved) s_unsaved = 1; s_save_failed = true; }
     if (was_failed != s_save_failed) invalidate_prep();
 }
-static void reader_progress_note_turn(void) {
-    // 新页还没推屏；到阈值后只保留待保存状态，由空闲轮询取届时的最新位置。
-    // The new page isn't on screen yet. Saturate at the threshold and let idle polling save the then-current position.
-    if (s_unsaved < READER_PROGRESS_SAVE_TURNS) ++s_unsaved;
+static void reader_progress_note_turn(bool chapter_changed) {
+    // 新页还没推屏；跨章翻页立即标满待保存，同章累计到阈值，均由空闲轮询取届时的最新位置。
+    // The new page isn't on screen yet. Chapter turns arm the checkpoint immediately while same-chapter turns saturate at the threshold; idle polling saves the then-current position.
+    if (chapter_changed) s_unsaved = READER_PROGRESS_SAVE_TURNS;
+    else if (s_unsaved < READER_PROGRESS_SAVE_TURNS) ++s_unsaved;
     s_progress_frame_ms = 0;
 }
 static void reader_progress_note_frame(bool ready) {
@@ -4573,25 +4574,12 @@ typedef struct {
 } reader_dims_ctx_t;
 static reader_dims_ctx_t s_reader_dims_ctx;
 
-// 漫画先探测文件头；书源负责晚帧头与 SVG 包装的回退。/ Probe comic headers first; the source handles late frames and SVG wrappers.
+// 排版统一先探测图片文件头；书源负责晚帧头与 SVG 包装的回退。/ Probe image headers first during layout; the source handles late frames and SVG wrappers.
 static bool reader_image_dims(void* ctx, int image, int* width, int* height) {
     const reader_dims_ctx_t* c = (const reader_dims_ctx_t*)ctx;
     if (!c || image < 0 || (size_t)image >= c->count) return false;
-    if (book_is_epub_comic()) {
-        unsigned w = 0, h = 0;
-        if (book_chapter_image_dimensions(c->chapter, c->images[image], &w, &h) != ESP_OK) return false;
-        if (width) *width = (int)w;
-        if (height) *height = (int)h;
-        return true;
-    }
-    uint8_t* encoded = NULL;
-    size_t size = 0;
-    bool png = false;
-    if (book_chapter_image(c->chapter, c->images[image], &encoded, &size, &png) != ESP_OK) return false;
     unsigned w = 0, h = 0;
-    const bool ok = book_image_dimensions(encoded, size, png, &w, &h) && w && h;
-    free(encoded);
-    if (!ok) return false;
+    if (book_chapter_image_dimensions(c->chapter, c->images[image], &w, &h) != ESP_OK || !w || !h) return false;
     if (width) *width = (int)w;
     if (height) *height = (int)h;
     return true;
@@ -5813,11 +5801,6 @@ static bool reader_turn_chrome(app_ctx_t *ctx) {
     if (changed) { invalidate_prep(); s_reader_text_frame = false; }
     return changed;
 }
-static void reader_turn_save(void *context) {
-    (void)context;
-    save_progress();
-}
-
 static bool reader_turn_load(void *context, size_t chapter, bool last) {
     return load_chapter(context, chapter, 0, last);
 }
@@ -5841,13 +5824,20 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     // Chapter loads may replace the image table; the old-page eligibility comes from the displayed frame.
     bool from_text_frame = s_reader_text_frame;
     bool from_stable_frame = s_reader_stable_frame;
+    // 跨章翻页不再在加载前阻塞写盘；成功换章后直接标满待保存并交由空闲窗口落盘。
+    // Cross-chapter turns no longer block on flash saves before loading; successful crossings arm the idle checkpoint instead.
     const reader_turn_ops_t turn_ops = {
-        .context = ctx, .save = reader_turn_save, .load = reader_turn_load,
+        .context = ctx, .save = NULL, .load = reader_turn_load,
     };
     reader_turn_result_t moved = reader_turn_move(&s_reader_session.position, dir,
         book_layout_page_count(), book_chapter_count(), &turn_ops);
     if (moved == READER_TURN_EDGE) return reader_turn_chrome(ctx) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
-    if (moved == READER_TURN_LOAD_FAILED) { set_reader_view(s_text ? TOC : SHELF); ctx->leaf = s_text ? s_reader_session.position.chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
+    if (moved == READER_TURN_LOAD_FAILED) {
+        if (s_text) save_progress();
+        set_reader_view(s_text ? TOC : SHELF);
+        ctx->leaf = s_text ? s_reader_session.position.chapter / BOOK_TOC_ROWS : 0;
+        return APP_REDRAW_PAGE;
+    }
     skip_hidden_image_pages(ctx, dir);
     if (!s_text) { s_view = SHELF; return APP_REDRAW_PAGE; }
     // 先选择旧布局的目标页，随后重排保留目标位置，不跨过未读段落。
@@ -5866,7 +5856,8 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     else s_turns = 0;
     s_reader_cleanup = full_pages > 0 && s_turns >= full_pages;
     if (s_reader_cleanup) s_turns = 0;
-    reader_progress_note_turn();
+    const bool chapter_changed = s_reader_session.position.chapter != prior_chapter;
+    reader_progress_note_turn(chapter_changed);
     ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_reader_session.position.chapter, (unsigned)s_reader_session.position.page + 1, (unsigned)book_layout_page_count(), percent(s_reader_session.position.page));
     // 预渲染未命中时也使用 GL16；到达设定页数后在本次翻页整屏全刷。
     // A cache miss still uses GL16; the selected turn count triggers a full-screen refresh on this turn.
@@ -5878,7 +5869,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         .background = app_settings_book_background_path()[0] != 0,
         .cleanup = s_reader_cleanup,
         .water_effect = READER_WIDTH <= READER_HEIGHT && app_settings_reader_turn_effect() == 1,
-        .chapter_changed = s_reader_session.position.chapter != prior_chapter,
+        .chapter_changed = chapter_changed,
     };
     reader_turn_effects_t effects = reader_turn_effects(&frame);
     const bool comic_turn = !chrome_changed && s_reader_image_refresh_pending &&

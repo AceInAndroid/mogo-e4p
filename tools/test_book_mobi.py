@@ -53,7 +53,7 @@ def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
     first_image = count + 1
     exth_values = [(100, b'Original Author'), (503, b'Original Fixture'), (201, struct.pack('>I', 1))]
     if hybrid:
-        exth_values.append((121, struct.pack('>I', count + 4)))
+        exth_values.append((121, struct.pack('>I', count + 5)))
     body = b''.join(struct.pack('>II', key, len(value)+8) + value for key, value in exth_values)
     exth = b'EXTH' + struct.pack('>II', len(body)+12, len(exth_values)) + body
     header = bytearray(16 + 264)
@@ -71,7 +71,11 @@ def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         elif extra:
             raise ValueError('fixture extra flag unsupported')
         encoded.append(data)
-    payload = [bytes(header), *encoded, png(17,23), png(53,71)]
+    # 帧头在 4 KiB 之后的 JPEG，验证 MOBI 尺寸探测回退到完整读取。
+    # JPEG whose SOF lies past 4 KiB, exercising the MOBI full-read dimension fallback.
+    late_jpeg = (b'\xff\xd8' + b'\xff\xe1' + struct.pack('>H', 6144) + b'x' * 6142 +
+                 b'\xff\xc0\x00\x0b\x08\x00\x20\x00\x40\x01\x01\x11\x00\xff\xd9')
+    payload = [bytes(header), *encoded, png(17,23), png(53,71), late_jpeg]
     if hybrid:
         kf8 = bytearray(header)
         struct.pack_into('>I', kf8, 36, 8)

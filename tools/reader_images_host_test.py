@@ -256,6 +256,10 @@ int main(void){
  unsigned before=reads;int cw=0,ch=0;
  assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==1&&reads==before);
  marked_comic=false;
+ // 非漫画排版同样优先探测图片文件头，不整图解压。
+ // Non-comic layout also probes image headers first without full image extraction.
+ cw=ch=0;
+ assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==2&&reads==before);
  setup_images(12);prepare_inline_image();assert(reads==12&&decodes==12&&s_page_image_count==12);
  draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&!notices);
  prepare_inline_image();assert(reads==12);

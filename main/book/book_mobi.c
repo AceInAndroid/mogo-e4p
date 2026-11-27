@@ -596,16 +596,33 @@ esp_err_t book_mobi_image_dimensions(book_mobi_t *b, size_t chapter, const char 
     *w = *h = 0;
     uint32_t index;
     if (!b || chapter >= b->count || !image_record(b, src, &index)) return ESP_ERR_NOT_FOUND;
-    size_t len = b->record[index + 1].offset - b->record[index].offset;
-    if (len > RECORD_BYTES) len = RECORD_BYTES;
+    size_t full_len = b->record[index + 1].offset - b->record[index].offset;
+    if (full_len < 8) return ESP_ERR_INVALID_SIZE;
+    size_t len = full_len > RECORD_BYTES ? RECORD_BYTES : full_len;
     uint8_t *data = allocate(len);
     if (!data) return ESP_ERR_NO_MEM;
     esp_err_t err = read_at(b, b->record[index].offset, data, len);
     if (err != ESP_OK) { free(data); return err; }
-    bool png = len >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8);
-    bool supported = png || (len >= 2 && data[0] == 0xff && data[1] == 0xd8);
-    if (err == ESP_OK && (!supported || !book_image_dimensions(data, len, png, w, h))) err = ESP_ERR_NOT_SUPPORTED;
-    free(data); return err;
+    bool png = !memcmp(data, "\x89PNG\r\n\x1a\n", 8);
+    bool jpeg = data[0] == 0xff && data[1] == 0xd8;
+    bool supported = png || jpeg;
+    if (!supported || !book_image_dimensions(data, len, png, w, h) || !*w || !*h) {
+        *w = *h = 0;
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
+    free(data);
+    if (err == ESP_ERR_NOT_SUPPORTED && jpeg && full_len > len) {
+        // 少数 JPEG 帧头在 4 KiB 之后，回退完整读取以保持排版尺寸兼容。
+        // Fall back to a full read for JPEGs whose frame header lies past 4 KiB.
+        uint8_t *image = NULL; size_t bytes = 0; bool image_png = false;
+        err = book_mobi_image(b, chapter, src, &image, &bytes, &image_png);
+        if (err == ESP_OK && (!book_image_dimensions(image, bytes, image_png, w, h) || !*w || !*h)) {
+            *w = *h = 0;
+            err = ESP_ERR_NOT_SUPPORTED;
+        }
+        free(image);
+    }
+    return err;
 }
 esp_err_t book_mobi_cover_bounded(const char *path, uint8_t **data, size_t *size, bool *png, size_t budget) {
     if (!data || !size || !png) return ESP_ERR_INVALID_ARG;

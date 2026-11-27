@@ -11,8 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 // Match the source tests' font fallback and ownership without linking the hardware font engine.
+static unsigned font_open_calls;
 int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
     (void)len; (void)label;
+    ++font_open_calls;
     free(data);
     return -1;
 }
@@ -34,6 +36,45 @@ int main(int argc, char **argv) {
         }
         assert(book_epub_open(argv[a], &book) == ESP_OK && book);
         assert(book_epub_is_comic(book) == (strstr(argv[a], "/good_comic_") != NULL));
+        if (strstr(argv[a], "good_cross_chapter_opt")) {
+            assert(book_epub_chapter_count(book) == 4);
+            // 先关书内字体加载 ch0，再启用字体验证命中 CSS 缓存时仍补装字体，且不重复尝试已失败字体。
+            // Load ch0 with embedded fonts off, then re-enable fonts and verify a CSS cache hit still preloads once.
+            font_open_calls = 0;
+            book_epub_set_fonts_enabled(book, false);
+            html_text_t text = {0};
+            assert(book_epub_load(book, 0, &text) == ESP_OK);
+            assert(!font_open_calls && text.count >= 2 && text.blocks[1].align == 1 && text.image_count == 1);
+            unsigned w = 0, h = 0;
+            assert(book_epub_image_dimensions(book, 0, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
+            html_text_free(&text);
+            // 无目录标题的 ch0 已在 book_epub_load 中提取出正文 h1 标题。
+            // Untitled ch0 already resolved its h1 heading during book_epub_load.
+            char title[160] = {0};
+            assert(book_epub_chapter_title(book, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "第一幕 标题"));
+            // 无样式插页不驱逐缓存；切到同深度 ch2 命中缓存且启用字体后补装字体。
+            // A zero-CSS interlude retains the cache; ch2 hits the cache and preloads faces once fonts are enabled.
+            assert(book_epub_load(book, 1, &text) == ESP_OK && text.image_count == 0);
+            html_text_free(&text);
+            book_epub_set_fonts_enabled(book, true);
+            assert(book_epub_load(book, 2, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(font_open_calls == 1);
+            assert(book_epub_image_dimensions(book, 2, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
+            html_text_free(&text);
+            // 再次加载同深度 ch2 命中已预装标记，不再触发字体预装。
+            // Reloading ch2 reuses the preloaded cached CSS without re-entering font loading.
+            assert(book_epub_load(book, 2, &text) == ESP_OK && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(font_open_calls == 1);
+            html_text_free(&text);
+            // 更深目录的 ch3 必须按新深度重定基 url()，图片尺寸仍可解析。
+            // Deeper ch3 must rebase url() for its depth so its background image still resolves.
+            assert(book_epub_load(book, 3, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_image_dimensions(book, 3, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
+            html_text_free(&text);
+            book_epub_close(book);
+            printf("epub cross-chapter optimization fixture passed: %s\n", argv[a]);
+            continue;
+        }
         if (strstr(argv[a], "good_footnote")) {
             html_text_t text = {0};
             assert(book_epub_load(book, 0, &text) == ESP_OK);

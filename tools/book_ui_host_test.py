@@ -577,11 +577,14 @@ for name in ("inline_ink_gray", "reader_margin_level", "reader_margin_value", "s
 unit += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", source.read_text(), re.M).group(0) + "\n"
 for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame", "reader_progress_tick"):
     unit += function(name) + "\n"
-assert "reader_progress_note_turn();" in function("turn_page") and "save_progress(" not in function("turn_page")
+turn_src = function("turn_page")
+assert ".save = NULL" in turn_src and "reader_progress_note_turn(chapter_changed);" in turn_src
+assert turn_src.count("save_progress(") == 1
+assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress(") < turn_src.index("skip_hidden_image_pages(")
 present = function("present")
 assert 0 <= present.index("reader_present_output(") < present.index("reader_progress_note_frame(")
 assert "reader_progress_tick(ctx)" in function("on_tick")
-for name in ("reader_turn_save", "book_on_exit", "before_lock", "book_on_media_lost"):
+for name in ("book_on_exit", "before_lock", "book_on_media_lost"):
     assert "save_progress();" in function(name), name
 for name in ("book_remote_direction", "shelf_turn_page", "shelf_page_arrow_rect", "reader_swipe_direction"):
     unit += function(name) + "\n"
@@ -623,7 +626,7 @@ static void test_idle_progress(void) {
     for (int i=0;i<3*READER_PROGRESS_SAVE_TURNS;++i) {
         s_page=(size_t)i%3;
         ctx.now_ms=ctx.last_input_ms=1000+1050*i;
-        reader_progress_note_turn();
+        reader_progress_note_turn(false);
         assert(!s_progress_frame_ms&&reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
         test_clock_us=(ctx.now_ms+820)*1000;
         reader_progress_note_frame(true);
@@ -655,9 +658,21 @@ static void test_idle_progress(void) {
     ctx.now_ms+=READER_PROGRESS_IDLE_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
 
+    // 单次跨章翻页立刻标满待保存，不立即写盘，停翻满空闲窗口后一次落盘新章位置。
+    // A single cross-chapter turn arms the idle checkpoint immediately and commits the new chapter after quiet idle.
+    s_chapter=8;s_page=2;ctx.last_input_ms=ctx.now_ms;
+    reader_progress_note_turn(true);
+    assert(s_unsaved==READER_PROGRESS_SAVE_TURNS&&!s_progress_frame_ms&&test_save_calls==calls);
+    test_clock_us=(ctx.now_ms+820)*1000;reader_progress_note_frame(true);
+    ctx.now_ms=s_progress_frame_ms+READER_PROGRESS_IDLE_MS-1;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
+    ++ctx.now_ms;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++calls);
+    assert(!s_unsaved&&test_saved_progress.chapter==8&&test_saved_progress.byte_off==200);
+
     // 失败不紧循环，退避后以新位置重试；显式保存不受帧和空闲门槛限制。
     // Back off on failure and retry at the new position; explicit saves bypass frame and idle gates.
-    for (int i=0;i<READER_PROGRESS_SAVE_TURNS;++i) reader_progress_note_turn();
+    for (int i=0;i<READER_PROGRESS_SAVE_TURNS;++i) reader_progress_note_turn(false);
     s_page=0;ctx.last_input_ms=ctx.now_ms;
     test_clock_us=(ctx.now_ms+820)*1000;reader_progress_note_frame(true);
     const int64_t fail_at=s_progress_frame_ms+READER_PROGRESS_IDLE_MS;
@@ -665,13 +680,13 @@ static void test_idle_progress(void) {
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==++calls);
     assert(s_save_failed&&s_unsaved==READER_PROGRESS_SAVE_TURNS&&pending_find(s_path)->dirty);
     test_save_error=ESP_OK;s_page=1;ctx.last_input_ms=fail_at+1000;
-    reader_progress_note_turn();test_clock_us=(ctx.last_input_ms+820)*1000;reader_progress_note_frame(true);
+    reader_progress_note_turn(false);test_clock_us=(ctx.last_input_ms+820)*1000;reader_progress_note_frame(true);
     ctx.now_ms=fail_at+READER_PROGRESS_RETRY_MS-1;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     ++ctx.now_ms;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==++calls);
     assert(!s_save_failed&&!s_unsaved&&test_saved_progress.byte_off==100);
-    s_page=2;reader_progress_note_turn();
+    s_page=2;reader_progress_note_turn(false);
     test_clock_us=ctx.now_ms*1000;reader_progress_note_frame(true);
     ctx.now_ms+=READER_PROGRESS_IDLE_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
@@ -681,7 +696,7 @@ static void test_idle_progress(void) {
 
     // 离开正文后，还能在书架空闲时重试已排队的位置。
     // After leaving the body, the idle shelf can still retry the queued position.
-    s_page=1;reader_progress_note_turn();test_save_error=ESP_FAIL;save_progress();
+    s_page=1;reader_progress_note_turn(false);test_save_error=ESP_FAIL;save_progress();
     assert(test_save_calls==++calls&&s_save_failed);
     s_text=NULL;s_view=SHELF;test_save_error=ESP_OK;ctx.now_ms+=READER_PROGRESS_RETRY_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==calls+1);

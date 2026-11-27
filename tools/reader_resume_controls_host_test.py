@@ -102,7 +102,6 @@ static void book_layout_set_first_line_indent(unsigned em){assert(draw_locked);l
 static void book_layout_set_first_line_indent_adjust(int px){assert(draw_locked);layout_adjustment=px;}
 """
 unit += f'\n#include "{ROOT / "main/book/reader_turn.c"}"\n'
-unit += function('reader_turn_save', BOOK) + '\n'
 unit += function('reader_turn_load', BOOK) + '\n'
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("indent")
@@ -150,7 +149,7 @@ int main(void){
   reset(full,tools,2,0);size_t destination=book_layout_page_start_offset(s_page+dir);
   app_redraw_t r=turn_page(&ctx,dir);
   assert(s_chrome_visible[0]==!full&&s_chrome_visible[1]==!full&&s_reader_panel==READER_PANEL_NONE&&s_reader_slider==-1);
-  assert(s_stats_pending_turns==1&&s_session_turns==1&&paints==1&&!s_progress_frame_ms);
+  assert(s_stats_pending_turns==1&&s_session_turns==1&&paints==1&&!s_progress_frame_ms&&!saves&&s_unsaved==1);
   assert(s_excerpt_forward==(dir>0));
   assert(excerpt_repositions==(unsigned)(dir<0));
   assert(book_layout_page_start_offset(s_page)==destination);
@@ -180,11 +179,12 @@ int main(void){
  assert(s_chrome_visible[0]&&!s_toolbar&&s_page==8&&!s_stats_pending_turns);
  reset(true,true,5,1);assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&!s_toolbar&&!reflows);
  reset(false,true,8,0);assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&s_chapter==1&&s_page==0&&s_chrome_visible[0]&&!s_toolbar);
+ assert(!saves&&s_unsaved==READER_PROGRESS_SAVE_TURNS&&!s_progress_frame_ms);
  reset(false,true,0,1);assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE&&s_chapter==0&&s_page==8&&s_chrome_visible[0]&&!s_toolbar);
- assert(excerpt_repositions==1);
- reset(false,true,8,0);load_failed=true;assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!s_stats_pending_turns);
+ assert(excerpt_repositions==1&&!saves&&s_unsaved==READER_PROGRESS_SAVE_TURNS&&!s_progress_frame_ms);
+ reset(false,true,8,0);load_failed=true;assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!s_stats_pending_turns&&saves==1);
  assert(!excerpt_repositions);
- reset(false,true,0,1);load_failed=true;assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!excerpt_repositions);
+ reset(false,true,0,1);load_failed=true;assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!excerpt_repositions&&saves==1);
  reset(false,true,2,0);failed_reflows=1;assert(turn_page(&ctx,1)==APP_REDRAW_PAGE);
  assert(s_text&&s_chrome_visible[0]&&!s_toolbar&&layout_span==100&&s_page==3&&reflows==0);
  reset(false,true,2,0);failed_reflows=2;assert(turn_page(&ctx,1)==APP_REDRAW_PAGE);
