@@ -43,6 +43,7 @@
  */
 
 #include "../diagnostics/reader_perf.h"
+#include "../diagnostics/system_log.h"
 #include "app_loop.h"
 #include "network_service.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
@@ -708,6 +709,7 @@ void app_loop_run(const app_loop_config_t* config) {
     // Retry here so the very first bookshelf paint already has a full CJK system face.
     app_media_retry_font(false);
     rp_boot_mark("sdfont");
+    system_log_set_context(current->title, "enter");
     if (current->on_enter != NULL) current->on_enter(&ctx);
     rp_boot_mark("enter");
     app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -719,6 +721,8 @@ void app_loop_run(const app_loop_config_t* config) {
     app_present(&ctx, current, APP_REDRAW_FULL);
     rp_boot_mark("frame");
     pico_boot_ready();
+    system_log_set_context(current->title, "loop");
+    system_log_critical("BOOT_READY", "page=%s", current->title);
     ESP_LOGI(TAG, "UI ready on %s", current->title);
     // 上次崩溃的现场（异常类型与触发地址）：有的话打一遍，串口和屏幕各有一份。
     // The previous panic scene, when there was one: logged here, and shown on the home screen.
@@ -1423,7 +1427,9 @@ void app_loop_run(const app_loop_config_t* config) {
             app_navigation_apply_request(&ctx, &current, &menu_open, &menu_leaf,
                 &navigation, (app_navigation_request_t){next, go_back, selected_from_menu},
                 navigation_present_menu, &feedback);
+            system_log_set_context(current->title, "loop");
         }
+        system_log_heartbeat_tick(ctx.now_ms, current->title);
 #if CONFIG_TOUCH_DIAG
         if (ctx.now_ms - td_stats_ms >= 60000) {
             td_stats_ms = ctx.now_ms;

@@ -105,6 +105,11 @@ static ssize_t esp_tls_conn_read(esp_tls_t *conn, void *out, size_t max) {
 
 static struct { int state; bool busy; } s_update;
 static int pico_online_commit(void) { assert(!atomic_load(&s_busy)); ++commits; return ESP_OK; }
+static void rp_restart_note_record(int cause, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, const char *detail) {
+    (void)cause; (void)a0; (void)a1; (void)a2; (void)a3; (void)detail;
+}
+static bool system_log_flush(uint32_t timeout_ms) { (void)timeout_ms; return true; }
+enum { RP_RESTART_OTA = 2 };
 static void esp_restart(void) { assert(!atomic_load(&s_busy)); ++restarts; }
 static void pico_online_get_status(void *out) { (void)out; assert(false); }
 static int ota_tick(void) {

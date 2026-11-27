@@ -84,3 +84,135 @@ void rp_boot_mark(const char *name) {
     rp_crash_log("boot %s %ums", name ? name : "?", (unsigned)(esp_timer_get_time() / 1000));
     if (name && strcmp(name, "frame") == 0) s_boot_marks_done = true;
 }
+
+/* ---- 跨复位黑匣子 / Cross-reset black-box ---- */
+
+#define RP_BOOT_SEQ_MAGIC 0x52425351u   // "RBSQ"
+#define RP_RESTART_MAGIC  0x52525354u   // "RRST"
+#define RP_SLEEP_MAGIC    0x52534C50u   // "RSLP"
+
+RTC_NOINIT_ATTR static uint32_t s_boot_seq;
+RTC_NOINIT_ATTR static uint32_t s_boot_seq_magic;
+RTC_NOINIT_ATTR static rp_restart_note_t s_restart_note;
+RTC_NOINIT_ATTR static volatile rp_sleep_trace_t s_sleep_trace;
+static rp_sleep_trace_t s_sleep_prev;
+static bool s_sleep_prev_valid;
+static int s_sleep_boot_reset;
+
+uint32_t rp_boot_seq_next(void) {
+    if (s_boot_seq_magic != RP_BOOT_SEQ_MAGIC) {
+        s_boot_seq = 1;
+        s_boot_seq_magic = RP_BOOT_SEQ_MAGIC;
+    } else {
+        ++s_boot_seq;
+        if (s_boot_seq == 0) s_boot_seq = 1;
+    }
+    return s_boot_seq;
+}
+
+uint32_t rp_boot_seq(void) {
+    return s_boot_seq_magic == RP_BOOT_SEQ_MAGIC ? s_boot_seq : 0;
+}
+
+void rp_restart_note_record(rp_restart_cause_t cause, uint32_t arg0, uint32_t arg1,
+                            uint32_t arg2, uint32_t arg3, const char *detail) {
+    if (cause == RP_RESTART_NONE) return;
+    // 本次开机已记录过明确原因时保留首因，避免 shutdown hook 覆盖真实触发点。
+    // Preserve the first explicit cause recorded during this boot so a generic shutdown hook cannot overwrite it.
+    const uint32_t cur_seq = rp_boot_seq();
+    if (s_restart_note.magic == RP_RESTART_MAGIC && s_restart_note.consumed == 0 &&
+        s_restart_note.boot_seq == cur_seq && cur_seq != 0) {
+        return;
+    }
+    s_restart_note.magic = 0;
+    s_restart_note.boot_seq = cur_seq;
+    s_restart_note.cause = (uint32_t)cause;
+    s_restart_note.uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    s_restart_note.arg0 = arg0;
+    s_restart_note.arg1 = arg1;
+    s_restart_note.arg2 = arg2;
+    s_restart_note.arg3 = arg3;
+    s_restart_note.consumed = 0;
+    memset(s_restart_note.detail, 0, sizeof(s_restart_note.detail));
+    if (detail != NULL) {
+        size_t i = 0;
+        for (; i + 1 < sizeof(s_restart_note.detail) && detail[i] != '\0'; ++i) {
+            s_restart_note.detail[i] = detail[i];
+        }
+        s_restart_note.detail[i] = '\0';
+    }
+    s_restart_note.magic = RP_RESTART_MAGIC;
+}
+
+bool rp_restart_note_take(rp_restart_note_t *out) {
+    if (s_restart_note.magic != RP_RESTART_MAGIC || s_restart_note.consumed != 0) return false;
+    if (s_restart_note.cause == RP_RESTART_NONE || s_restart_note.cause > RP_RESTART_SHUTDOWN_HOOK) {
+        s_restart_note.magic = 0;
+        return false;
+    }
+    if (out != NULL) {
+        *out = s_restart_note;
+        out->detail[sizeof(out->detail) - 1] = '\0';
+    }
+    s_restart_note.consumed = 1;
+    return true;
+}
+
+const char *rp_restart_cause_name(rp_restart_cause_t cause) {
+    switch (cause) {
+        case RP_RESTART_TPS_PGOOD: return "tps_pgood_timeout";
+        case RP_RESTART_HOST_NORMAL: return "host_normal";
+        case RP_RESTART_PMU_ACTION: return "pmu_action";
+        case RP_RESTART_OTA: return "ota";
+        case RP_RESTART_SHUTDOWN_HOOK: return "shutdown_hook";
+        default: return "none";
+    }
+}
+
+void rp_sleep_trace_boot(int reset_reason) {
+    s_sleep_boot_reset = reset_reason;
+    s_sleep_prev_valid = s_sleep_trace.magic == RP_SLEEP_MAGIC &&
+        s_sleep_trace.phase >= RP_SLEEP_TRACE_PHASE_MIN &&
+        s_sleep_trace.phase <= RP_SLEEP_TRACE_PHASE_MAX;
+    if (s_sleep_prev_valid) {
+        if (!s_sleep_trace.reset_reason) s_sleep_trace.reset_reason = (uint32_t)reset_reason;
+        s_sleep_prev.magic = s_sleep_trace.magic;
+        s_sleep_prev.phase = s_sleep_trace.phase;
+        s_sleep_prev.sleeps = s_sleep_trace.sleeps;
+        s_sleep_prev.ticks = s_sleep_trace.ticks;
+        s_sleep_prev.sequence = s_sleep_trace.sequence;
+        s_sleep_prev.reset_reason = s_sleep_trace.reset_reason;
+        s_sleep_prev.detail = s_sleep_trace.detail;
+    } else {
+        memset(&s_sleep_prev, 0, sizeof(s_sleep_prev));
+    }
+}
+
+void rp_sleep_trace_begin(void) {
+    s_sleep_trace.magic = 0;
+    s_sleep_trace.phase = RP_SLEEP_TRACE_PHASE_MIN;
+    s_sleep_trace.sleeps = 0;
+    s_sleep_trace.ticks = 0;
+    s_sleep_trace.sequence = 0;
+    s_sleep_trace.reset_reason = 0;
+    s_sleep_trace.detail = 0;
+    s_sleep_trace.magic = RP_SLEEP_MAGIC;
+}
+
+void IRAM_ATTR rp_sleep_trace_mark(uint32_t phase, int32_t detail) {
+    // 仅写 RTC 整数，允许在关 Cache 的 PMU/MPLL 路径安全调用。
+    // Write RTC integers only; safe on cache-disabled PMU/MPLL paths.
+    if (s_sleep_trace.magic != RP_SLEEP_MAGIC) return;
+    if (phase == RP_SLEEP_TRACE_PHASE_SLEEP_ENTER) ++s_sleep_trace.sleeps;
+    if (phase == RP_SLEEP_TRACE_PHASE_CLOCK_SAMPLE) ++s_sleep_trace.ticks;
+    s_sleep_trace.detail = detail;
+    s_sleep_trace.phase = phase;
+    ++s_sleep_trace.sequence;
+}
+
+bool rp_sleep_trace_previous(rp_sleep_trace_t *out, int *boot_reset) {
+    if (boot_reset != NULL) *boot_reset = s_sleep_boot_reset;
+    if (!s_sleep_prev_valid) return false;
+    if (out != NULL) *out = s_sleep_prev;
+    return true;
+}

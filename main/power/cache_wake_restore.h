@@ -11,6 +11,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,11 @@ void cache_wake_restore_apply(void);
 /// 快照是否已抓取（S31 上且已调用过 snapshot）。
 /// Whether a snapshot exists (S31 and snapshot() has run).
 bool cache_wake_restore_active(void);
+
+/// 读取当前与快照中的 CACHE_L1 仲裁控制字，供欠载降频诊断对比。
+/// Read live and snapshotted CACHE_L1 control words for underrun diagnostics.
+bool cache_wake_restore_diag(uint32_t *icache_now, uint32_t *dcache_now,
+                             uint32_t *icache_snap, uint32_t *dcache_snap);
 
 #ifdef __cplusplus
 }

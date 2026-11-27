@@ -1851,6 +1851,112 @@ static esp_err_t signature_handler(httpd_req_t *req) {
     return send_json(req, json);
 }
 
+static esp_err_t logs_status_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    if (!s_cfg.syslog_info_cb) return respond_error(req, 503);
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再查看系统日志\"}");
+    wifi_transfer_syslog_info_t info = {0};
+    const bool ok = s_cfg.syslog_info_cb(&info);
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    if (!ok) return wifi_response(req, "500 Internal Server Error", "{\"error\":\"读取系统日志状态失败\"}");
+    const bool available = !s_cfg.is_flash && info.sd_ready && (info.current_bytes > 0 || info.backup_bytes > 0);
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return ESP_ERR_NO_MEM;
+    cJSON *files = cJSON_AddArrayToObject(json, "files");
+    if (!files ||
+        !cJSON_AddBoolToObject(json, "enabled", info.enabled) ||
+        !cJSON_AddBoolToObject(json, "sd_ready", !s_cfg.is_flash && info.sd_ready) ||
+        !cJSON_AddBoolToObject(json, "available", available) ||
+        !cJSON_AddNumberToObject(json, "total_bytes", (double)info.current_bytes + (double)info.backup_bytes) ||
+        !cJSON_AddNumberToObject(json, "current_bytes", (double)info.current_bytes) ||
+        !cJSON_AddNumberToObject(json, "backup_bytes", (double)info.backup_bytes) ||
+        !cJSON_AddNumberToObject(json, "written_lines", (double)info.written_lines) ||
+        !cJSON_AddNumberToObject(json, "dropped_lines", (double)info.dropped_lines) ||
+        !cJSON_AddNumberToObject(json, "io_errors", (double)info.io_errors)) {
+        cJSON_Delete(json);
+        return ESP_ERR_NO_MEM;
+    }
+    if (!s_cfg.is_flash && info.sd_ready) {
+        if (info.backup_bytes > 0) {
+            cJSON *item = cJSON_CreateObject();
+            if (!item || !cJSON_AddStringToObject(item, "name", "sys.log.1") ||
+                !cJSON_AddNumberToObject(item, "size", (double)info.backup_bytes)) {
+                cJSON_Delete(item); cJSON_Delete(json); return ESP_ERR_NO_MEM;
+            }
+            cJSON_AddItemToArray(files, item);
+        }
+        if (info.current_bytes > 0) {
+            cJSON *item = cJSON_CreateObject();
+            if (!item || !cJSON_AddStringToObject(item, "name", "sys.log") ||
+                !cJSON_AddNumberToObject(item, "size", (double)info.current_bytes)) {
+                cJSON_Delete(item); cJSON_Delete(json); return ESP_ERR_NO_MEM;
+            }
+            cJSON_AddItemToArray(files, item);
+        }
+    }
+    return send_json(req, json);
+}
+
+static esp_err_t stream_log_file(httpd_req_t *req, const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return ESP_OK;
+    esp_err_t err = ESP_OK;
+    for (;;) {
+        portENTER_CRITICAL(&s_lock);
+        const bool aborting = s_stopping || s_files_disabled;
+        portEXIT_CRITICAL(&s_lock);
+        if (aborting) { err = ESP_FAIL; break; }
+        const size_t n = fread(s_buffer, 1, 4096, fp);
+        if (n > 0) {
+            err = httpd_resp_send_chunk(req, s_buffer, (ssize_t)n);
+            if (err != ESP_OK) break;
+        }
+        if (n < 4096) {
+            if (ferror(fp)) err = ESP_FAIL;
+            break;
+        }
+    }
+    fclose(fp);
+    return err;
+}
+
+static esp_err_t logs_download_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    if (s_cfg.is_flash) return wifi_response(req, "503 Service Unavailable", "{\"error\":\"未检测到 TF 卡\"}");
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再下载系统日志\"}");
+
+    // 下载前排空内存日志，保证刚复现的异常能完整包含在导出文件里。
+    // Flush buffered records before reading so freshly reproduced faults appear in the download.
+    if (s_cfg.syslog_flush_cb) (void)s_cfg.syslog_flush_cb(1000);
+
+    char bak_path[192], cur_path[192];
+    snprintf(bak_path, sizeof(bak_path), "%s/logs/sys.log.1", s_root);
+    snprintf(cur_path, sizeof(cur_path), "%s/logs/sys.log", s_root);
+    struct stat st_bak = {0}, st_cur = {0};
+    const bool has_bak = stat(bak_path, &st_bak) == 0 && S_ISREG(st_bak.st_mode) && st_bak.st_size > 0;
+    const bool has_cur = stat(cur_path, &st_cur) == 0 && S_ISREG(st_cur.st_mode) && st_cur.st_size > 0;
+    if (!has_bak && !has_cur) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "404 Not Found", "{\"error\":\"暂无系统日志文件\"}");
+    }
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"mogo-syslog.log\"");
+    esp_err_t err = ESP_OK;
+    if (has_bak) err = stream_log_file(req, bak_path);
+    if (err == ESP_OK && has_cur) err = stream_log_file(req, cur_path);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    return err;
+}
+
 static esp_err_t clock_handler(httpd_req_t *req) {
     if (!management_request(req)) return respond_error(req, 403);
     if (req->content_len < 12 || req->content_len > 48) return respond_error(req, 400);
@@ -2646,7 +2752,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 18; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 20; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -2676,6 +2782,8 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/books", .method = HTTP_POST, .handler = books_handler },
         { .uri = "/signature", .method = HTTP_GET, .handler = signature_handler },
         { .uri = "/signature", .method = HTTP_POST, .handler = signature_handler },
+        { .uri = "/logs", .method = HTTP_GET, .handler = logs_status_handler },
+        { .uri = "/logs/download", .method = HTTP_GET, .handler = logs_download_handler },
         { .uri = "/clock", .method = HTTP_POST, .handler = clock_handler },
         { .uri = "/titles", .method = HTTP_GET, .handler = titles_handler },
         { .uri = "/titles", .method = HTTP_POST, .handler = titles_handler },

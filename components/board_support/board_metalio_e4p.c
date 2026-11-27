@@ -25,13 +25,12 @@
 #include "esp_system.h"
 #include "board_i2c.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
-#if CONFIG_DISPLAY_POWER_DIAG
-#include "esp_timer.h"
-#endif
 
+#include "board_crashlog.h"
 #include "epd_display.h"
 #include "epdiy.h"
 #include "fca9555.h"
@@ -132,11 +131,11 @@ static atomic_bool s_rails_on;
 static atomic_bool s_pwrup;
 static atomic_bool s_vcom_ctrl;
 static atomic_bool s_wakeup;
-#if CONFIG_DISPLAY_POWER_DIAG
-// 仅记录请求时序；软件锁存不能替代实际轨电压测量。
-// Record request timing only; software latches do not measure rail voltages.
+// 仅记录请求时序与最近上电失败阶段；正常上电路径不增加 I2C 访问。
+// Record request timing and latest power-on failure stage only; zero extra I2C on normal power-on.
 static int64_t s_diag_power_on_us, s_diag_power_off_us;
-#endif
+static const char* s_power_fail_stage;
+static uint8_t s_power_fail_regs[4];
 static atomic_uchar s_p0_extra; // Motor / PA / CAM 锁存
 static uint8_t s_p1_out = (uint8_t)(IOE_BIT(IO_TP_RST) | IOE_BIT(IO_BT_PA_PWR));
 static int s_vcom_mv = EPD_VCOM_MV;
@@ -377,43 +376,56 @@ static void board_deinit(void) {
     }
 }
 
-#if CONFIG_DISPLAY_POWER_DIAG
 // 失败后才做额外读回，正常上电轮询与扫描不增加 I2C 访问。
 // Extra readback happens only after failure, adding no I2C access to normal power polling or scanning.
 static void power_diag_failed(void) {
-    uint8_t input = 0, output = 0, pg = 0, enable = 0;
+    uint8_t input = 0, output = 0, pg = 0, enable = 0, vcom1 = 0, vcom2 = 0;
     esp_err_t input_err = ioe_read(0, &input);
     esp_err_t output_err = ioe_read(2, &output);
     esp_err_t pg_err = tps_read(TPS_REG_PG, &pg);
     esp_err_t enable_err = tps_read(TPS_REG_ENABLE, &enable);
+    esp_err_t v1_err = tps_read(TPS_REG_VCOM1, &vcom1);
+    esp_err_t v2_err = tps_read(TPS_REG_VCOM2, &vcom2);
+    s_power_fail_regs[0] = input;
+    s_power_fail_regs[1] = output;
+    s_power_fail_regs[2] = pg;
+    s_power_fail_regs[3] = enable;
+    const unsigned vcom_read_mv = (v1_err == ESP_OK && v2_err == ESP_OK)
+        ? ((((unsigned)(vcom2 & 0x01u) << 8) | vcom1) * 10u) : 0u;
+    ESP_LOGW(TAG, "EPD_PWR_FAIL stage=%s in=0x%02x(%d) out=0x%02x(%d) pg=0x%02x(%d) en=0x%02x(%d) vcom_reg=%umV target_vcom=%dmV req=0x%02x",
+             s_power_fail_stage ? s_power_fail_stage : "unknown",
+             input, input_err, output, output_err, pg, pg_err, enable, enable_err,
+             vcom_read_mv, s_vcom_mv, p0_value());
+#if CONFIG_DISPLAY_POWER_DIAG
     ESP_LOGW(TAG, "POWER_DIAG event=failed in=0x%02x in_err=%d out=0x%02x out_err=%d pg=0x%02x pg_err=%d enable=0x%02x enable_err=%d request=0x%02x",
              input, input_err, output, output_err, pg, pg_err, enable, enable_err, p0_value());
-}
 #endif
+}
 
 static void board_poweroff(epd_ctrl_state_t* state);
 
 static bool board_poweron_once(epd_ctrl_state_t* state) {
+    s_power_fail_stage = NULL;
     s_tps_ok = false;
     s_rails_on = false;
     state->ep_output_enable = false;
     state->ep_mode = false;
     gpio_set_level(EPD_PIN_XOE, 0);
     gpio_set_level(EPD_PIN_MODE, 0);
-    if (!s_ioe_ok || s_tps == NULL) return false;
+    if (!s_ioe_ok || s_tps == NULL) { s_power_fail_stage = "no_dev"; return false; }
     state->ep_stv = true;
     s_pwrup = false;
     s_vcom_ctrl = false;
     s_wakeup = true;
-    if (p0_write() != ESP_OK) return false;
+    if (p0_write() != ESP_OK) { s_power_fail_stage = "wake_ioe"; return false; }
     vTaskDelay(pdMS_TO_TICKS(50));
     uint8_t revid = 0;
     if (tps_probe() != ESP_OK || tps_read(TPS_REG_REVID, &revid) != ESP_OK ||
         tps_write(TPS_REG_UPSEQ0, 0xE4) != ESP_OK ||
-        tps_write(TPS_REG_UPSEQ1, 0x55) != ESP_OK) return false;
+        tps_write(TPS_REG_UPSEQ1, 0x55) != ESP_OK) { s_power_fail_stage = "tps_seq"; return false; }
     s_pwrup = true;
     s_vcom_ctrl = true;
-    if (p0_write() != ESP_OK) return false;
+    if (p0_write() != ESP_OK) { s_power_fail_stage = "pwrup_ioe"; return false; }
     vTaskDelay(pdMS_TO_TICKS(50));
     bool pgood = false;
     for (int i = 0; i < 200; ++i) {
@@ -424,9 +436,9 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
-    if (!pgood) return false;
+    if (!pgood) { s_power_fail_stage = "ext_pgood"; return false; }
     if (tps_write(TPS_REG_ENABLE, 0x3F) != ESP_OK ||
-        tps_set_vcom_mv(s_vcom_mv) != ESP_OK) return false;
+        tps_set_vcom_mv(s_vcom_mv) != ESP_OK) { s_power_fail_stage = "en_vcom"; return false; }
     bool pg_ready = false;
     for (int i = 0; i < 200; ++i) {
         uint8_t pg = 0;
@@ -436,7 +448,7 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
-    if (!pg_ready || p0_write() != ESP_OK) return false;
+    if (!pg_ready || p0_write() != ESP_OK) { s_power_fail_stage = pg_ready ? "final_ioe" : "tps_pg"; return false; }
     state->ep_output_enable = true;
     gpio_set_level(EPD_PIN_XOE, 1);
     s_rails_on = true;
@@ -447,8 +459,8 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
 
 static void board_poweron(epd_ctrl_state_t* state) {
     if (s_rails_on) return;
-#if CONFIG_DISPLAY_POWER_DIAG
     const int64_t started_us = esp_timer_get_time();
+#if CONFIG_DISPLAY_POWER_DIAG
     ESP_LOGI(TAG, "POWER_DIAG event=on_start off_ms=%lld request=0x%02x oe=%d mode=%d",
              (long long)(s_diag_power_off_us ? (started_us - s_diag_power_off_us) / 1000 : -1),
              p0_value(), state->ep_output_enable, state->ep_mode);
@@ -457,28 +469,34 @@ static void board_poweron(epd_ctrl_state_t* state) {
     // Vendor initial attempt plus three complete power-cycle retries; restart instead of scanning on failed rails.
     for (unsigned attempt = 0; attempt < 4; ++attempt) {
         if (board_poweron_once(state)) {
-#if CONFIG_DISPLAY_POWER_DIAG
             s_diag_power_on_us = esp_timer_get_time();
+            const int64_t elapsed_ms = (s_diag_power_on_us - started_us) / 1000;
+            if (attempt > 0 || elapsed_ms > 180) {
+                ESP_LOGW(TAG, "EPD_PWR_WARN event=on_recovered attempt=%u elapsed_ms=%lld vcom=%dmV",
+                         attempt, (long long)elapsed_ms, s_vcom_mv);
+            }
+#if CONFIG_DISPLAY_POWER_DIAG
             ESP_LOGI(TAG, "POWER_DIAG event=ready elapsed_ms=%lld request=0x%02x oe=%d mode=%d",
-                     (long long)((s_diag_power_on_us - started_us) / 1000),
+                     (long long)elapsed_ms,
                      p0_value(), state->ep_output_enable, state->ep_mode);
 #endif
             return;
         }
-#if CONFIG_DISPLAY_POWER_DIAG
         power_diag_failed();
-#endif
         board_poweroff(state);
         if (attempt < 3) vTaskDelay(pdMS_TO_TICKS(100));
     }
-    ESP_LOGE(TAG, "TPS PWR_GOOD timeout");
+    rp_restart_note_record(RP_RESTART_TPS_PGOOD, s_power_fail_regs[0], s_power_fail_regs[1],
+                           s_power_fail_regs[2], s_power_fail_regs[3],
+                           s_power_fail_stage ? s_power_fail_stage : "tps_pgood");
+    ESP_LOGE(TAG, "TPS PWR_GOOD timeout stage=%s in=0x%02x out=0x%02x pg=0x%02x en=0x%02x",
+             s_power_fail_stage ? s_power_fail_stage : "unknown",
+             s_power_fail_regs[0], s_power_fail_regs[1], s_power_fail_regs[2], s_power_fail_regs[3]);
     esp_restart();
 }
 
 static bool board_poweroff_checked(epd_ctrl_state_t* state) {
-#if CONFIG_DISPLAY_POWER_DIAG
     const bool was_on = s_rails_on;
-#endif
     // 只有真正关电才撤 VCOM；release_drive 不碰它。
     // VCOM drops only on real power-off; release_drive never touches it.
     state->ep_stv = false;
@@ -499,11 +517,16 @@ static bool board_poweroff_checked(epd_ctrl_state_t* state) {
     // The final successful write contains all shutdown bits; never report power-off after a failed command.
     s_rails_on = !confirmed;
     s_tps_ok = false;
-#if CONFIG_DISPLAY_POWER_DIAG
     s_diag_power_off_us = esp_timer_get_time();
+    const int64_t held_ms = was_on && s_diag_power_on_us
+        ? (s_diag_power_off_us - s_diag_power_on_us) / 1000 : -1;
+    if (!confirmed || held_ms > 2000) {
+        ESP_LOGW(TAG, "EPD_PWR_WARN event=off confirmed=%d was_on=%d held_ms=%lld req=0x%02x",
+                 confirmed, was_on, (long long)held_ms, p0_value());
+    }
+#if CONFIG_DISPLAY_POWER_DIAG
     ESP_LOGI(TAG, "POWER_DIAG event=off_request was_on=%d held_ms=%lld request=0x%02x oe=%d mode=%d",
-             was_on, (long long)(was_on && s_diag_power_on_us ?
-                 (s_diag_power_off_us - s_diag_power_on_us) / 1000 : -1),
+             was_on, (long long)held_ms,
              p0_value(), state->ep_output_enable, state->ep_mode);
 #endif
     return confirmed;

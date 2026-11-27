@@ -44,6 +44,8 @@
 #include "lock_sleep_trace.h"
 #endif
 #include "board_sd.h"
+#include "board_crashlog.h"
+#include "system_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -362,6 +364,7 @@ static bool pickup_wait_quiet(sc7a20h_handle_t acc, int quiet_ms, int timeout_ms
 }
 
 static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t deadline_us, EpdiyHighlevelState *hl) {
+    rp_sleep_trace_begin();
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_begin();
 #endif
@@ -390,6 +393,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     bool pickup = acc != NULL && app_settings_pickup_wake();
     bool acc_armed = false;
     periph_suspend(false);
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_PARKED, 0);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_PARKED, 0);
 #endif
@@ -441,6 +445,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     esp_err_t last_sleep_error = ESP_OK;
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
+    (void)system_log_flush(250);
     for (;;) {
         int64_t now_us = esp_timer_get_time();
         // The PMU event is authoritative even if the IOE edge was missed.
@@ -517,10 +522,12 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             continue;
         }
         int64_t t0 = esp_timer_get_time();
+        rp_sleep_trace_mark(RP_SLEEP_PHASE_SLEEP_ENTER, 0);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
         lock_sleep_trace_mark(LOCK_TRACE_SLEEP_ENTER, 0);
 #endif
         esp_err_t sleep_error = app_s31_light_sleep_start();
+        rp_sleep_trace_mark(RP_SLEEP_PHASE_SLEEP_RETURN, (int32_t)sleep_error);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
         lock_sleep_trace_mark(LOCK_TRACE_SLEEP_RETURN, (int32_t)sleep_error);
 #endif
@@ -532,6 +539,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         if (sleep_error == ESP_OK) {
             cache_wake_restore_apply();
         }
+        rp_sleep_trace_mark(RP_SLEEP_PHASE_CACHE_RESTORED, (int32_t)sleep_error);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
         lock_sleep_trace_mark(LOCK_TRACE_CACHE_RESTORED, (int32_t)sleep_error);
 #endif
@@ -593,6 +601,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     }
 
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_WAKE);
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_EXIT, (int32_t)exit);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_EXIT, (int32_t)exit);
 #endif
@@ -610,6 +619,16 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     app_settings_set_last_wake((uint8_t)(wake == APP_WAKE_TIMEOUT ? APP_WAKE_NONE : wake));
     (void)device_power_key_sampler_enable(key_sampling);
     sleep_trace_finish(&trace, exit, wake);
+    const int64_t sleep_ms = (esp_timer_get_time() - trace.start_us) / 1000;
+    system_log_note_wake((int)wake, sleep_ms);
+    system_log_critical("SLEEP_SUMMARY",
+                        "exit=%u wake=%u ble_blk=%lu att=%lu ok=%lu fail=%lu gpio=%lu timer=%lu "
+                        "irq_low=%lu last_err=%ld total_ms=%lld",
+                        (unsigned)exit, (unsigned)wake, (unsigned long)trace.ble_blocked,
+                        (unsigned long)trace.attempts, (unsigned long)trace.successes,
+                        (unsigned long)trace.failures, (unsigned long)trace.gpio_wakes,
+                        (unsigned long)trace.timer_wakes, (unsigned long)trace.irq_low_polls,
+                        (long)trace.last_error, (long long)sleep_ms);
     return wake;
 }
 
@@ -677,6 +696,8 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     (void)app_sync_time_to_pmu();
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_OFF);
     (void)device_power_batt_log_flush(250);
+    system_log_critical("POWER", "enter_host_sleep mode=%d", (int)mode);
+    (void)system_log_flush(250);
     // 必须先断面板轨，再拉低 MODE，避免常开逻辑仍耗电。/ Drop panel rails before parking MODE on the always-on supply.
     pmu_selftest_prepare_powerdown();
     periph_suspend(true);
@@ -739,6 +760,9 @@ esp_err_t app_sync_time_to_pmu(void) {
 
 void app_restart_host(void) {
     (void)app_sync_time_to_pmu();
+    rp_restart_note_record(RP_RESTART_HOST_NORMAL, PMU_ACTION_HOST_NORMAL_RESTART, 0x5052, 0, 0, "app_restart_host");
+    system_log_critical("POWER", "app_restart_host");
+    (void)system_log_flush(300);
     pmu_selftest_prepare_powerdown();
     frontlight_suspend();
     esp_err_t err = device_power_action(PMU_ACTION_HOST_NORMAL_RESTART, 250, 0x5052);

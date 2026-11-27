@@ -4,6 +4,7 @@
  */
 #include "memory_inventory.h"
 #include "display_memory.h"
+#include "system_log.h"
 #include "ttf_font.h"
 #include "ui_font.h"
 #include "reader_prefetch.h"
@@ -32,6 +33,7 @@ void memory_inventory_snapshot(const display_state_t *display, mm_snapshot_t *ou
     if (!out) return;
     mm_get_snapshot(out);
     display_visit_allocations(display, count_allocation, &out->owner[MM_OWNER_SYSTEM]);
+    system_log_visit_allocations(count_allocation, &out->owner[MM_OWNER_SYSTEM]);
     ui_font_visit_allocations(count_allocation, &out->owner[MM_OWNER_UI_CACHE]);
     ui_avatar_visit_allocations(count_allocation, &out->owner[MM_OWNER_UI_CACHE]);
     if (reader_prefetch_try_lock()) {

@@ -83,7 +83,7 @@ See the persistence matrix for actual paths, backup support and layout risks; th
 | `main/ota/` | TF/联网升级、发布清单、下载校验与升级任务。/ Card/online upgrades, release manifests, download verification and update workers. |
 | `main/settings/` | NVS 设置、迁移与备份恢复，不含设置页面。/ NVS settings, migrations and backup/restore, separate from the settings page. |
 | `main/time/` | 后台校时、对时准入策略及时间服务接口。/ Background calibration, sync admission policy and time-service contracts. |
-| `main/diagnostics/` | 默认关闭的阅读计时与资源快照，不决定产品行为。/ Default-off reader timing and resource snapshots, without product behavior decisions. |
+| `main/diagnostics/` | 默认关闭的阅读计时、资源快照与可选系统诊断日志（`system_log_core`/`system_log`，默认关，开启时旁路 `esp_log_set_vprintf` 与独立关键环滚动写入 TF `/sdcard/logs/sys.log` / `sys.log.1`），不决定产品行为。/ Default-off reader timing, resource snapshots and opt-in system diagnostic logging (`system_log_core`/`system_log`, default off; tees `esp_log_set_vprintf` plus a critical-event ring into rolling TF `/sdcard/logs/sys.log` / `sys.log.1`), without product behavior decisions. |
 | `main/services/` | 跨页内存管理、USB 存储、字体上下文、文件任务交还、触摸震动、天气代理/缓存、阅读手账与迷你书库快照；见[内存契约](development/designs/MEMORY_MANAGEMENT.md)、[天气](development/guides/WEATHER.md)和[手账](development/guides/READING_JOURNAL.md)。/ Cross-page memory management, USB storage, font contexts, file-worker handoff, touch haptics, weather proxy/cache, journal and mini-library snapshots; see their contracts. |
 | `main/platform/` | S31 平台输入适配，向应用提供统一输入快照。/ S31 input adaptation with uniform application snapshots. |
 | `main/assets/` | 内置字体、图标、图片等资源及生成数据。/ Bundled fonts, icons, images and generated assets. |
@@ -108,10 +108,10 @@ After frontlight and radios stop, board sleep cuts the P14 Bluetooth/amplifier s
 
 | 路径 / Path | 职责 / Role |
 | --- | --- |
-| `components/board_support/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM。/ Board BSP. |
+| `components/board_support/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM 与跨复位 RTC 诊断黑匣子（`board_crashlog`）。/ Board BSP, plus cross-reset RTC diagnostic black-box (`board_crashlog`). |
 | `components/book_search/` | 离线拼音/首字母/英文书名匹配，设备和网页共用；字表由工具生成。/ Shared offline pinyin, initials and English matching with a generated table. |
 | `components/device_power/` | 电量、充电、RTC 与电源键接口；S31 选 Metalio 后端，旧 CW32 线格式在 `pmu_protocol.h`。/ Battery, charging, RTC and power keys; S31 selects Metalio, with the legacy CW32 wire format in `pmu_protocol.h`. |
-| `components/wifi_transfer/` | 热点与已有 WiFi 传书、配网和校时会话。/ AP/STA book transfer, provisioning and time-sync sessions. |
+| `components/wifi_transfer/` | 热点与已有 WiFi 传书、配网、校时会话及只读系统日志状态与下载（`/logs`、`/logs/download`）。/ AP/STA book transfer, provisioning, time-sync sessions and read-only system log status/download (`/logs`, `/logs/download`). |
 | `components/epdiy/` | 上游裁剪 fork（LCD 路径）。改动清单在其 LICENSE。不要为注释去改它。/ Trimmed upstream fork. Leave it alone for comment work. |
 | `components/cst836u/` `sc7a20h/` `fca9555/` | 当前触摸、加速度计及扩展口驱动；旧名称包含 FT6336U/TCA9555 适配。/ Current touch, accelerometer and expander drivers, including FT6336U/TCA9555 adaptations under legacy names. |
 | `components/e0470_epaper_waveform/` | 面板波形与裁剪。`waveforms/*.h` 是数据表。/ Panel waveforms. |

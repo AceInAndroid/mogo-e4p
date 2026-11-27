@@ -32,7 +32,16 @@ typedef struct {
     bool space_valid;
     esp_err_t space_error;
     esp_err_t error;
+    uint32_t freq_khz;       ///< 成功挂载时协商的 SDMMC 时钟（kHz），未挂载为 0 / Negotiated SDMMC clock in kHz when mounted
+    uint8_t probe_attempts;  ///< 本次挂载尝试次数 / Mount probe attempts used
 } board_sd_info_t;
+
+/// 存储可用性观察者回调（供系统日志服务在卸卡/格式化/USB 读卡前同步停写与落盘）。
+/// Storage availability callback so the system log service flushes and pauses before unmount/format/USB.
+typedef bool (*board_sd_storage_cb_t)(bool available, uint32_t timeout_ms);
+/// 注册系统日志存储状态回调；注册时若卡已挂载不会主动回调，调用方可查询 board_sd_is_mounted()。
+/// Register the system log storage callback; callers may query board_sd_is_mounted() for initial state.
+void board_sd_set_sys_log_storage_cb(board_sd_storage_cb_t cb);
 
 /// 首次无卡开机后插卡可重新探测；已挂载卡拔出失效仍须显式 remount。
 /// / Probe a first insertion after an empty boot; a removed mounted card still needs explicit remount.

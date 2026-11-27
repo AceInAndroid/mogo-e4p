@@ -6469,9 +6469,26 @@ static app_redraw_t reader_return(app_ctx_t *ctx) {
 
 static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item_t* item) {
     if (!item || !strcmp(ttf_font_path(), item->path)) return APP_REDRAW_NONE;
+    unsigned embedded_slots = 0;
+    for (int slot = TTF_FONT_SLOT_SYSTEM + 1; slot < TTF_FONT_SLOTS; ++slot) {
+        if (ttf_font_slot_ready(slot)) ++embedded_slots;
+    }
     char previous[TTF_FONT_PATH_MAX];
     copy_text(previous, sizeof(previous), ttf_font_path());
-    if (ttf_font_open(item->path) != ESP_OK) return APP_REDRAW_NONE;
+    esp_err_t open_err = ttf_font_open(item->path);
+    if (open_err != ESP_OK) {
+        const ttf_font_open_diag_t *d = ttf_font_last_open_diag();
+        ESP_LOGW(TAG, "[DIAG/FONT_SWITCH] result=open_fail err=%d stage=%s errno=%d tables=%u magic=%08lx "
+                 "tag=%s need=%lu psram_max=%lu book_fonts=%d embedded=%u target=%.96s",
+                 (int)open_err, d ? ttf_font_open_stage_name(d->stage) : "?",
+                 d ? d->err_no : 0, d ? (unsigned)d->num_tables : 0u,
+                 d ? (unsigned long)d->magic : 0ul,
+                 (d && d->missing_tag[0]) ? d->missing_tag : "none",
+                 d ? (unsigned long)d->need_bytes : 0ul,
+                 d ? (unsigned long)d->largest_psram : 0ul,
+                 (int)app_settings_book_fonts(), embedded_slots, item->path);
+        return APP_REDRAW_NONE;
+    }
     size_t off = book_layout_page_start_offset(s_reader_session.position.page);
     lock_draw();
     invalidate_prep();
@@ -6482,8 +6499,23 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
         (void)reader_session_build_layout(&s_reader_session, reader_session_content(&s_reader_session), body_rect(), s_px);
     }
     unlock_draw();
-    if (!ok) return APP_REDRAW_NONE;
+    if (!ok) {
+        ESP_LOGW(TAG, "[DIAG/FONT_SWITCH] result=reflow_fail px=%d psram=%u/%u book_fonts=%d embedded=%u target=%.96s",
+                 s_px,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+                 (int)app_settings_book_fonts(), embedded_slots, item->path);
+        return APP_REDRAW_NONE;
+    }
     app_settings_set_font_path(item->path);
+    const bool nvs_matched = !strcmp(app_settings_font_path(), item->path);
+    if (!nvs_matched) {
+        ESP_LOGW(TAG, "[DIAG/FONT_SWITCH] result=nvs_mismatch saved=%.64s target=%.64s",
+                 app_settings_font_path(), item->path);
+    } else {
+        ESP_LOGI(TAG, "[DIAG/FONT_SWITCH] result=ok px=%d book_fonts=%d embedded=%u target=%.96s",
+                 s_px, (int)app_settings_book_fonts(), embedded_slots, item->path);
+    }
     copy_text(s_font_path, sizeof(s_font_path), item->path);
     save_progress();
     return APP_REDRAW_PAGE;

@@ -37,7 +37,7 @@ async function setup(options={}) {
     const el=create(match[1]);el.className=attrs.match(/\bclass="([^"]+)"/)?.[1]||'';el.hidden=/\bhidden\b/.test(attrs);
     if(id){el.id=id[1];nodes.set(el.id,el);}if(view)el.dataset.view=view[1];if(folder)el.dataset.folder=folder[1];
   }
-  const document={documentElement:{},
+  const document={documentElement:{},body:{append(el){state.downloads.push(el);}},
     getElementById(id){assert.ok(nodes.has(id),'Missing HTML id '+id);return nodes.get(id);},
     createElement:create,createElementNS:(_,tag)=>create(tag),addEventListener(){},
     querySelectorAll(selector){
@@ -48,9 +48,14 @@ async function setup(options={}) {
       return all.filter(el=>el.tagName==='button'||el.tagName==='input');
     }
   };
-  const state={gets:[],mutations:[],sent:[],signature:'慢慢阅读',signatures:[],prompts:[],infoReads:0,clock:0,tick:null};
+  const state={gets:[],mutations:[],sent:[],downloads:[],signature:'慢慢阅读',signatures:[],prompts:[],infoReads:0,logsReads:0,clock:0,tick:null};
   const json=(body,status=200)=>({status,json:async()=>body});
   const fetch=async(url,request={})=>{
+    if(url==='/logs'){
+      ++state.logsReads;
+      if(options.logsError)return json({error:'读取系统日志状态失败'},500);
+      return json(options.logs||{enabled:true,sd_ready:!options.isFlash,available:!options.isFlash,total_bytes:12288,current_bytes:8192,backup_bytes:4096,written_lines:42,dropped_lines:0,io_errors:0,files:options.isFlash?[]:[{name:'sys.log.1',size:4096},{name:'sys.log',size:8192}]});
+    }
     if(url==='/signature'){
       if(options.signatureError)return json({error:'签名读取失败'},500);
       if(request.method==='POST'){state.signature=request.body;state.signatures.push(request.body);}
@@ -292,6 +297,18 @@ async function edit(t,action,name){
   await t.get('wallpaperSend').onclick();assert.match(t.state.sent.at(-1).url,/^\/image-upload\?name=pico-wallpaper-.+&wallpaper=1$/);assert.match(t.get('wallpaperResult').textContent,/已设为壁纸锁屏/);
   t.run("location.hash='#signature';route()");assert.equal(t.get('files-view').hidden,true);assert.equal(t.get('signature-view').hidden,false);
   t.get('signatureText').value='<b>纯文本</b>';t.get('signatureText').oninput();assert.equal(t.get('signaturePreview').textContent,'<b>纯文本</b>');
+  // 系统日志视图：拉取状态、渲染轮转文件大小并触发一键下载，无卡或无日志时禁用下载。
+  // System-log view: fetches status, renders rotated files, triggers download and disables when absent.
+  t.run("location.hash='#logs';route()");await flush();await flush();
+  assert.equal(t.get('logs-view').hidden,false);assert.equal(t.get('signature-view').hidden,true);
+  assert.equal(t.state.logsReads,1);assert.equal(t.get('logsDownload').disabled,false);
+  assert.match(t.get('logsStatus').textContent,/日志记录已开启/);assert.equal(t.get('logsFiles').children.length,2);
+  t.get('logsDownload').onclick();assert.equal(t.state.downloads.at(-1).href,'/logs/download');assert.equal(t.state.downloads.at(-1).download,'mogo-syslog.log');
+  t=await setup({logs:{enabled:false,sd_ready:true,available:false,total_bytes:0,current_bytes:0,backup_bytes:0,written_lines:0,dropped_lines:0,io_errors:0,files:[]}});
+  t.run("location.hash='#logs';route()");await flush();await flush();
+  assert.equal(t.get('logsDownload').disabled,true);assert.match(t.get('logsStatus').textContent,/日志记录已关闭/);
+  t=await setup({locale:'en'});
+  assert.notEqual(t.run("tr('下载系统日志')"),'下载系统日志');assert.notEqual(t.run("tr('系统日志')"),'系统日志');
   const symbols=new Set([...html.matchAll(/<symbol id="([^"]+)"/g)].map(match=>match[1]));
   for(const match of html.matchAll(/<use href="#([^"]+)"/g))assert.ok(symbols.has(match[1]),'Missing symbol '+match[1]);
   console.log('transfer web interaction tests passed');

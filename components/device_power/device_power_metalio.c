@@ -383,6 +383,8 @@ static void cx_charger_poll(int64_t now, bool have_v, uint16_t mv,
     const bool below = mv < CX_CHG_VREG_MV;
     const uint8_t vbus = status & 0x07;
     if (!s_charger_uv_shutdown && mv <= 3100 && have_status && vbus == 0) {
+        ESP_LOGW(TAG, "[DIAG/POWER] BATT_UV_SHUTDOWN mv=%u ma=%d chg=0x%02x",
+                 (unsigned)mv, have_i ? (int)ma : 0, (unsigned)status);
         batt_log_undervoltage(now, mv, have_i, ma, status);
         const uint8_t shutdown = 0x01;
         if (dev_write(s_cx, CX_REG_CHG_CTRL3, &shutdown, 1) == ESP_OK) {

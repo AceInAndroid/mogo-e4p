@@ -101,6 +101,8 @@ idf_component_register(
         "diagnostics/reader_perf.c"
         "diagnostics/network_diagnostics.c"
         "diagnostics/lock_sleep_trace.c"
+        "diagnostics/system_log_core.c"
+        "diagnostics/system_log.c"
         "display/display_main_waveform.c"
         "display/display_reader_waveform.c"
         "display/display_normalize.c"

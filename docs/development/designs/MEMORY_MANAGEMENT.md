@@ -70,7 +70,7 @@ Migrated reader prefetch uses `MM_OWNER_READER`, PSRAM, 16-byte alignment and a 
 
 | 分项 / Owner | 已覆盖的资源 / Covered resources |
 | --- | --- |
-| 系统/显示 / System/display | 显示前帧、后帧、差分帧与脏行/列 / Display front, back and difference frames plus dirty lines/columns |
+| 系统/显示 / System/display | 显示前帧、后帧、差分帧与脏行/列；开启系统日志时的 PSRAM 环形/关键/刷新缓冲（约 148 KiB，关闭即释放） / Display front, back and difference frames plus dirty lines/columns; opt-in system log PSRAM ring/critical/flush buffers (~148 KiB, freed when disabled) |
 | 阅读/字体 / Reader/fonts | 常驻字体源、字体表、工作区、字形/块缓存、布局、背景及已登记预绘帧 / Resident font sources/tables/workspaces/glyphs/blocks, layout, background and tracked prefetch |
 | UI 缓存 / UI cache | UI 字形数组及位图、头像缓存 / UI glyph array/bitmaps and avatar caches |
 | 网络传输 / Network transfer | 已发布的传输缓冲实际容量、HTTP 任务申请的内部栈；驱动不在此列 / Published transfer-buffer capacity and requested HTTP internal stack; excludes drivers |

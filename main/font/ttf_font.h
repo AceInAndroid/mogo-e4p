@@ -87,11 +87,46 @@ void ttf_font_set_failure_hook(
 #define TTF_COVER_GAMMA 0.5f
 #endif
 
+/// 字体打开诊断阶段：用于定位“无法更换阅读字体”的具体失败环节。
+/// Font-open diagnostic stages for pinpointing why a reading/system font switch failed.
+typedef enum {
+    TTF_OPEN_STAGE_OK = 0,               ///< 打开成功 / Open succeeded
+    TTF_OPEN_STAGE_INVALID_PATH,         ///< 路径无效或隐藏伴随文件 / Invalid path or AppleDouble sidecar
+    TTF_OPEN_STAGE_WORK_OOM,             ///< ttf_work_t 分配失败 / ttf_work_t allocation failed
+    TTF_OPEN_STAGE_OPEN_ERR,             ///< open() 失败 / POSIX open() failed
+    TTF_OPEN_STAGE_HEADER_READ,          ///< 文件头读取失败或文件过短 / SFNT header read failed or file too short
+    TTF_OPEN_STAGE_CFF_FILE_UNSUPPORTED, ///< SD 卡上的 OTTO(CFF) OpenType 字体不支持 / File-backed OTTO(CFF) unsupported
+    TTF_OPEN_STAGE_TTC_UNSUPPORTED,      ///< ttcf 字体集合不支持 / TrueType Collection (ttcf) unsupported
+    TTF_OPEN_STAGE_TOO_MANY_TABLES,      ///< SFNT 表数量超过 32 / More than 32 SFNT tables
+    TTF_OPEN_STAGE_MISSING_TABLE,        ///< 缺少必需表（cmap/glyf/head/hhea/hmtx/loca/maxp）/ Missing required SFNT table
+    TTF_OPEN_STAGE_WORK_ALLOC_OOM,       ///< 工作字体 PSRAM 分配失败 / Working-font PSRAM allocation failed
+    TTF_OPEN_STAGE_COPY_TABLE_IO,        ///< 复制表内容 I/O 失败 / Table copy I/O failed
+    TTF_OPEN_STAGE_LOCA_ALLOC_OOM,       ///< loca 副本 PSRAM 分配失败 / loca copy PSRAM allocation failed
+    TTF_OPEN_STAGE_STB_INIT_FAIL,        ///< stbtt_InitFont 返回失败 / stbtt_InitFont rejected the working font
+} ttf_font_open_stage_t;
+
+typedef struct {
+    ttf_font_open_stage_t stage; ///< 失败阶段 / Failure stage
+    int err_no;                  ///< 捕获到的 errno / Captured errno
+    bool io_error;               ///< 是否属瞬时卡 I/O 错 / Whether caused by transient card I/O
+    uint32_t file_size;          ///< 文件字节数 / File size in bytes
+    uint16_t num_tables;         ///< SFNT numTables / SFNT table count
+    uint32_t magic;              ///< 前 4 字节魔数（大端）/ Leading 4-byte magic (big-endian)
+    uint32_t need_bytes;         ///< 失败分配所需字节 / Requested allocation size
+    uint32_t largest_psram;      ///< 当时最大连续 PSRAM 块 / Largest contiguous PSRAM block
+    char missing_tag[5];         ///< 缺失或读错的表名 / Missing or failed SFNT table tag
+    char path[TTF_FONT_PATH_MAX]; ///< 尝试打开的路径 / Attempted font path
+} ttf_font_open_diag_t;
+
 esp_err_t ttf_font_init(void);
 esp_err_t ttf_font_open(const char* path);
 /// 上一次 `ttf_font_open` 失败是否来自卡上 I/O（而非文件本身无效）。
 /// Whether the last `ttf_font_open` failed on card I/O rather than an invalid file.
 bool ttf_font_open_io_error(void);
+/// 最近一次目标字体打开尝试的结构化诊断（不受随后回退到旧字体/内建字体的覆盖）。
+/// Structured diagnostics from the most recent target font open attempt (preserved across fallback restores).
+const ttf_font_open_diag_t* ttf_font_last_open_diag(void);
+const char* ttf_font_open_stage_name(ttf_font_open_stage_t stage);
 esp_err_t ttf_font_open_builtin(void);
 bool ttf_font_is_builtin(void);
 bool ttf_font_path_is_builtin(const char* path);

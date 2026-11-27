@@ -89,6 +89,9 @@ esp_err_t mm_request_clean(mm_clean_reason_t reason, uint32_t *request_id) {
     (void)reason; if (request_id) *request_id = 1; return 0;
 }
 void mm_tick(int64_t now_ms) { (void)now_ms; }
+void system_log_set_context(const char *page, const char *op) { (void)page; (void)op; }
+void system_log_critical(const char *category, const char *fmt, ...) { (void)category; (void)fmt; }
+void system_log_heartbeat_tick(int64_t now_ms, const char *page) { (void)now_ms; (void)page; }
 // 阅读正文返回：正文可见且恢复点可用时由主循环记下，返回时重开同一本书。
 // Reader-body return: the loop captures the resume point when the body is visible
 // and reopens the same book on the way back.

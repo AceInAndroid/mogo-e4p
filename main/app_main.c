@@ -63,6 +63,7 @@
 #include "network_service.h"
 #include "memory_manager.h"
 #include "app_lifecycle.h"
+#include "system_log.h"
 
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
@@ -84,15 +85,17 @@ static void restore_time_from_pmu(void) {
 // 已标定则开机读一次喂给 epdiy。未标定先用板级默认出开机图，随后拦住进标定页。
 // Load VCOM once when set. Otherwise keep the board default for the splash,
 // then gate into the setup page.
-static bool resolve_vcom_at_boot(void) {
+static bool resolve_vcom_at_boot(int *mv_out) {
     int mv = 0;
     for (int i = 0; i < 3; i++) {
         if (device_power_vcom_get(&mv) == ESP_OK) {
             epd_set_vcom((uint16_t)mv);
+            if (mv_out) *mv_out = mv;
             ESP_LOGI(TAG, "panel VCOM loaded from PMU");
             return true;
         }
     }
+    if (mv_out) *mv_out = 0;
     ESP_LOGW(TAG, "panel VCOM unset, keeping board default until setup");
     return false;
 }
@@ -110,13 +113,8 @@ static bool images_match_panel(void) {
     return false;
 }
 
-// 字形失败落到卡根目录：设备很少接串口，把卡插到电脑上就能看到。
-// Glyph failures land at the card root: this board is rarely on a cable, and the card can be
-// read from any computer.
-// 中文：每行带时间、开机秒数、codepoint、gid、字号、原因、PSRAM 余量和字体路径。
-// English: each line carries the time, uptime, codepoint, gid, pixel size, reason, free PSRAM
-// and the active face.
-#define GLYPH_DIAG_PATH "/sdcard/mogo-font.log"
+// 字形失败同时写入 RTC 面包屑与系统日志关键保留环，不再在绘制线程直接阻塞写 TF 根目录。
+// Record glyph failures into RTC breadcrumbs and the system-log critical ring instead of blocking render threads with direct TF writes.
 static void glyph_failure_note(uint32_t codepoint, int gid, int pixel_height,
                                ttf_font_failure_t reason) {
     static unsigned logged;
@@ -126,20 +124,10 @@ static void glyph_failure_note(uint32_t codepoint, int gid, int pixel_height,
                       reason == TTF_FONT_FAIL_ALLOC ? "alloc" :
                       reason == TTF_FONT_FAIL_RETRY_OK ? "retry" : "read";
     rp_crash_log("glyph %04X g%d %s", (unsigned)codepoint, gid, why);
-    FILE *f = fopen(GLYPH_DIAG_PATH, "a");
-    if (f == NULL) return;
-    time_t now = time(NULL);
-    struct tm tmv;
-    localtime_r(&now, &tmv);
-    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d up=%lus glyph=U+%04X gid=%d px=%d reason=%s "
-               "free=%uKB font=%s\n",
-            tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
-            tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
-            (unsigned long)(esp_timer_get_time() / 1000000),
-            (unsigned)codepoint, gid, pixel_height, why,
-            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024),
-            ttf_font_path());
-    fclose(f);
+    system_log_critical("FONT_GLYPH", "glyph=U+%04X gid=%d px=%d reason=%s free=%uKB font=%s",
+                        (unsigned)codepoint, gid, pixel_height, why,
+                        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024),
+                        ttf_font_path());
 }
 
 // 定时关机关机图与锁屏缓存不同；冷启动总是从一次物理清白重建基准。
@@ -175,6 +163,10 @@ void app_main(void) {
     (void)lock_pin_enabled();
     pico_boot_init(reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
                    reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT);
+    // 系统日志在设置与启动恢复状态就绪后尽早挂载，保证板级初始化和上次崩溃现场全部入账。
+    // Start system logging right after settings and boot recovery init so board bring-up and prior crash forensics are captured.
+    system_log_init(app_settings_sys_log());
+    system_log_set_context("boot", "board_init");
 
     board_handle_t hw;
     if (board_init(&hw) != ESP_OK) return;
@@ -201,7 +193,8 @@ void app_main(void) {
     }
     rp_boot_mark("hw");
     if (hw.pmu_ready) restore_time_from_pmu();
-    const bool vcom_ok = resolve_vcom_at_boot();
+    int vcom_mv = 0;
+    const bool vcom_ok = resolve_vcom_at_boot(&vcom_mv);
     rp_boot_mark("vcom");
     pmu_selftest_bind(hw.sensor);
     app_sleep_bind(hw.touch, hw.sensor);
@@ -219,6 +212,7 @@ void app_main(void) {
 
     const bool resuming = pico_boot_has_resume();
     present_boot_frame(&hl, framebuffer, resuming);
+    system_log_log_boot_hardware(vcom_mv, vcom_ok);
     rp_boot_mark("splash");
 
     ttf_font_set_failure_hook(glyph_failure_note);

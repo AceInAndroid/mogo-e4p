@@ -63,6 +63,9 @@ void reader_prefetch_unlock(void){++reader_unlocks;assert(reader_unlocks==reader
 void ttf_font_visit_allocations(void (*visit)(void *,const void *),void *context){
  assert(!reader_busy&&reader_locks==reader_unlocks+1);++font_visits;visit(context,font_source);
 }
+static void *s_ring_mem,*s_crit_mem,*s_flush_mem;
+static portMUX_TYPE s_mux=portMUX_INITIALIZER_UNLOCKED;
+SYSTEM_LOG_VISITOR
 static size_t network_internal,network_psram;
 void wifi_transfer_memory_usage(size_t *internal,size_t *psram){*internal=network_internal;*psram=network_psram;}
 void mm_get_snapshot(mm_snapshot_t *out){
@@ -164,6 +167,7 @@ int main(void){
 def main():
     visitors = {
         "DISPLAY_VISITOR": ("main/display/display.c", "display_visit_allocations"),
+        "SYSTEM_LOG_VISITOR": ("main/diagnostics/system_log.c", "system_log_visit_allocations"),
         "UI_FONT_VISITOR": ("main/font/ui_font.c", "ui_font_visit_allocations"),
         "LAYOUT_VISITOR": ("main/book/book_layout.c", "book_layout_visit_allocations"),
         "BACKGROUND_VISITOR": ("main/ui/ui_reader_background.c", "ui_reader_background_visit_allocations"),
@@ -187,6 +191,7 @@ def main():
         }
         for header, name in (
             ("ttf_font.h", "ttf_font_visit_allocations"),
+            ("system_log.h", "system_log_visit_allocations"),
             ("ui_font.h", "ui_font_visit_allocations"),
             ("book_layout.h", "book_layout_visit_allocations"),
             ("ui_reader_background.h", "ui_reader_background_visit_allocations"),

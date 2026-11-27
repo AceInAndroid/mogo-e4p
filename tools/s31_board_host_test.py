@@ -42,6 +42,15 @@ static void test_log(const char *tag,const char *fmt,...) {(void)tag;(void)fmt;}
 #define ESP_LOGE(...) test_log(__VA_ARGS__)
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
 static int64_t s_diag_power_on_us, s_diag_power_off_us;
+static const char *s_power_fail_stage;
+static uint8_t s_power_fail_regs[4];
+typedef enum { RP_RESTART_TPS_PGOOD = 1 } rp_restart_cause_t;
+static unsigned restart_notes;
+static void rp_restart_note_record(rp_restart_cause_t cause, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, const char *detail) {
+    assert(cause == RP_RESTART_TPS_PGOOD && detail && detail[0]);
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    ++restart_notes;
+}
 static void *s_ioe = (void *)1, *s_tps = (void *)2;
 static void *s_i2c_bus = (void *)3;
 static bool s_ioe_ok;
@@ -136,7 +145,8 @@ static void reset(void) {
     writes = reads = clears = waits = probes = tps_writes = 0;
     fail_config = fail_tps_read = fail_tps_write = -1;
     failed_output = failed_probe = false; pgood = chip_pgood = true;
-    restarts = xoe_on = order_count = transient_probes = 0; s_diag_power_on_us = s_diag_power_off_us = 0; s_vcom_mv = 1200;
+    restarts = restart_notes = xoe_on = order_count = transient_probes = 0; s_diag_power_on_us = s_diag_power_off_us = 0; s_vcom_mv = 1200;
+    s_power_fail_stage = NULL; memset(s_power_fail_regs, 0, sizeof(s_power_fail_regs));
     init_fault_reg = -1; init_failures = 0;
     init_allocations = bus_resets = 0; allocation_failure = false;
     s_ioe = (void *)1;
@@ -222,10 +232,10 @@ int main(void) {
             case 11: s_tps=NULL; break;
         }
         board_poweron(&state);
-        assert(s_rails_on == (fault==10) && !s_tps_ok && !pins[EPD_PIN_XOE] && !xoe_on && restarts==1);
+        assert(s_rails_on == (fault==10) && !s_tps_ok && !pins[EPD_PIN_XOE] && !xoe_on && restarts==1 && restart_notes==1);
         assert(!state.ep_output_enable && !state.ep_mode && !s_pwrup && !s_wakeup && !s_vcom_ctrl);
         if (fault==0 || fault==3 || (fault>=5 && fault<=9)) assert(probes==4);
-        if (fault==1) assert(reads==800+4*CONFIG_DISPLAY_POWER_DIAG && waits==1508);
+        if (fault==1) assert(reads==800+4 && waits==1508);
         if (fault==2 || fault==4) assert(waits==1508);
         s_tps=(void*)2;
     }

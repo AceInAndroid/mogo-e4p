@@ -80,6 +80,32 @@ static bool health_task_started;
 static sdmmc_host_t health_host;
 static sdmmc_slot_config_t health_slot;
 static bool health_host_valid;
+static uint32_t mounted_freq_khz;
+static uint8_t mounted_attempts;
+static board_sd_storage_cb_t sys_log_storage_cb;
+
+void board_sd_set_sys_log_storage_cb(board_sd_storage_cb_t cb) {
+    portENTER_CRITICAL(&state_lock);
+    sys_log_storage_cb = cb;
+    portEXIT_CRITICAL(&state_lock);
+}
+
+static bool notify_log_storage(bool available, uint32_t timeout_ms) {
+    portENTER_CRITICAL(&state_lock);
+    board_sd_storage_cb_t cb = sys_log_storage_cb;
+    portEXIT_CRITICAL(&state_lock);
+    if (!available) {
+        if (!device_power_batt_log_storage(false, timeout_ms)) return false;
+        if (cb && !cb(false, timeout_ms)) {
+            (void)device_power_batt_log_storage(true, timeout_ms);
+            return false;
+        }
+        return true;
+    }
+    (void)device_power_batt_log_storage(true, timeout_ms);
+    if (cb) (void)cb(true, timeout_ms);
+    return true;
+}
 
 // S31 的 SDMMC 中转资格判定：只允许内部 RAM 且满足主机对齐的缓冲直接 DMA。
 // Relay eligibility for S31 SDMMC: only aligned internal-RAM buffers may DMA directly.
@@ -157,9 +183,15 @@ static void sd_health_tick(void) {
             ff_mutex_give(pdrv);
 #endif
             if (err == ESP_OK) {
+                if (health_absent || health_fails) {
+                    ESP_LOGI(TAG, "SD_HEALTH_OK recovered after fails=%u", health_fails);
+                }
                 health_fails = 0;
                 health_absent = false;
             } else if (++health_fails >= SD_HEALTH_FAILS) {
+                if (!health_absent) {
+                    ESP_LOGW(TAG, "SD_HEALTH_DROP fails=%u err=%s", health_fails, esp_err_to_name(err));
+                }
                 health_absent = true;
             }
         }
@@ -197,7 +229,7 @@ static void publish_info(const board_sd_info_t* info) {
     probe_state = 2;
     const bool log_available = cached_info.mounted && !media_invalidated && info->error == ESP_OK;
     portEXIT_CRITICAL(&state_lock);
-    (void)device_power_batt_log_storage(log_available, 2000);
+    (void)notify_log_storage(log_available, 2000);
 }
 
 static esp_err_t fill_space(board_sd_info_t *info) {
@@ -262,6 +294,8 @@ static void fill_info(board_sd_info_t* info, esp_err_t mount_err) {
 
     info->mounted = true;
     info->needs_format = false;
+    info->freq_khz = mounted_freq_khz;
+    info->probe_attempts = mounted_attempts;
     strlcpy(info->name, card->cid.name, sizeof(info->name));
     snprintf(info->identity, sizeof(info->identity), "%02x-%04x-%08" PRIx32 "-%04x", (unsigned)card->cid.mfg_id,
              (unsigned)card->cid.oem_id, (uint32_t)card->cid.serial, (unsigned)card->cid.date);
@@ -382,6 +416,8 @@ static esp_err_t mount_card(bool format_if_failed) {
     // Settle/retry high speed before lowering clocks; CMD6 busy may return INVALID_STATE and must retry.
     const int clocks[] = {SDMMC_FREQ_HIGHSPEED, SDMMC_FREQ_HIGHSPEED, 20000, 10000};
     esp_err_t err = ESP_FAIL;
+    mounted_freq_khz = 0;
+    mounted_attempts = 0;
     for (size_t attempt = 0; attempt < sizeof(clocks) / sizeof(clocks[0]); ++attempt) {
         bool present = false;
         esp_err_t detect_err = board_sd_detect(&present);
@@ -389,8 +425,12 @@ static esp_err_t mount_card(bool format_if_failed) {
         if (detect_err != ESP_OK) ESP_LOGW(TAG, "SD detect unavailable: %s; try card I/O", esp_err_to_name(detect_err));
         host.max_freq_khz = clocks[attempt];
         card = NULL;
+        mounted_attempts = (uint8_t)(attempt + 1);
         err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot, &mount_config, &card);
-        if (err == ESP_OK) break;
+        if (err == ESP_OK) {
+            mounted_freq_khz = (uint32_t)clocks[attempt];
+            break;
+        }
         if (err == ESP_ERR_NO_MEM || err == ESP_ERR_INVALID_ARG) break;
         ESP_LOGW(TAG, "SD probe %u at %d kHz failed: %s", (unsigned)attempt + 1,
                  clocks[attempt], esp_err_to_name(err));
@@ -401,9 +441,14 @@ static esp_err_t mount_card(bool format_if_failed) {
     }
     if (err != ESP_OK) {
         card = NULL;
+        mounted_freq_khz = 0;
         ESP_LOGW(TAG, "Mount failed: %s", esp_err_to_name(err));
         if (!format_if_failed && err == ESP_FAIL) filesystem_unreadable = probe_unsupported_filesystem(host, &slot);
     } else {
+        if (mounted_freq_khz < SDMMC_FREQ_HIGHSPEED || mounted_attempts > 1) {
+            ESP_LOGW(TAG, "SD_CLOCK_FALLBACK freq=%lu kHz attempts=%u",
+                     (unsigned long)mounted_freq_khz, (unsigned)mounted_attempts);
+        }
         invalidate_mount_space();
         ensure_media_dirs();
         // 记下挂载用的主机配置，软件卡检测靠它做「卡回来了」的轻量初始化。
@@ -416,7 +461,7 @@ static esp_err_t mount_card(bool format_if_failed) {
 }
 
 static esp_err_t close_card(void) {
-    if (!device_power_batt_log_storage(false, 2000)) return ESP_ERR_TIMEOUT;
+    if (!notify_log_storage(false, 2000)) return ESP_ERR_TIMEOUT;
     if (card != NULL) {
         esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, card);
         if (err != ESP_OK) {
@@ -424,6 +469,8 @@ static esp_err_t close_card(void) {
             return err;
         }
         card = NULL;
+        mounted_freq_khz = 0;
+        mounted_attempts = 0;
     }
     return ESP_OK;
 }
@@ -585,7 +632,7 @@ esp_err_t board_sd_format(void) {
     portEXIT_CRITICAL(&state_lock);
     if (invalid) return current.present ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
     if (busy) return ESP_ERR_NOT_FINISHED;
-    if (!device_power_batt_log_storage(false, 2000)) {
+    if (!notify_log_storage(false, 2000)) {
         publish_info(&current);
         return ESP_ERR_TIMEOUT;
     }

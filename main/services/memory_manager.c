@@ -216,9 +216,19 @@ void mm_tick(int64_t now_ms) {
         const bool request = (low || s_pressure_pending) && now_ms >= s_next_pressure_ms;
         portEXIT_CRITICAL(&s_lock);
         if (request && mm_request_clean(MM_CLEAN_PRESSURE, NULL) == ESP_OK) {
+            uint32_t fails = 0;
+            mm_failure_t last_fail = MM_FAIL_NONE;
             portENTER_CRITICAL(&s_lock);
             s_pressure_pending = false;
+            fails = s_failures;
+            last_fail = s_last_failure;
             portEXIT_CRITICAL(&s_lock);
+            ESP_LOGW("memory", "[DIAG/MM_PRESSURE] int=%u/%u psram=%u/%u fails=%u last=%u",
+                     (unsigned)pools[MM_POOL_INTERNAL].free_bytes,
+                     (unsigned)pools[MM_POOL_INTERNAL].largest_free,
+                     (unsigned)pools[MM_POOL_PSRAM].free_bytes,
+                     (unsigned)pools[MM_POOL_PSRAM].largest_free,
+                     (unsigned)fails, (unsigned)last_fail);
         }
         s_next_sample_ms = now_ms + 1000;
     }

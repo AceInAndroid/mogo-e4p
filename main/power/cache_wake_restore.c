@@ -87,10 +87,27 @@ void cache_wake_restore_apply(void) {
 bool cache_wake_restore_active(void) {
     return s_have_snapshot;
 }
+
+bool cache_wake_restore_diag(uint32_t *icache_now, uint32_t *dcache_now,
+                             uint32_t *icache_snap, uint32_t *dcache_snap) {
+    if (icache_now) *icache_now = *cache_reg(s_words[0].offset);
+    if (dcache_now) *dcache_now = *cache_reg(s_words[1].offset);
+    if (icache_snap) *icache_snap = s_words[0].value;
+    if (dcache_snap) *dcache_snap = s_words[1].value;
+    return s_have_snapshot;
+}
 #else
 void cache_wake_restore_snapshot(void) {}
 void cache_wake_restore_apply(void) {}
 bool cache_wake_restore_active(void) {
+    return false;
+}
+bool cache_wake_restore_diag(uint32_t *icache_now, uint32_t *dcache_now,
+                             uint32_t *icache_snap, uint32_t *dcache_snap) {
+    if (icache_now) *icache_now = 0;
+    if (dcache_now) *dcache_now = 0;
+    if (icache_snap) *icache_snap = 0;
+    if (dcache_snap) *dcache_snap = 0;
     return false;
 }
 #endif

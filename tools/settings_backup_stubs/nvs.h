@@ -8,6 +8,12 @@ typedef enum { NVS_TYPE_U8 = 0x01, NVS_TYPE_U32 = 0x04,
                NVS_TYPE_STR = 0x21, NVS_TYPE_BLOB = 0x42, NVS_TYPE_ANY = 0xff } nvs_type_t;
 typedef struct nvs_iterator_opaque *nvs_iterator_t;
 typedef struct { char namespace_name[16]; char key[16]; nvs_type_t type; } nvs_entry_info_t;
+typedef struct { size_t used_entries; size_t free_entries; size_t total_entries; size_t namespace_count; } nvs_stats_t;
+static inline esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *nvs_stats) {
+    (void)part_name;
+    if (nvs_stats) { nvs_stats->used_entries = 0; nvs_stats->free_entries = 0; nvs_stats->total_entries = 0; nvs_stats->namespace_count = 0; }
+    return ESP_OK;
+}
 #define NVS_READONLY 0
 #define NVS_READWRITE 1
 esp_err_t nvs_open(const char *, int, nvs_handle_t *);

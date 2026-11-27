@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## v1.2.2 · 2026-11-27
 
+- 「设置 → 电源管理 → 日志调试」新增默认关闭的「系统日志」开关与二次确认清空入口：开启后自动将异常重启/崩溃现场、欠载降频、面板供电与字体扫描/切换诊断滚动记录到 TF 卡 `/logs/sys.log(.1)`（总上限 8 MB），并支持在 Wi-Fi 传书网页的「系统日志」页签一键合并下载。/ Add an opt-in "System log" toggle and two-tap clear control under Settings → Power → Log Debug (default off): when enabled, captures unexpected reboots/panics, clock fallbacks, panel power faults and font scan/switch diagnostics into rolling TF files `/logs/sys.log(.1)` (8 MB cap), downloadable from the new "System log" tab in Wi-Fi Transfer.
 - 阅读页横屏提示改为带「确认」按钮与「今后不再提示」选项的居中弹框；未勾选时每次横屏仍会提示，勾选确认后不再重复提示（随 v53 配置备份保存）。/ Replace the transient landscape reading notice with a centered confirmation dialog and an optional "Don't show again" toggle (persisted in v53 backups); leaving it unchecked prompts on each portrait-to-landscape switch.
 - 阅读按键控制新增「音量键反向」开关：默认上键上一页、下键下一页，开启反向后上键下一页、下键上一页（随 v53 配置备份保存）。/ Add a "Reverse volume keys" toggle in reader Key Settings to swap Volume Up/Down between previous and next page (persisted in v53 backups).
 - 阅读底部工具栏上方新增悬浮快捷章节跳转栏，可直接点按「上一章 / 下一章」并在中央查看当前章节标题，横竖屏自适应。/ Add a floating quick chapter-jump bar above the reader toolbar with direct Previous/Next chapter buttons and the current chapter title in both portrait and landscape.

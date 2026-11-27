@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include "settings.h"
 #include "boot_state.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "ttf_font.h"
 #include "ui_kit.h"
@@ -78,14 +79,39 @@ static bool activate(const char* path) {
     struct stat st = {0};
     bool builtin = ttf_font_path_is_builtin(path);
     bool transient = false;
+    errno = 0;
     bool valid = builtin || font_file(path, &st, &transient);
+    const int stat_err = errno;
     // 卡上读错：保留还在用的脸，下个周期再试，不要掉到内建。
     // A card read error keeps the live face and retries next tick instead of dropping to built-in.
-    if (transient && ttf_font_ready()) return false;
+    if (transient && ttf_font_ready()) {
+#ifdef ESP_LOGW
+        ESP_LOGW("font_ctx", "[DIAG/FONT_CTX] reason=stat_transient errno=%d keep=%.64s target=%.64s",
+                 stat_err, ttf_font_path(), path ? path : "");
+#else
+        (void)stat_err;
+#endif
+        return false;
+    }
     bool rejected = !builtin && !strcmp(s_rejected, path) &&
         s_rejected_mtime == st.st_mtime && s_rejected_size == st.st_size &&
         esp_timer_get_time() - s_rejected_us < FONT_REJECT_RETRY_US;
-    if (!valid || rejected) path = TTF_FONT_BUILTIN;
+    if (!valid || rejected) {
+#ifdef ESP_LOGW
+        static char s_last_logged[TTF_FONT_PATH_MAX];
+        static bool s_last_rejected;
+        if (!builtin && (strcmp(s_last_logged, path ? path : "") != 0 || s_last_rejected != rejected)) {
+            snprintf(s_last_logged, sizeof(s_last_logged), "%s", path ? path : "");
+            s_last_rejected = rejected;
+            ESP_LOGW("font_ctx", "[DIAG/FONT_CTX] reason=%s errno=%d target=%.96s",
+                     rejected ? "rejected_cooldown" : (transient ? "stat_transient_no_live" : "stat_missing"),
+                     stat_err, path ? path : "");
+        }
+#else
+        (void)stat_err;
+#endif
+        path = TTF_FONT_BUILTIN;
+    }
     if (ttf_font_ready() && !strcmp(ttf_font_path(), path)) return false;
     char before[TTF_FONT_PATH_MAX];
     snprintf(before, sizeof(before), "%s", ttf_font_path());
@@ -96,6 +122,14 @@ static bool activate(const char* path) {
     // 打不开不等于文件坏了：卡上 I/O 失败不拉黑，已有一张能用的脸时也不要强行换内建。
     // A failed open does not prove a bad file: card I/O is not blacklisted, and a usable
     // face already loaded is kept instead of forcing the built-in one.
+#ifdef ESP_LOGW
+    {
+        const ttf_font_open_diag_t *d = ttf_font_last_open_diag();
+        ESP_LOGW("font_ctx", "[DIAG/FONT_CTX] reason=open_failed stage=%s io=%d live=%.64s target=%.64s",
+                 d ? ttf_font_open_stage_name(d->stage) : "?", (int)ttf_font_open_io_error(),
+                 ttf_font_ready() ? ttf_font_path() : "none", path ? path : "");
+    }
+#endif
     if (!ttf_font_path_is_builtin(path) && !ttf_font_open_io_error()) {
         snprintf(s_rejected, sizeof(s_rejected), "%s", path);
         s_rejected_mtime = st.st_mtime;
@@ -127,7 +161,14 @@ bool app_font_activate_reading(void) {
     s_reading = true;
     ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
     ttf_set_antialias(app_settings_book_antialias());
-    const char* saved = pico_boot_recovery() ? TTF_FONT_BUILTIN : app_settings_font_path();
+    const bool rec = pico_boot_recovery();
+    const char* saved = rec ? TTF_FONT_BUILTIN : app_settings_font_path();
+#ifdef ESP_LOGW
+    if (rec && app_settings_font_path()[0]) {
+        ESP_LOGW("font_ctx", "[DIAG/FONT_CTX] reason=boot_recovery mode=reading saved=%.96s",
+                 app_settings_font_path());
+    }
+#endif
     bool changed = activate(ttf_font_path_is_builtin(saved) ? TTF_FONT_BUILTIN : saved);
     ui_text_set_system_font(false);
     ui_text_set_system_scale(false);

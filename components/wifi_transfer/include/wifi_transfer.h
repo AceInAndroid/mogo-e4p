@@ -37,6 +37,16 @@ typedef enum {
 } wifi_transfer_state_t;
 
 typedef struct {
+    bool enabled;           ///< 系统日志开关状态 / Whether system logging is enabled
+    bool sd_ready;          ///< TF 卡是否就绪 / Whether TF card is available
+    uint32_t current_bytes; ///< sys.log 当前字节数 / Current sys.log size in bytes
+    uint32_t backup_bytes;  ///< sys.log.1 备份字节数 / Rotated sys.log.1 size in bytes
+    uint32_t written_lines; ///< 本次开机已落盘行数 / Flushed lines since boot
+    uint32_t dropped_lines; ///< 缓冲覆盖跳过的行数 / Dropped lines due to ring overwrite
+    uint32_t io_errors;     ///< 写卡失败次数 / Card write failure count
+} wifi_transfer_syslog_info_t;
+
+typedef struct {
     wifi_transfer_mode_t mode; ///< 网络模式，默认热点 / Network mode, default AP
     bool network_only; ///< 仅连接已有 WiFi，不启动上传服务或访问存储 / Connect saved WiFi without upload server or storage
     bool use_selected_wifi; ///< 手动直连最近选定网络；默认先扫描。/ Manually connect to the explicitly selected profile; otherwise scan first.
@@ -57,6 +67,8 @@ typedef struct {
     bool (*signature_get_cb)(char *out, size_t cap); ///< 复制当前签名，不依赖页面 / Copy current signature without page dependencies
     esp_err_t (*signature_set_cb)(const char *text); ///< 持久保存签名，空串清除 / Persist a signature; empty clears it
     bool (*wallpaper_set_cb)(const char *path); ///< 图片上传完成后设为锁屏壁纸 / Select an uploaded image as lock wallpaper
+    bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *out); ///< 查询系统日志状态与文件大小 / Query system-log status and file sizes
+    bool (*syslog_flush_cb)(uint32_t timeout_ms); ///< 下载前排空系统日志内存缓冲 / Flush in-memory system-log buffers before download
 } wifi_transfer_cfg_t;
 
 typedef struct {

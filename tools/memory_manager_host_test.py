@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="memory-manager-") as directory:
     headers = {
         "esp_err.h": "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_INVALID_ARG 0x102\n",
         "esp_timer.h": "#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n",
-        "esp_log.h": "#pragma once\n#include <stdio.h>\n#define ESP_LOGI(tag, ...) do { (void)(tag); printf(__VA_ARGS__); putchar('\\n'); } while (0)\n",
+        "esp_log.h": "#pragma once\n#include <stdio.h>\n#define ESP_LOGI(tag, ...) do { (void)(tag); printf(__VA_ARGS__); putchar('\\n'); } while (0)\n#define ESP_LOGW(tag, ...) do { (void)(tag); printf(__VA_ARGS__); putchar('\\n'); } while (0)\n",
         "esp_heap_caps.h": """#pragma once
 #include <stddef.h>
 #include <stdint.h>

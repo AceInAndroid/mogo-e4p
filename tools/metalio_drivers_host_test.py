@@ -740,6 +740,18 @@ static unsigned log_locks, log_wakes;
 static bool calibration_locked;
 static void device_power_batt_calibration_lock(bool locked){assert(calibration_locked!=locked);calibration_locked=locked;}
 static void device_power_batt_log_event(int event){if(event==128){assert(calibration_locked);++log_locks;}else {assert(event==256&&calibration_locked);++log_wakes;}}
+enum {
+    RP_SLEEP_PHASE_PARKED = 2,
+    RP_SLEEP_PHASE_SLEEP_ENTER = 3,
+    RP_SLEEP_PHASE_SLEEP_RETURN = 4,
+    RP_SLEEP_PHASE_CACHE_RESTORED = 5,
+    RP_SLEEP_PHASE_EXIT = 13,
+};
+static void rp_sleep_trace_begin(void) {}
+static void rp_sleep_trace_mark(uint32_t phase, int32_t detail) { (void)phase; (void)detail; }
+static bool system_log_flush(uint32_t ms) { (void)ms; return true; }
+static void system_log_note_wake(int wake_source, int64_t sleep_ms) { (void)wake_source; (void)sleep_ms; }
+static void system_log_critical(const char *cat, const char *fmt, ...) { (void)cat; (void)fmt; }
 typedef struct {int unused;} EpdiyHighlevelState;
 #define APP_LOCK_STYLE_CLOCK 5
 static bool clock_style;

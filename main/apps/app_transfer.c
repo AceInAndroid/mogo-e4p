@@ -65,6 +65,7 @@
 #include "ui_wifi_qr.h"
 #include "usb_storage.h"
 #include "cloudzao_service.h"
+#include "system_log.h"
 #include "app_transfer_mode.h"
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
 #include "assets/cloudzao_download_qr.h"
@@ -150,6 +151,25 @@ static bool transfer_set_wallpaper(const char *path) {
     if (strcmp(app_settings_wallpaper_path(), path)) return false;
     app_settings_set_lock_style(1);
     return app_settings_lock_style() == 1;
+}
+
+static bool transfer_syslog_info(wifi_transfer_syslog_info_t *out) {
+    if (!out) return false;
+    system_log_refresh_sizes();
+    system_log_status_t st = {0};
+    system_log_get_status(&st);
+    out->enabled = st.enabled;
+    out->sd_ready = st.sd_ready;
+    out->current_bytes = st.current_bytes;
+    out->backup_bytes = st.backup_bytes;
+    out->written_lines = st.written_lines;
+    out->dropped_lines = st.dropped_lines + st.dropped_critical;
+    out->io_errors = st.io_errors;
+    return true;
+}
+
+static bool transfer_syslog_flush(uint32_t timeout_ms) {
+    return system_log_flush(timeout_ms);
 }
 
 void app_transfer_request_usb_start(void) {
@@ -2323,6 +2343,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                 .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
                 .file_moved_cb = transfer_file_moved,
                 .wallpaper_set_cb = transfer_set_wallpaper,
+                .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                 .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,
                 .title_get_cb = NULL, .title_set_cb = NULL};
             err = start_owned_session(&cfg);

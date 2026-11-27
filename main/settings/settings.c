@@ -45,6 +45,7 @@
 #include "epdiy.h"
 #include "haptics.h"
 #include "device_power.h"
+#include "system_log.h"
 #include "board_sd.h"
 #include "wifi_transfer.h"
 #include "book/book_history_backup.h"
@@ -187,6 +188,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_STATUS_SIGNATURE "status_sig"
 #define NVS_KEY_TOUCH_HAPTIC "touch_haptic"
 #define NVS_KEY_BATT_LOG "batt_log"
+#define NVS_KEY_SYS_LOG "sys_log"
 #define NVS_KEY_HAPTIC_LEVEL "haptic_lvl"
 #define NVS_KEY_FONT "font"
 #define NVS_KEY_SYS_FONT "sys_font"
@@ -298,6 +300,9 @@ static uint8_t s_haptic_intensity = APP_HAPTIC_WEAK;
 // 电量校准日志是调试开关，默认关闭：不建 batt.log、不写卡。
 // The battery calibration log is a debug switch, off by default: no batt.log and no card writes.
 static bool s_batt_log;
+// 系统日志同样默认关闭、设备本地保存；开启后经 PSRAM 缓冲异步落盘到 TF 卡。
+// System diagnostic log also defaults off and stays device-local; when on, it flushes asynchronously to TF.
+static bool s_sys_log;
 static char s_font[FONT_PATH_MAX];
 static char s_system_font[FONT_PATH_MAX];
 static uint8_t s_system_size = 120;
@@ -653,6 +658,8 @@ void app_settings_init(void) {
     // so no call runs before the bus is ready.
     raw = 0;
     if (nvs_get_u8(h, NVS_KEY_BATT_LOG, &raw) == ESP_OK) s_batt_log = raw != 0;
+    raw = 0;
+    if (nvs_get_u8(h, NVS_KEY_SYS_LOG, &raw) == ESP_OK) s_sys_log = raw != 0;
     size_t font_len = sizeof(s_font);
     if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
         s_font[0] = '\0';
@@ -1123,6 +1130,14 @@ void app_settings_set_batt_log(bool on) {
     device_power_set_batt_log(on);
 }
 
+bool app_settings_sys_log(void) { return s_sys_log; }
+void app_settings_set_sys_log(bool on) {
+    if (on == s_sys_log) return;
+    s_sys_log = on;
+    nvs_put_u8(NVS_KEY_SYS_LOG, on ? 1 : 0);
+    system_log_set_enabled(on);
+}
+
 uint8_t app_settings_haptic_intensity(void) { return s_haptic_intensity; }
 void app_settings_set_haptic_intensity(uint8_t intensity) {
     if (intensity > APP_HAPTIC_STRONG) intensity = APP_HAPTIC_STRONG;
@@ -1185,11 +1200,31 @@ const char* app_settings_font_path(void) {
     return s_font;
 }
 
+static void log_font_save_failure(const char *key, const char *reason, const char *path, size_t len, size_t cap) {
+    nvs_stats_t st = {0};
+    const bool has_stats = nvs_get_stats(NULL, &st) == ESP_OK;
+    ESP_LOGW(TAG, "FONT_SAVE_FAIL key=%s reason=%s len=%u cap=%u nvs=%u/%u path=%.96s",
+             key, reason, (unsigned)len, (unsigned)cap,
+             has_stats ? (unsigned)st.used_entries : 0u,
+             has_stats ? (unsigned)st.free_entries : 0u,
+             path ? path : "");
+    system_log_critical("FONT_SAVE_FAIL", "key=%s reason=%s len=%u cap=%u nvs=%u/%u path=%.96s",
+                        key, reason, (unsigned)len, (unsigned)cap,
+                        has_stats ? (unsigned)st.used_entries : 0u,
+                        has_stats ? (unsigned)st.free_entries : 0u,
+                        path ? path : "");
+}
+
 const char* app_settings_system_font_path(void) { return s_system_font; }
 void app_settings_set_system_font_path(const char* path) {
     if(!path)path="";
-    if(strnlen(path,sizeof(s_system_font))>=sizeof(s_system_font))return;
-    if(nvs_put_str(NVS_KEY_SYS_FONT,path))strlcpy(s_system_font,path,sizeof(s_system_font));
+    const size_t len = strnlen(path, sizeof(s_system_font));
+    if(len>=sizeof(s_system_font)) {
+        log_font_save_failure(NVS_KEY_SYS_FONT, "path_too_long", path, len, sizeof(s_system_font));
+        return;
+    }
+    if(nvs_put_str(NVS_KEY_SYS_FONT,path)) strlcpy(s_system_font,path,sizeof(s_system_font));
+    else log_font_save_failure(NVS_KEY_SYS_FONT, "nvs_write_fail", path, len, sizeof(s_system_font));
 }
 
 uint8_t app_settings_system_font_size(void) { return s_system_size; }
@@ -1381,8 +1416,13 @@ void app_settings_set_pickup_wake(bool on) {
 
 void app_settings_set_font_path(const char* path) {
     if(!path)path="";
-    if(strnlen(path,sizeof(s_font))>=sizeof(s_font))return;
-    if(nvs_put_str(NVS_KEY_FONT,path))strlcpy(s_font,path,sizeof(s_font));
+    const size_t len = strnlen(path, sizeof(s_font));
+    if(len>=sizeof(s_font)) {
+        log_font_save_failure(NVS_KEY_FONT, "path_too_long", path, len, sizeof(s_font));
+        return;
+    }
+    if(nvs_put_str(NVS_KEY_FONT,path)) strlcpy(s_font,path,sizeof(s_font));
+    else log_font_save_failure(NVS_KEY_FONT, "nvs_write_fail", path, len, sizeof(s_font));
 }
 
 int8_t app_settings_book_weight(void) { return (int8_t)s_book_weight - 2; }

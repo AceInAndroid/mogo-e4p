@@ -35,6 +35,9 @@ void esp_rom_delay_us(unsigned);
 void init_write(unsigned, unsigned, unsigned);
 void set_field(unsigned, unsigned, unsigned);
 esp_err_t esp_light_sleep_start(void);
+enum { RP_SLEEP_PHASE_PMU_ENTER = 4, RP_SLEEP_PHASE_MPLL_ENTER = 5,
+       RP_SLEEP_PHASE_MPLL_RETURN = 6, RP_SLEEP_PHASE_PMU_RETURN = 7 };
+static inline void rp_sleep_trace_mark(uint32_t phase, int32_t detail) { (void)phase; (void)detail; }
 '''
 
 TEST = r'''
@@ -125,7 +128,7 @@ int main(void) {
 
 
 def test_runtime(work):
-    headers = ["esp_err.h", "esp_attr.h", "esp_sleep.h", "esp_rom_sys.h",
+    headers = ["esp_err.h", "esp_attr.h", "esp_sleep.h", "esp_rom_sys.h", "board_crashlog.h",
                "esp_private/regi2c_ctrl.h", "hal/regi2c_ctrl_ll.h", "hal/regi2c_impl.h",
                "soc/lp_clkrst_reg.h", "soc/regi2c_bias.h"]
     (work / "compat_stubs.h").write_text(STUBS)

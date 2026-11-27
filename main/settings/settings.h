@@ -78,6 +78,11 @@ void app_settings_set_haptic_intensity(uint8_t intensity);
 /// device-local and is not part of config backups.
 bool app_settings_batt_log(void);
 void app_settings_set_batt_log(bool on);
+/// 系统日志（TF 卡 /sdcard/logs/sys.log），用于定位重启、欠载、刷屏与字体故障；默认关闭，设备本地设置，不进配置备份。
+/// System diagnostic log (/sdcard/logs/sys.log) for reboots, underruns, display and font issues;
+/// defaults off, device-local, excluded from config backups.
+bool app_settings_sys_log(void);
+void app_settings_set_sys_log(bool on);
 /// 已撤下的首页组件与目标，仅为旧 NVS/配置备份保留；首页不再使用。
 /// Retired Home widget/goal fields kept for legacy NVS/profile compatibility; Home no longer consumes them.
 typedef enum {

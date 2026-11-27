@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_attr.h"
+#include "board_crashlog.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "lock_sleep_trace.h"
 #endif
@@ -36,11 +37,13 @@ uint32_t __real_pmu_sleep_start(uint32_t wake, uint32_t reject, uint32_t mem, bo
 void __real_rtc_clk_mpll_configure(uint32_t xtal, uint32_t frequency, bool clock_owned);
 
 uint32_t IRAM_ATTR __wrap_pmu_sleep_start(uint32_t wake, uint32_t reject, uint32_t mem, bool deep) {
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_PMU_ENTER, (int32_t)deep);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_PMU_ENTER, (int32_t)deep);
 #endif
     s_pmu_light_sleep = !deep;
     uint32_t result = __real_pmu_sleep_start(wake, reject, mem, deep);
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_PMU_RETURN, (int32_t)result);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_PMU_RETURN, (int32_t)result);
 #endif
@@ -53,6 +56,7 @@ void IRAM_ATTR __wrap_rtc_clk_mpll_configure(uint32_t xtal, uint32_t frequency, 
         __real_rtc_clk_mpll_configure(xtal, frequency, clock_owned);
         return;
     }
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_MPLL_ENTER, 0);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_MPLL_ENTER, 0);
 #endif
@@ -72,6 +76,7 @@ void IRAM_ATTR __wrap_rtc_clk_mpll_configure(uint32_t xtal, uint32_t frequency, 
     _regi2c_impl_write_mask(mpll, 0, 3, 5, 4, 3);
     _regi2c_impl_write_mask(mpll, 0, 1, 2, 2, 0);
     __real_rtc_clk_mpll_configure(xtal, frequency, true);
+    rp_sleep_trace_mark(RP_SLEEP_PHASE_MPLL_RETURN, 0);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_MPLL_RETURN, 0);
 #endif

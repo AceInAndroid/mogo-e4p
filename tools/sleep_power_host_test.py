@@ -65,6 +65,8 @@ static int tp_mode, touch_wakes, acc_ups, acc_downs, cpu_requests;
 #define DEVICE_POWER_BATT_LOG_OFF 512
 static void device_power_batt_log_event(int event) { assert(event == DEVICE_POWER_BATT_LOG_OFF); }
 static bool device_power_batt_log_flush(unsigned ms) { assert(ms == 250); return true; }
+static void system_log_critical(const char *cat, const char *fmt, ...) { (void)cat; (void)fmt; }
+static bool system_log_flush(unsigned ms) { (void)ms; return true; }
 static int off_calls, deep_calls, pauses, resumes, syncs, prepared, radio_stops;
 static int cellular_pauses, cellular_resumes;
 static int error_result, waits;

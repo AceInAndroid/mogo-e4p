@@ -369,20 +369,35 @@ static int s_catalog_n;
 
 int ttf_font_scan(void) {
     s_catalog_n = 0;
+    unsigned skipped_non_ttf = 0, skipped_dup = 0, skipped_junk = 0, dir_missing = 0;
+    bool scan_oom = false;
+    char sample_skipped[48] = {0};
     for (size_t d = 0; d < sizeof(k_font_dirs) / sizeof(k_font_dirs[0]); d++) {
         const char* font_dir = k_font_dirs[d] ? k_font_dirs[d] : app_settings_fonts_dir();
         DIR* dir = opendir(font_dir);
-        if (dir == NULL) continue;
+        if (dir == NULL) {
+            ++dir_missing;
+            continue;
+        }
         struct dirent* ent;
         while ((ent = readdir(dir)) != NULL) {
-            if (ent->d_name[0] == '.') continue; // Ignore macOS ._ font sidecars.
-            if (!is_ttf_name(ent->d_name)) continue;
+            if (ent->d_name[0] == '.') { // Ignore macOS ._ font sidecars.
+                if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) ++skipped_junk;
+                continue;
+            }
+            if (!is_ttf_name(ent->d_name)) {
+                ++skipped_non_ttf;
+                if (!sample_skipped[0]) strlcpy(sample_skipped, ent->d_name, sizeof(sample_skipped));
+                continue;
+            }
             char name[TTF_FONT_NAME_MAX];
             font_stem(ent->d_name, name, sizeof(name));
             if (name[0] == '\0' || catalog_has_name(s_catalog, s_catalog_n, name)) {
+                ++skipped_dup;
                 continue;
             }
             if (!catalog_alloc((size_t)s_catalog_n + 1)) {
+                scan_oom = true;
                 closedir(dir);
                 goto scan_done;
             }
@@ -399,6 +414,19 @@ scan_done:
     if (s_catalog_n > 1) {
         qsort(s_catalog, (size_t)s_catalog_n, sizeof(s_catalog[0]), font_item_cmp);
     }
+#ifdef ESP_LOGW
+    if (scan_oom || skipped_non_ttf > 0 || s_catalog_n == 0) {
+        ESP_LOGW(TAG, "[DIAG/FONT_SCAN] accepted=%d non_ttf=%u dup=%u junk=%u oom=%d dir_miss=%u sample=%s",
+                 s_catalog_n, skipped_non_ttf, skipped_dup, skipped_junk, (int)scan_oom,
+                 dir_missing, sample_skipped[0] ? sample_skipped : "none");
+    } else {
+        ESP_LOGI(TAG, "FONT_SCAN accepted=%d dup=%u junk=%u dir_miss=%u",
+                 s_catalog_n, skipped_dup, skipped_junk, dir_missing);
+    }
+#else
+    (void)skipped_non_ttf; (void)skipped_dup; (void)skipped_junk;
+    (void)dir_missing; (void)scan_oom; (void)sample_skipped;
+#endif
     return s_catalog_n;
 }
 
@@ -414,6 +442,53 @@ const ttf_font_item_t* ttf_font_item(int index) {
 // 上一次打开失败是否来自卡上 I/O：这类失败不能当成「文件本身无效」。
 // Whether the last open failed on card I/O, which must not be read as an invalid file.
 static bool s_open_io_error;
+static ttf_font_open_diag_t s_open_diag;
+static bool s_record_open_diag;
+
+static void open_diag_begin(const char *path) {
+    memset(&s_open_diag, 0, sizeof(s_open_diag));
+    s_open_diag.stage = TTF_OPEN_STAGE_OK;
+    if (path) strlcpy(s_open_diag.path, path, sizeof(s_open_diag.path));
+    s_record_open_diag = true;
+}
+
+static void open_diag_fail(ttf_font_open_stage_t stage, int err_no, const char *tag4, uint32_t need_bytes) {
+    if (!s_record_open_diag) return;
+    s_open_diag.stage = stage;
+    s_open_diag.err_no = err_no;
+    s_open_diag.io_error = s_open_io_error;
+    s_open_diag.need_bytes = need_bytes;
+    if (need_bytes > 0) {
+        s_open_diag.largest_psram = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (tag4) {
+        memcpy(s_open_diag.missing_tag, tag4, 4);
+        s_open_diag.missing_tag[4] = '\0';
+    }
+}
+
+const ttf_font_open_diag_t* ttf_font_last_open_diag(void) {
+    return &s_open_diag;
+}
+
+const char* ttf_font_open_stage_name(ttf_font_open_stage_t stage) {
+    switch (stage) {
+        case TTF_OPEN_STAGE_OK: return "ok";
+        case TTF_OPEN_STAGE_INVALID_PATH: return "invalid_path";
+        case TTF_OPEN_STAGE_WORK_OOM: return "work_oom";
+        case TTF_OPEN_STAGE_OPEN_ERR: return "open_err";
+        case TTF_OPEN_STAGE_HEADER_READ: return "header_read";
+        case TTF_OPEN_STAGE_CFF_FILE_UNSUPPORTED: return "cff_file_unsupported";
+        case TTF_OPEN_STAGE_TTC_UNSUPPORTED: return "ttc_unsupported";
+        case TTF_OPEN_STAGE_TOO_MANY_TABLES: return "too_many_tables";
+        case TTF_OPEN_STAGE_MISSING_TABLE: return "missing_table";
+        case TTF_OPEN_STAGE_WORK_ALLOC_OOM: return "work_alloc_oom";
+        case TTF_OPEN_STAGE_COPY_TABLE_IO: return "copy_table_io";
+        case TTF_OPEN_STAGE_LOCA_ALLOC_OOM: return "loca_alloc_oom";
+        case TTF_OPEN_STAGE_STB_INIT_FAIL: return "stb_init_fail";
+        default: return "unknown";
+    }
+}
 
 static int try_open_path(const char* path) {
     int fd = open(path, O_RDONLY);
@@ -427,6 +502,7 @@ static int try_open_path(const char* path) {
 static int open_font_file(const char* preferred) {
     if (preferred == NULL || ttf_font_path_is_builtin(preferred)
         || is_junk_name(font_basename(preferred))) {
+        open_diag_fail(TTF_OPEN_STAGE_INVALID_PATH, EINVAL, NULL, 0);
         return -1;
     }
     errno = 0;
@@ -434,7 +510,15 @@ static int open_font_file(const char* preferred) {
     // 只记录目标文件自己的失败；随后回退旧字体成功不能把原因抹掉。
     // Record only the target file's failure; a later successful fallback must not erase it.
     if (fd < 0) {
-        s_open_io_error = errno == EIO || errno == EINTR || errno == EBUSY || errno == ENODEV;
+        const int saved_errno = errno;
+        s_open_io_error = saved_errno == EIO || saved_errno == EINTR || saved_errno == EBUSY || saved_errno == ENODEV;
+        open_diag_fail(TTF_OPEN_STAGE_OPEN_ERR, saved_errno, NULL, 0);
+    } else if (s_record_open_diag) {
+        const off_t end = lseek(fd, 0, SEEK_END);
+        if (end >= 0) {
+            s_open_diag.file_size = (uint32_t)end;
+            (void)lseek(fd, 0, SEEK_SET);
+        }
     }
     return fd;
 }
@@ -1317,15 +1401,26 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
     // reads the CFF table itself, so the original bytes are the font data; they are already in
     // PSRAM and are borrowed rather than copied. A file-backed face (a system font on the card)
     // is not supported here, since it would have to be read in full first.
+    if (header_len >= 12 && s_record_open_diag) {
+        s_open_diag.magic = be32(header);
+        s_open_diag.num_tables = be16(header + 4);
+    }
+    if (header_len >= 4 && memcmp(header, "ttcf", 4) == 0) {
+        ESP_LOGW(TAG, "TrueType Collection (ttcf) unsupported");
+        open_diag_fail(TTF_OPEN_STAGE_TTC_UNSUPPORTED, 0, NULL, 0);
+        return NULL;
+    }
     if (header_len >= 4 && memcmp(header, "OTTO", 4) == 0) {
         if (font_mem == NULL) {
             ESP_LOGW(TAG, "CFF face is file-backed; only in-memory CFF is supported");
+            open_diag_fail(TTF_OPEN_STAGE_CFF_FILE_UNSUPPORTED, 0, NULL, 0);
             return NULL;
         }
         uint32_t maxp_off = 0, maxp_len = 0;
         if (!find_sfnt_table(header, header_len, "maxp", &maxp_off, &maxp_len) ||
             maxp_len < 6 || (size_t)maxp_off + 6 > font_mem_len) {
             ESP_LOGW(TAG, "CFF face has no usable maxp table");
+            open_diag_fail(TTF_OPEN_STAGE_MISSING_TABLE, 0, "maxp", 0);
             return NULL;
         }
         s_cur->f_cff = true;
@@ -1338,6 +1433,11 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
         work_loca_off = 0;
         work_glyf_off = 0;
         return (uint8_t*)font_mem;
+    }
+    if (header_len >= 12 && be16(header + 4) > 32) {
+        ESP_LOGW(TAG, "SFNT table count %u exceeds 32-table header window", (unsigned)be16(header + 4));
+        open_diag_fail(TTF_OPEN_STAGE_TOO_MANY_TABLES, 0, NULL, 0);
+        return NULL;
     }
 
     const char* tags[] = { "cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp" };
@@ -1353,6 +1453,7 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
                 // TrueType outlines. This used to return silently, leaving a failed load
                 // indistinguishable from a corrupt file.
                 ESP_LOGW(TAG, "no glyf table: CFF/OpenType face unsupported");
+                open_diag_fail(TTF_OPEN_STAGE_MISSING_TABLE, 0, "glyf", 0);
                 return NULL;
             }
             file_glyf_len = glyf_len;
@@ -1364,6 +1465,7 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
                 header, header_len, tags[i], &src[i].offset, &src[i].length
             )) {
             ESP_LOGE(TAG, "missing table %.4s", tags[i]);
+            open_diag_fail(TTF_OPEN_STAGE_MISSING_TABLE, 0, tags[i], 0);
             return NULL;
         }
     }
@@ -1377,7 +1479,10 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
     }
 
     uint8_t* data = heap_caps_calloc(1, total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (data == NULL) return NULL;
+    if (data == NULL) {
+        open_diag_fail(TTF_OPEN_STAGE_WORK_ALLOC_OOM, ENOMEM, NULL, total);
+        return NULL;
+    }
 
     put_be32(data, 0x00010000);
     put_be16(data + 4, 7);
@@ -1392,6 +1497,7 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
         put_be32(rec + 12, src[i].length);
         if (memcmp(src[i].tag, "glyf", 4) == 0) continue;
         if (!copy_table(data, dst_off[i], src[i].offset, src[i].length)) {
+            open_diag_fail(TTF_OPEN_STAGE_COPY_TABLE_IO, errno, src[i].tag, src[i].length);
             heap_caps_free(data);
             return NULL;
         }
@@ -1402,6 +1508,7 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
     file_loca_len = src[5].length;
     file_loca = heap_caps_malloc(file_loca_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (file_loca == NULL) {
+        open_diag_fail(TTF_OPEN_STAGE_LOCA_ALLOC_OOM, ENOMEM, "loca", file_loca_len);
         heap_caps_free(data);
         return NULL;
     }
@@ -1918,7 +2025,9 @@ static esp_err_t load_opened_font(void) {
     io_unmap();
 
     uint8_t header[12 + 32 * 16];
+    errno = 0;
     if (!file_read_at(0, header, sizeof(header))) {
+        open_diag_fail(TTF_OPEN_STAGE_HEADER_READ, errno, NULL, sizeof(header));
         abandon_font_source();
         return ESP_FAIL;
     }
@@ -1947,6 +2056,7 @@ static esp_err_t load_opened_font(void) {
     }
 
     if (!stbtt_InitFont(&font_info, font_data, 0)) {
+        open_diag_fail(TTF_OPEN_STAGE_STB_INIT_FAIL, 0, NULL, 0);
         io_unmap();
         heap_caps_free(file_loca);
         heap_caps_free(font_data);
@@ -2166,22 +2276,41 @@ static esp_err_t open_builtin_here(void) {
     return load_opened_font();
 }
 
+static void log_open_diag_failure(void) {
+    ESP_LOGW(TAG, "[DIAG/FONT_OPEN] stage=%s errno=%d io=%d size=%lu tables=%u magic=%08lx "
+             "tag=%s need=%lu psram_max=%lu path=%.96s",
+             ttf_font_open_stage_name(s_open_diag.stage), s_open_diag.err_no,
+             (int)s_open_diag.io_error, (unsigned long)s_open_diag.file_size,
+             (unsigned)s_open_diag.num_tables, (unsigned long)s_open_diag.magic,
+             s_open_diag.missing_tag[0] ? s_open_diag.missing_tag : "none",
+             (unsigned long)s_open_diag.need_bytes, (unsigned long)s_open_diag.largest_psram,
+             s_open_diag.path);
+}
+
 static esp_err_t open_path_here(const char* path) {
     if (ttf_font_path_is_builtin(path)) {
         return ttf_font_open_builtin();
     }
 
     s_open_io_error = false;
+    open_diag_begin(path);
     char prev[TTF_FONT_PATH_MAX];
     strlcpy(prev, font_path, sizeof(prev));
     bool had = font_ready;
     bool prev_file = had && !ttf_font_path_is_builtin(prev);
 
     unload_here();
-    if (!ensure_work()) return ESP_ERR_NO_MEM;
+    if (!ensure_work()) {
+        open_diag_fail(TTF_OPEN_STAGE_WORK_OOM, ENOMEM, NULL, sizeof(ttf_work_t));
+        s_record_open_diag = false;
+        log_open_diag_failure();
+        return ESP_ERR_NO_MEM;
+    }
 
     font_fd = open_font_file(path);
     if (font_fd < 0) {
+        s_record_open_diag = false;
+        log_open_diag_failure();
         ESP_LOGW(TAG, "TTF missing: %s", path);
         if (prev_file) {
             font_fd = try_open_path(prev);
@@ -2191,7 +2320,9 @@ static esp_err_t open_path_here(const char* path) {
     }
 
     esp_err_t err = load_opened_font();
+    s_record_open_diag = false;
     if (err != ESP_OK) {
+        log_open_diag_failure();
         if (prev_file && strcmp(prev, path) != 0) {
             unload_here();
             font_fd = try_open_path(prev);

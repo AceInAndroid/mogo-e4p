@@ -77,6 +77,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
 @media(max-width:680px){.file-columns,.file-row{padding-inline:8px}}
 .transfer-rail{display:flex;flex-direction:column;gap:24px;min-width:0}.queue,.local-note{margin-top:0}.queue-current{padding:18px 0 16px;border-bottom:1px solid var(--line)}.queue-state{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}.queue-state>span:first-child{color:var(--accent)}.queue-current-name{font-size:14px;font-weight:500;line-height:1.65;overflow-wrap:anywhere;margin-top:10px}.queue-current-detail{font-size:12px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}.queue-metrics{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-top:16px;font-variant-numeric:tabular-nums}.queue-speed-label{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}.queue-speed{font-size:20px;line-height:1.3;font-weight:500;white-space:nowrap}.queue-processed{font-size:12px;color:var(--muted);text-align:right}.queue-total-progress{height:4px;background:var(--active);margin-top:12px;overflow:hidden}.queue-total-progress>span{display:block;height:100%;background:var(--accent);width:0}.queue-summary{line-height:1.8;margin-top:8px}.queue-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;font-size:12px;color:var(--muted)}.queue-list{max-height:272px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;outline-offset:3px}.queue-list.expanded{max-height:560px}.queue-list .queue-item{padding:12px 4px 12px 0}.queue-list .queue-identity{align-items:flex-start;gap:8px}.queue-order{min-width:20px;color:var(--muted);font-size:11px;text-align:right;padding-top:2px;font-variant-numeric:tabular-nums}.queue-list .queue-identity>span{white-space:normal;overflow-wrap:anywhere;line-height:1.6}.queue-list .queue-identity>svg{margin-top:3px}.queue-list .queue-info,.queue-list .queue-progress,.queue-list .queue-error,.queue-list .queue-item>.text-button{margin-left:28px}.queue-item.current{border-left:2px solid var(--accent);padding-left:8px}.queue-item.current .queue-order{min-width:10px}.queue-item.current .queue-identity>svg{color:var(--accent)}.queue-item.current .queue-info,.queue-item.current .queue-progress{margin-left:18px}.queue-controls{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:4px}.queue-controls #expandQueue{margin-top:0}.queue-current.idle .queue-state>span:first-child{color:var(--ink)}.queue-current.idle .queue-metrics{display:none}.queue-current.idle .queue-total-progress>span{background:var(--ink)}
 @media(max-width:680px){.transfer-rail{gap:24px}.has-transfers .transfer-rail{order:-1}.queue-list{max-height:320px}.queue-list.expanded{max-height:65vh}.queue-speed{font-size:22px}.queue-controls .text-button,.queue-toolbar .text-button{min-height:44px}}
+.logs-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}.logs-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}.logs-files{margin-top:16px;border-top:1px solid var(--line)}.logs-file-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}.logs-hint{font-size:12px;color:var(--muted);line-height:1.8;margin-top:16px}
 </style></head>
 <body>
 <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -112,12 +113,13 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
 <symbol id="icon-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol>
 <symbol id="icon-circle-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
 <symbol id="icon-loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+<symbol id="icon-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
 
 </defs></svg>
 <aside class="sidebar">
   <a class="brand" href="#files"><svg aria-hidden="true"><use href="#icon-book-open"/></svg><span>mogo<span class="brand-note">WiFi 传书</span></span></a>
   <div class="device"><div class="device-top"><svg aria-hidden="true"><use href="#icon-tablet"/></svg><span>我的墨水屏</span><span class="signal" id="deviceSignal"></span></div><span class="device-sub" id="deviceAddress">正在连接…</span></div>
-  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a></nav>
+  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a><a href="#logs" data-view="logs"><svg aria-hidden="true"><use href="#icon-file-text"/></svg>系统日志</a></nav>
   <div class="sidebar-bottom"><div class="storage-title"><svg aria-hidden="true"><use href="#icon-hard-drive"/></svg><span>TF 卡存储</span></div><p id="storage" role="status">正在读取设备状态…</p><p class="meta">保持墨水屏停留在传输页面</p></div>
 </aside>
 <main>
@@ -157,6 +159,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
   </div>
   <div id="wallpaper-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>你的下一张锁屏</h2><p>684 × 1216 像素<br>JPG、PNG 及浏览器支持的图片</p><button id="chooseWallpaper" class="primary"><svg aria-hidden="true"><use href="#icon-image-plus"/></svg>选择图片</button><input id="wallpaperFile" type="file" accept="image/*" aria-label="选择锁屏图片" hidden></section><section id="wallpaperTool" class="wallpaper-tool" aria-label="锁屏裁剪"><canvas id="cropPreview" width="342" height="608" tabindex="0" aria-label="684 × 1216 锁屏裁剪预览，方向键移动图片"></canvas><div class="crop-controls"><label for="cropZoom">缩放图片</label><input id="cropZoom" type="range" min="1" max="3" step="0.01" value="1"><button id="cropReset" class="secondary"><svg aria-hidden="true"><use href="#icon-rotate-ccw"/></svg>居中重置</button><button id="wallpaperSend" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>设为锁屏</button><p id="wallpaperResult" role="status">请先选择图片</p></div></section></div></div>
   <div id="signature-view" class="view" hidden><div class="settings-layout"><section id="signatureSettings" class="settings-intro"><h2>状态栏签名</h2><p>在墨水屏顶部居中显示。<br>保存后重启仍会保留，留空保存即可隐藏。</p><label class="field-label" for="signatureText">签名内容</label><input id="signatureText" type="text" maxlength="95" placeholder="写下你的签名" aria-describedby="signatureLimit" disabled><p class="meta" id="signatureLimit">最多 95 字节，约 31 个汉字</p><button id="signatureSave" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>保存签名</button><p id="signatureResult" class="result" role="status">正在读取签名…</p><button id="signatureRetry" class="secondary" hidden>重试读取签名</button></section><section class="reader-preview" aria-label="墨水屏签名效果示意"><div class="reader-screen"><div class="reader-top"><span>mogo</span><span id="signaturePreview"></span><svg aria-hidden="true"><use href="#icon-battery-full"/></svg></div><div class="reader-body"><h2>从百草园到三味书屋</h2><p>我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年，其中似乎确凿只有一些野草；但那时却是我的乐园。</p><p>不必说碧绿的菜畦，光滑的石井栏，高大的皂荚树，紫红的桑椹；也不必说鸣蝉在树叶里长吟，肥胖的黄蜂伏在菜花上……</p></div><div class="reader-footer">朝花夕拾<span>签名效果示意</span></div></div></section></div></div>
+  <div id="logs-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>系统日志下载</h2><p>记录异常重启、欠载降频、刷屏异常与字体切换失败等诊断信息，方便导出分析问题原因。</p><div class="logs-actions"><button id="logsDownload" class="primary" disabled><svg aria-hidden="true"><use href="#icon-download"/></svg>下载系统日志</button><button id="logsRefresh" class="secondary"><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg>刷新状态</button></div><p id="logsResult" class="result" role="status">正在读取系统日志状态…</p></section><section class="logs-card" aria-label="系统日志状态"><h2 id="logsStatus">正在读取状态…</h2><p id="logsMeta" class="meta"></p><ul id="logsFiles" class="logs-files" aria-label="系统日志文件"></ul><p class="logs-hint">可在墨水屏「设置 → 电源管理 → 日志调试」中开启或清空系统日志。日志仅保存在本地 TF 卡，不会自动上传。</p></section></div></div>
   <footer class="page-footer"><span>mogo / 让阅读回到阅读</span><span>本地 WiFi 传输</span></footer>
 </main>
 <dialog id="editor"><form id="editorForm"><div class="dialog-heading"><h2 id="editorTitle"></h2><button id="editorClose" type="button" class="icon-button" aria-label="关闭" title="关闭"><svg aria-hidden="true"><use href="#icon-x"/></svg></button></div><p id="editorDescription"></p><label id="editorLabel" for="editorName">名称</label><input id="editorName" type="text"><p id="editorNameBudget" class="result" aria-live="polite" hidden></p><p id="editorError" class="danger" role="alert"></p><div class="dialog-actions"><button id="editorCancel" class="secondary" type="button">取消</button><button id="editorConfirm" class="primary" type="submit">保存</button></div></form></dialog>
@@ -404,7 +407,33 @@ const webCopy = {
   "页码无效": ["頁碼無效", "Invalid page number"],
   "（文件夹会删除其中所有文件）": ["（資料夾會刪除其中所有檔案）", "(folders remove all files)"],
   "，未发送": ["，未傳送", ", not sent"],
-  "同名文件已存在，是否替换？\n": ["已有同名檔案，要取代嗎？\n", "A file with this name exists. Replace it?\n"]
+  "同名文件已存在，是否替换？\n": ["已有同名檔案，要取代嗎？\n", "A file with this name exists. Replace it?\n"],
+  "系统日志": ["系統日誌", "System log"],
+  "系统日志下载": ["系統日誌下載", "Download system log"],
+  "系统日志状态": ["系統日誌狀態", "System log status"],
+  "系统日志文件": ["系統日誌檔案", "System log files"],
+  "导出本地诊断日志，帮助定位重启、刷屏与字体异常。": ["匯出本機診斷日誌，協助定位重啟、重新整理與字型異常。", "Export local diagnostic logs to diagnose reboots, refresh and font issues."],
+  "记录异常重启、欠载降频、刷屏异常与字体切换失败等诊断信息，方便导出分析问题原因。": ["記錄異常重啟、欠載降頻、重新整理異常與字型切換失敗等診斷資訊，方便匯出分析問題原因。", "Captures unexpected reboots, clock fallbacks, display faults and font switch errors for offline analysis."],
+  "下载系统日志": ["下載系統日誌", "Download system log"],
+  "刷新状态": ["重新整理狀態", "Refresh status"],
+  "正在读取系统日志状态…": ["正在讀取系統日誌狀態…", "Loading system log status…"],
+  "正在读取状态…": ["正在讀取狀態…", "Loading status…"],
+  "可在墨水屏「设置 → 电源管理 → 日志调试」中开启或清空系统日志。日志仅保存在本地 TF 卡，不会自动上传。": ["可在墨水屏「設定 → 電源管理 → 日誌除錯」中開啟或清空系統日誌。日誌僅儲存在本機 TF 卡，不會自動上傳。", "Enable or clear logging on the e-ink reader under Settings → Power → Log debug. Logs stay on the local TF card and are never uploaded automatically."],
+  "日志记录已开启": ["日誌記錄已開啟", "System logging enabled"],
+  "日志记录已关闭": ["日誌記錄已關閉", "System logging disabled"],
+  "暂无系统日志文件": ["暫無系統日誌檔案", "No system log files found"],
+  "未检测到 TF 卡": ["未偵測到 TF 卡", "No TF card detected"],
+  "无法读取系统日志状态": ["無法讀取系統日誌狀態", "Could not read system log status"],
+  "读取系统日志状态失败": ["讀取系統日誌狀態失敗", "Failed to read system log status"],
+  "正在传输，请完成后再查看系统日志": ["正在傳輸，請完成後再檢視系統日誌", "Transfer in progress; try again once finished"],
+  "正在传输，请完成后再下载系统日志": ["正在傳輸，請完成後再下載系統日誌", "Transfer in progress; try downloading once finished"],
+  "开始下载 mogo-syslog.log": ["開始下載 mogo-syslog.log", "Downloading mogo-syslog.log"],
+  "总大小 ": ["總大小 ", "Total "],
+  " · 本次已写 ": [" · 本次已寫 ", " · Written "],
+  " 行": [" 行", " lines"],
+  " · 跳过 ": [" · 跳過 ", " · Skipped "],
+  " · 错误 ": [" · 錯誤 ", " · Errors "],
+  "当前无日志可下载；可先在墨水屏开启系统日志。": ["目前無日誌可下載；可先在墨水屏開啟系統日誌。", "No logs available yet; enable System log on the e-ink reader first."]
 };
 let webLocale='zh-CN';
 function tr(key){return webLocale==='zh-CN'||!Object.hasOwn(webCopy,key)?key:webCopy[key][webLocale==='zh-TW'?0:1];}
@@ -453,6 +482,7 @@ function uploadNameTooLong(name,kind,destination) {
 let policy=null, connected=false, busy=false, path='', page=0, pages=0, total=0;
 let directoryItems=[], directoryLoading=false, directoryEpoch=0, directoryReady=false, descending=false;
 let selected=new Set(), records=[], expandedQueue=false, editorAction=null, signatureLoaded=false;
+let logsState=null, logsLoading=false;
 let activeBatch=[], queueTimer=null;
 const queueRows=new Map();
 const cropWidth=684, cropHeight=1216;
@@ -514,6 +544,8 @@ function syncControls() {
   $('previous').disabled=busy || directoryLoading || !storageReady || page<=0;
   $('next').disabled=busy || directoryLoading || !storageReady || page+1>=pages;
   $('signatureText').disabled=$('signatureSave').disabled=busy || !signatureLoaded;
+  $('logsRefresh').disabled=busy || logsLoading || !connected;
+  $('logsDownload').disabled=busy || logsLoading || !connected || !logsState || !logsState.available;
   $('clearQueue').disabled=busy || !records.some(item=>item.status!=='uploading' && item.status!=='waiting');
   document.querySelectorAll('[data-file-action]').forEach(el=>el.disabled=browsing);
 }
@@ -917,13 +949,58 @@ async function sendWallpaper() {
   } catch(error) { if(entry) { entry.status='error'; entry.message=error.message; } $('wallpaperResult').textContent=error.message; }
   finally { renderQueue(); lock(false); }
 }
+function renderLogs() {
+  const list=$('logsFiles'); list.replaceChildren();
+  if(!logsState) return;
+  if(!logsState.sd_ready) {
+    $('logsStatus').textContent=tr('未检测到 TF 卡');
+    $('logsMeta').textContent='';
+    $('logsResult').textContent=tr('未检测到 TF 卡，请插卡后重新进入传输页面');
+    return;
+  }
+  $('logsStatus').textContent=logsState.enabled?tr('日志记录已开启'):tr('日志记录已关闭');
+  let meta=tr('总大小 ')+size(logsState.total_bytes||0)+tr(' · 本次已写 ')+(logsState.written_lines||0)+tr(' 行');
+  if(logsState.dropped_lines) meta+=tr(' · 跳过 ')+logsState.dropped_lines;
+  if(logsState.io_errors) meta+=tr(' · 错误 ')+logsState.io_errors;
+  $('logsMeta').textContent=meta;
+  const files=Array.isArray(logsState.files)?logsState.files:[];
+  if(!files.length) {
+    $('logsResult').textContent=tr('当前无日志可下载；可先在墨水屏开启系统日志。');
+  } else {
+    for(const item of files) {
+      const row=node('li','logs-file-row');
+      row.append(node('span','',item.name),node('span','meta',size(item.size||0)));
+      list.append(row);
+    }
+    $('logsResult').textContent='';
+  }
+}
+async function loadLogs() {
+  if(busy || logsLoading) return;
+  logsLoading=true; syncControls();
+  $('logsResult').textContent=tr('正在读取系统日志状态…');
+  try {
+    const r=await request('/logs');
+    if(r.status!==200) throw Error(tr(r.body.error)||tr('无法读取系统日志状态'));
+    logsState=r.body; renderLogs();
+  } catch(error) { logsState=null; $('logsFiles').replaceChildren(); $('logsResult').textContent=error.message; }
+  finally { logsLoading=false; syncControls(); }
+}
+function downloadLogs() {
+  if(busy || !logsState || !logsState.available) return;
+  const link=document.createElement('a');
+  link.href='/logs/download'; link.download='mogo-syslog.log';
+  document.body?.append?.(link); link.click(); link.remove?.();
+  $('logsResult').textContent=tr('开始下载 mogo-syslog.log');
+}
 function route() {
-  const view=['files','wallpaper','signature'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
+  const view=['files','wallpaper','signature','logs'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
   document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!==view+'-view');
   document.querySelectorAll('[data-view]').forEach(el=>{ el.classList.toggle('active',el.dataset.view===view); if(el.dataset.view===view) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current'); });
   $('mobile-upload').hidden=view!=='files';
-  $('pageTitle').textContent={files:tr('文件传输'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名')}[view];
-  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。')}[view];
+  $('pageTitle').textContent={files:tr('文件传输'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名'),logs:tr('系统日志')}[view];
+  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。'),logs:tr('导出本地诊断日志，帮助定位重启、刷屏与字体异常。')}[view];
+  if(view==='logs') loadLogs();
   window.scrollTo(0,0);
 }
 $('editorName').oninput=updateEditorNameBudget;
@@ -956,6 +1033,7 @@ $('queueFollow').onclick=()=>{
   if(row) $('queueList').scrollTop+=row.row.getBoundingClientRect().top-$('queueList').getBoundingClientRect().top;
 };
 $('signatureRetry').onclick=loadSignature; $('signatureSave').onclick=saveSignature;
+$('logsRefresh').onclick=loadLogs; $('logsDownload').onclick=downloadLogs;
 $('signatureText').oninput=()=>{ $('signaturePreview').textContent=$('signatureText').value; $('signaturePreview').title=$('signatureText').value; };
 $('chooseWallpaper').onclick=()=>$('wallpaperFile').click(); $('wallpaperFile').onchange=chooseWallpaper;
 $('cropZoom').oninput=()=>{

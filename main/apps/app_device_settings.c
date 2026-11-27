@@ -117,11 +117,20 @@
 #include "memory_manager.h"
 #include "memory_peak.h"
 #include "memory_inventory.h"
+#include "board_crashlog.h"
+#include "system_log.h"
 
 static void fit_value(char *value, int width);
 static void settings_prepare_profile(void);
 static void settings_card(uint8_t *fb, EpdRect rect, int radius, uint8_t fill, uint8_t edge);
 static char s_notice[96];
+static system_log_status_t s_syslog_ui;
+static bool s_syslog_clear_confirm;
+static int64_t s_syslog_next_ms;
+
+static const EpdRect s_syslog_toggle_rect = {36, 268, 612, 126};
+static const EpdRect s_syslog_clear_rect = {36, 564, 612, 74};
+static const EpdRect s_battlog_toggle_rect = {36, 750, 612, 126};
 // 主页刷新模式只列出普通与水波纹；快刷已撤下，旧设置加载时回落普通。
 // Main-page refresh lists ordinary and water only; fast was retired and stored values fall back to ordinary.
 static const app_main_refresh_mode_t s_main_refresh_choices[] = {
@@ -1262,6 +1271,92 @@ static const char *charge_current_label(unsigned current) {
     return "暂不可用";
 }
 
+static void power_log_render(uint8_t *fb) {
+    back_header(fb, "日志调试");
+    section(fb, 224, "系统日志");
+    setting_toggle(fb, s_syslog_toggle_rect.y, "写入系统日志", "记录重启、刷新与字体异常",
+                   app_settings_sys_log());
+    settings_card(fb, (EpdRect){36, 412, 612, 134}, 20, UI_GRAY_WHITE, 0x70);
+    if (!s_syslog_ui.sd_ready) {
+        ui_text_box(fb, (EpdRect){58, 424, 568, 38}, 23, "TF 卡未挂载，插卡后自动写入", EPD_DRAW_ALIGN_LEFT, false);
+    } else {
+        char stats[96];
+        const uint64_t total_bytes = (uint64_t)s_syslog_ui.current_bytes + (uint64_t)s_syslog_ui.backup_bytes;
+        if (total_bytes >= 1024ULL * 1024ULL) {
+            snprintf(stats, sizeof(stats), ui_tr("日志占用 %.1f MB · 已写 %lu 行"),
+                     (double)total_bytes / (1024.0 * 1024.0), (unsigned long)s_syslog_ui.written_lines);
+        } else {
+            snprintf(stats, sizeof(stats), ui_tr("日志占用 %lu KB · 已写 %lu 行"),
+                     (unsigned long)((total_bytes + 1023ULL) / 1024ULL),
+                     (unsigned long)s_syslog_ui.written_lines);
+        }
+        ui_text_box(fb, (EpdRect){58, 424, 568, 38}, 23, stats, EPD_DRAW_ALIGN_LEFT, false);
+    }
+    if (s_syslog_ui.dropped_lines > 0 || s_syslog_ui.io_errors > 0) {
+        char warn[96];
+        snprintf(warn, sizeof(warn), ui_tr("跳过 %lu · 写入失败 %lu"),
+                 (unsigned long)(s_syslog_ui.dropped_lines + s_syslog_ui.dropped_critical),
+                 (unsigned long)s_syslog_ui.io_errors);
+        ui_text_box(fb, (EpdRect){58, 466, 568, 34}, 21, warn, EPD_DRAW_ALIGN_LEFT, false);
+    } else {
+        ui_text_box(fb, (EpdRect){58, 466, 568, 34}, 21, "保存至 /logs/sys.log，支持 WiFi 传书下载", EPD_DRAW_ALIGN_LEFT, false);
+    }
+    ui_text_box(fb, (EpdRect){58, 504, 568, 32}, 20, "默认关闭；开启立即生效，上限 8 MB 自动覆盖", EPD_DRAW_ALIGN_LEFT, false);
+    ui_draw_button(fb, s_syslog_clear_rect,
+                   s_syslog_clear_confirm ? "再次点击确认清空" : "清空系统日志",
+                   s_syslog_clear_confirm);
+    if (s_notice[0]) {
+        ui_text_box(fb, (EpdRect){48, 650, 588, 36}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+    }
+    section(fb, 706, "电量校准日志");
+    setting_toggle(fb, s_battlog_toggle_rect.y, "写入 batt.log", "每分钟记录电压、电流与充电状态",
+                   app_settings_batt_log());
+    ui_text_box(fb, (EpdRect){48, 896, 588, 38}, 22, "写入 TF 卡根目录 batt.log，同时输出到串口", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){48, 938, 588, 38}, 22, "卡不在或正在 USB 读卡时自动跳过", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){48, 980, 588, 38}, 22, "关闭后不再创建文件；默认关闭，立即生效", EPD_DRAW_ALIGN_LEFT, false);
+    ui_nav_draw(fb, 3);
+}
+
+static app_redraw_t power_log_touch(int x, int y) {
+    if (ui_rect_hit(s_syslog_toggle_rect, x, y)) {
+        s_syslog_clear_confirm = false;
+        s_notice[0] = 0;
+        app_settings_set_sys_log(!app_settings_sys_log());
+        system_log_refresh_sizes();
+        system_log_get_status(&s_syslog_ui);
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_rect_hit(s_syslog_clear_rect, x, y)) {
+        if (!s_syslog_ui.sd_ready) {
+            s_syslog_clear_confirm = false;
+            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("TF 卡未挂载"));
+            return APP_REDRAW_PAGE;
+        }
+        if (!s_syslog_clear_confirm) {
+            s_syslog_clear_confirm = true;
+            s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        s_syslog_clear_confirm = false;
+        const bool ok = system_log_clear();
+        system_log_refresh_sizes();
+        system_log_get_status(&s_syslog_ui);
+        snprintf(s_notice, sizeof(s_notice), "%s", ui_tr(ok ? "系统日志已清空" : "清空失败，请检查 TF 卡"));
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_rect_hit(s_battlog_toggle_rect, x, y)) {
+        s_syslog_clear_confirm = false;
+        s_notice[0] = 0;
+        app_settings_set_batt_log(!app_settings_batt_log());
+        return APP_REDRAW_PAGE;
+    }
+    if (s_syslog_clear_confirm) {
+        s_syslog_clear_confirm = false;
+        return APP_REDRAW_PAGE;
+    }
+    return APP_REDRAW_NONE;
+}
+
 static void charge_current_render(uint8_t *fb) {
     back_header(fb, "充电档位");
     const unsigned current = device_power_charge_current();
@@ -1819,18 +1914,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if (s_page == SETTINGS_BATT_CALIBRATION) { batt_calibration_render(fb); return; }
     if (s_page == SETTINGS_CHARGE_CURRENT) { charge_current_render(fb); return; }
-    if (s_page == SETTINGS_POWER_LOG) {
-        back_header(fb, "日志调试");
-        section(fb, 228, "电量校准日志");
-        setting_toggle(fb, 272, "写入 batt.log", "每分钟记录电压、电流与充电状态",
-                       app_settings_batt_log());
-        ui_text_box(fb, (EpdRect){48, 440, 588, 40}, 23, "写入 TF 卡根目录 batt.log，同时输出到串口", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 485, 588, 40}, 23, "卡不在或正在 USB 读卡时自动跳过", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 530, 588, 40}, 23, "关闭后不再创建文件，也不写日志", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 575, 588, 40}, 23, "默认关闭；开关立即生效", EPD_DRAW_ALIGN_LEFT, false);
-        ui_nav_draw(fb, 3);
-        return;
-    }
+    if (s_page == SETTINGS_POWER_LOG) { power_log_render(fb); return; }
     if (s_page == SETTINGS_POWER_SLEEP) {
         back_header(fb, "待机方式");
         section(fb, 248, "选择锁屏后的待机方式");
@@ -2021,12 +2105,15 @@ static void paint_main_list(uint8_t *fb) {
     const int maintenance_icons[]={8,12};
     setting_group(fb,SETTINGS_MAINTENANCE_Y-49,"升级和恢复",SETTINGS_MAINTENANCE_Y,
                   maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS);
-    char batt_log_value[16];
-    snprintf(batt_log_value,sizeof(batt_log_value),"%s",app_settings_batt_log()?ui_tr("开启"):ui_tr("关闭"));
+    const bool sys_log_on = app_settings_sys_log();
+    const bool batt_log_on = app_settings_batt_log();
+    const char *log_debug_value = (sys_log_on && batt_log_on) ? "系统 · 电量" :
+                                  sys_log_on ? "系统" :
+                                  batt_log_on ? "电量" : "关闭";
     device_power_batt_calibration_status_t calibration;
     device_power_get_batt_calibration(&calibration);
     const char *power_labels[]={"自动电量校准(beta)", "日志调试", "充电档位"};
-    const char *power_values[]={calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭", batt_log_value,
+    const char *power_values[]={calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭", log_debug_value,
         charge_current_label(device_power_charge_current())};
     const int power_icons[]={20,20,20};
     setting_group(fb,SETTINGS_POWER_Y-49,"电源管理",SETTINGS_POWER_Y,
@@ -2282,6 +2369,17 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (s_page == SETTINGS_BLUETOOTH && !(ctx->touch && ctx->touch->touched) &&
         settings_bluetooth_tick(ctx->now_ms)) return APP_REDRAW_PAGE;
+    if (s_page == SETTINGS_POWER_LOG && !(ctx->touch && ctx->touch->touched) &&
+        ctx->now_ms >= s_syslog_next_ms) {
+        s_syslog_next_ms = ctx->now_ms + 2000;
+        system_log_refresh_sizes();
+        system_log_status_t next;
+        system_log_get_status(&next);
+        if (memcmp(&next, &s_syslog_ui, sizeof(next)) != 0) {
+            s_syslog_ui = next;
+            return APP_REDRAW_PAGE;
+        }
+    }
     if ((s_page == SETTINGS_NETWORK || s_page == SETTINGS_MAIN) &&
         !(ctx->touch && ctx->touch->touched) && settings_network_poll()) return APP_REDRAW_PAGE;
 
@@ -2293,6 +2391,8 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 #endif
     if (s_boot_pending) {
         s_boot_pending = false;
+        rp_restart_note_record(RP_RESTART_HOST_NORMAL, 0, 0, 0, 0, "settings_boot_mode");
+        (void)system_log_flush(300);
         pmu_selftest_prepare_powerdown();
         uint8_t req[2] = {0, 0};
         esp_err_t error = device_power_cmd(PMU_CMD_HOST_REQUEST_RESET, req, sizeof(req));
@@ -2304,7 +2404,13 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 #endif
         esp_restart(); return APP_REDRAW_NONE;
     }
-    if (s_upgrade_restart) { s_upgrade_restart = false; esp_restart(); return APP_REDRAW_NONE; }
+    if (s_upgrade_restart) {
+        s_upgrade_restart = false;
+        rp_restart_note_record(RP_RESTART_OTA, 0, 0, 0, 0, "settings_local_ota");
+        (void)system_log_flush(300);
+        esp_restart();
+        return APP_REDRAW_NONE;
+    }
     if (s_page == SETTINGS_UPGRADE) {
         if (s_upgrade_job != UPGRADE_JOB_NONE) return upgrade_start_pending();
         if (s_local_pending) {
@@ -2318,7 +2424,12 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
             if (!cloudzao_quiesce(0)) return APP_REDRAW_NONE;
 #endif
-            if (pico_online_commit() == ESP_OK) { esp_restart(); return APP_REDRAW_NONE; }
+            if (pico_online_commit() == ESP_OK) {
+                rp_restart_note_record(RP_RESTART_OTA, 0, 0, 0, 0, "settings_online_ota");
+                (void)system_log_flush(300);
+                esp_restart();
+                return APP_REDRAW_NONE;
+            }
             pico_online_get_status(&s_update);
         }
         uint32_t now = esp_timer_get_time() / 1000;
@@ -2805,13 +2916,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (s_page == SETTINGS_BATT_CALIBRATION) return batt_calibration_touch(ev->x0, y);
     if (s_page == SETTINGS_CHARGE_CURRENT) return charge_current_touch(ev->x0, y);
-    if (s_page == SETTINGS_POWER_LOG) {
-        if (ui_rect_hit((EpdRect){36, 272, 612, 126}, ev->x0, y)) {
-            app_settings_set_batt_log(!app_settings_batt_log());
-            return APP_REDRAW_PAGE;
-        }
-        return APP_REDRAW_NONE;
-    }
+    if (s_page == SETTINGS_POWER_LOG) return power_log_touch(ev->x0, y);
 
     if (s_page == SETTINGS_WIFI) {
         if (y >= 408 && y < 478) {
@@ -3015,7 +3120,14 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             device_power_get_batt_calibration(&s_batt_calibration_status);
             s_batt_calibration_next_ms=ctx->now_ms+1000;
         }
-        else if(row==1) s_page=SETTINGS_POWER_LOG;
+        else if(row==1) {
+            s_page=SETTINGS_POWER_LOG;
+            s_syslog_clear_confirm=false;
+            s_notice[0]=0;
+            system_log_refresh_sizes();
+            system_log_get_status(&s_syslog_ui);
+            s_syslog_next_ms=ctx->now_ms+2000;
+        }
         else if(row==2) { s_page=SETTINGS_CHARGE_CURRENT; s_notice[0]=0; }
         return APP_REDRAW_PAGE;
     }
@@ -3024,6 +3136,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 
 static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
     s_batt_calibration_confirm = false;
+    s_syslog_clear_confirm = false;
     if (s_ble_shortcut_back && s_page == SETTINGS_MAIN) s_ble_shortcut_back = false;
     if (s_haptics_shortcut_back && s_page == SETTINGS_MAIN) s_haptics_shortcut_back = false;
     if(s_font_sync_confirm) {

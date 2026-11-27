@@ -40,6 +40,7 @@
 #include "display_memory.h"
 #include "board_hardware.h"
 #include "ota_online.h"
+#include "system_log.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -269,6 +270,9 @@ static bool display_power_ready(void) {
     epd_poweroff();
     s_power_retry_ms = esp_timer_get_time() / 1000 + POWER_RETRY_INTERVAL_MS;
     s_power_fault = s_main_fault = s_full_refresh_requested = true;
+    system_log_display_event("EPD_FAULT", "power_not_ready", DISPLAY_DRAW_POWER_NOT_READY,
+                             s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                             s_power_fault, s_main_fault, "cooldown_1s");
     return false;
 }
 
@@ -277,19 +281,31 @@ static bool display_power_ready(void) {
 static void display_power_recovered(enum EpdDrawError result) {
     if (s_power_fault && result == EPD_DRAW_SUCCESS) {
         s_power_fault = s_main_fault = s_full_refresh_requested = false;
+        system_log_display_event("EPD_FAULT", "power_recovered", 0,
+                                 s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                 s_power_fault, s_main_fault, "ok");
     }
 }
 
 static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError error) {
     // 扫描失败后光学状态未知，必须从白底重建，不能复用半途图的 back。
     // A failed scan leaves unknown optical state; rebuild from white instead of reusing an intermediate back.
+    const int pclk_before = s_pclk_mhz;
+    const int64_t rec_t0 = esp_timer_get_time();
     display_main_transition_cancel();
     if (error & EPD_DRAW_EMPTY_LINE_QUEUE) {
         s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
         board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
     }
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
-    if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
+    if (!display_power_ready()) {
+        system_log_display_event((error & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
+                                 "main_recover", error, pclk_before, s_pclk_mhz,
+                                 DISPLAY_DRAW_POWER_NOT_READY,
+                                 (esp_timer_get_time() - rec_t0) / 1000,
+                                 s_bulk_io, s_power_fault, s_main_fault, "power_not_ready");
+        return DISPLAY_DRAW_POWER_NOT_READY;
+    }
     epd_clear();
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     enum EpdDrawError result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
@@ -297,6 +313,10 @@ static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError
     if (result == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
     s_page_refreshes = 0;
     ESP_LOGW(TAG, "main transition recovery error=%d result=%d", error, result);
+    system_log_display_event((error & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
+                             "main_recover", error, pclk_before, s_pclk_mhz, result,
+                             (esp_timer_get_time() - rec_t0) / 1000,
+                             s_bulk_io, s_power_fault, s_main_fault, NULL);
     return result;
 }
 
@@ -392,6 +412,9 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         if(*result==EPD_DRAW_NO_PHASES_AVAILABLE){
             // 低内存仍一次输出整张目标；不退回分段等待或更改真实back。
             // Low memory still presents the whole target once, without serial waiting or a fabricated baseline.
+            system_log_display_event("EPD_FALLBACK", "shelf_regions", *result,
+                                     s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                     s_power_fault, s_main_fault, "no_phases");
             epd_hl_waveform(hl,display_main_normal_waveform());
             *result=epd_hl_update_area_padded(hl,MODE_GL16,25,body_area,1,1);
         }
@@ -412,6 +435,9 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
                                                        display_main_water_waveform(), E0470_TURN_FAST_BANDS);
         e0470_page_turn_set_tick_us(prior_tick);
         if (*result == EPD_DRAW_NO_PHASES_AVAILABLE) {
+            system_log_display_event("EPD_FALLBACK", "main_water", *result,
+                                     s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                     s_power_fault, s_main_fault, "no_phases");
             use_scan_for(body_wave, MODE_GL16);
             epd_hl_waveform(hl, body_wave);
             *result = epd_hl_update_area_padded(hl, MODE_GL16, 25, ripple, 1, 1);
@@ -641,6 +667,9 @@ static enum EpdDrawError update_display_white_restore_unlocked(EpdiyHighlevelSta
     } else {
         // 低内存仍呈现完整目标，退回单次同向擦白差分，不额外黑闪。
         // Low memory still presents the complete target in one directional-white differential without an extra black flash.
+        system_log_display_event("EPD_FALLBACK", "white_restore", 0,
+                                 s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                 s_power_fault, s_main_fault, "target_oom");
         result = epd_hl_update_area_padded(hl, MODE_GL16, 25, area, 1, 1);
     }
     if (result != EPD_DRAW_SUCCESS) result = main_recover(hl, result);
@@ -838,6 +867,8 @@ static enum EpdDrawError update_display_area_full_with_unlocked(
 static enum EpdDrawError recover_water_turn(EpdiyHighlevelState* hl, enum EpdDrawError result) {
     // 中断可能把物理屏留在半途。清屏后按目标 front 重建整屏基准。
     // An interrupted scan may leave intermediate pixels. Rebuild the whole baseline from white.
+    const int pclk_before = s_pclk_mhz;
+    const int64_t rec_t0 = esp_timer_get_time();
     if (result & EPD_DRAW_EMPTY_LINE_QUEUE) {
         s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
         board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
@@ -849,6 +880,10 @@ static enum EpdDrawError recover_water_turn(EpdiyHighlevelState* hl, enum EpdDra
     if (recovered == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
     s_page_refreshes = 0;
     ESP_LOGW(TAG, "water turn failed (%d), recovery=%d", result, recovered);
+    system_log_display_event((result & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
+                             "recover_water_turn", result, pclk_before, s_pclk_mhz, recovered,
+                             (esp_timer_get_time() - rec_t0) / 1000,
+                             s_bulk_io, s_power_fault, s_main_fault, NULL);
     return recovered;
 }
 
@@ -871,6 +906,9 @@ static enum EpdDrawError update_display_water_turn_unlocked(EpdiyHighlevelState*
     if (result == EPD_DRAW_SUCCESS) return result;
     if (result == EPD_DRAW_NO_PHASES_AVAILABLE) {
         ESP_LOGW(TAG, "water turn phases unavailable; use regular GL16");
+        system_log_display_event("EPD_FALLBACK", "water_turn", result,
+                                 s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                 s_power_fault, s_main_fault, "no_phases");
         return update_display_area_with(hl, &E0470_WAVEFORM, MODE_GL16, area);
     }
     return recover_water_turn(hl, result);
@@ -882,6 +920,8 @@ int display_pclk_mhz(void) { return s_pclk_mhz; }
 
 static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawError result) {
     if (!(result & EPD_DRAW_EMPTY_LINE_QUEUE)) return;
+    const int pclk_before = s_pclk_mhz;
+    const int64_t rec_t0 = esp_timer_get_time();
     display_main_transition_cancel();
     s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
     board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
@@ -893,7 +933,13 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
         recovered = update_display_full_unlocked(hl);
     } else {
         use_scan_for(&E0470_WAVEFORM, MODE_GC16);
-        if (!display_power_ready()) return;
+        if (!display_power_ready()) {
+            system_log_display_event("EPD_UNDERRUN", "guard_draw_result", result, pclk_before,
+                                     s_pclk_mhz, DISPLAY_DRAW_POWER_NOT_READY,
+                                     (esp_timer_get_time() - rec_t0) / 1000,
+                                     s_bulk_io, s_power_fault, s_main_fault, "power_not_ready");
+            return;
+        }
         epd_clear();
         recovered = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
     }
@@ -904,6 +950,9 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
     if (recovered != EPD_DRAW_SUCCESS) ESP_LOGW(TAG, "underrun recovery failed (%d)", recovered);
     s_page_refreshes = 0;
     ESP_LOGW(TAG, "line queue underrun, pclk back to %d MHz, recovery=%d", DISPLAY_PCLK_SAFE_MHZ, recovered);
+    system_log_display_event("EPD_UNDERRUN", "guard_draw_result", result, pclk_before,
+                             s_pclk_mhz, recovered, (esp_timer_get_time() - rec_t0) / 1000,
+                             s_bulk_io, s_power_fault, s_main_fault, NULL);
 }
 
 // 固定锁顺序：显示/OTA锁→供电锁→I2C；组内保留独立空闲期限，最外层结束即关电。
@@ -1023,11 +1072,15 @@ enum EpdDrawError display_list_clean_rules(EpdiyHighlevelState *hl, EpdRect view
 }
 
 static void retain_failed_frame(enum EpdDrawError result) {
+    const int pclk_before = s_pclk_mhz;
     s_main_fault = s_full_refresh_requested = true;
     if (result & EPD_DRAW_EMPTY_LINE_QUEUE) {
         s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
         board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
     }
+    system_log_display_event((result & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
+                             "retain_failed_frame", result, pclk_before, s_pclk_mhz, 0, 0,
+                             s_bulk_io, s_power_fault, s_main_fault, NULL);
 }
 
 enum EpdDrawError update_display_boot_frame(EpdiyHighlevelState* hl) {
