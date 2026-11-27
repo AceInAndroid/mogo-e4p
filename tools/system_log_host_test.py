@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from home_cover_cache_host_test import function
 from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -307,6 +308,176 @@ with tempfile.TemporaryDirectory(prefix="system-log-host-") as folder:
             str(source),
             str(ROOT / "components/board_support/board_crashlog.c"),
             "-o", str(binary),
+        ],
+        env=env,
+        check=True,
+    )
+    subprocess.run([str(binary)], cwd=work, env=env, check=True)
+
+# 验证真实 wifi_transfer.c 的 logs_download_handler / stream_log_file：
+# 即使 s_root 为 /sdcard/books，也必须读取 /sdcard/logs/sys.log.1 + sys.log 并流式拼接输出。
+# Verify real wifi_transfer.c logs_download_handler/stream_log_file reads /sdcard/logs/sys.log(.1) even when s_root is /sdcard/books.
+HTTP_UNIT_PREFIX = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+typedef int esp_err_t;
+typedef struct { int unused; } httpd_req_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+typedef int portMUX_TYPE;
+#define portENTER_CRITICAL(m) (void)(m)
+#define portEXIT_CRITICAL(m) (void)(m)
+
+static portMUX_TYPE s_lock;
+static bool s_stopping, s_files_disabled, s_upload_active;
+static char s_buf_storage[16384];
+static char *s_buffer = s_buf_storage;
+static struct {
+    bool is_flash;
+    bool (*syslog_flush_cb)(uint32_t timeout_ms);
+} s_cfg;
+
+static bool g_mgmt_ok = true;
+static unsigned g_flush_calls;
+static uint32_t g_flush_timeout;
+static char g_last_status[64];
+static char g_last_type[64];
+static char g_last_disp[128];
+static char g_stream[16384];
+static size_t g_stream_len;
+static bool g_chunk_terminated;
+
+static bool management_request(httpd_req_t *req) { (void)req; return g_mgmt_ok; }
+static bool admission_begin(bool blocked, bool *active) {
+    if (blocked || *active) return false;
+    *active = true;
+    return true;
+}
+static esp_err_t respond_error(httpd_req_t *req, int code) {
+    (void)req;
+    snprintf(g_last_status, sizeof(g_last_status), "%d", code);
+    return ESP_FAIL;
+}
+static esp_err_t wifi_response(httpd_req_t *req, const char *status, const char *body) {
+    (void)req; (void)body;
+    snprintf(g_last_status, sizeof(g_last_status), "%s", status);
+    return strncmp(status, "200", 3) == 0 ? ESP_OK : ESP_FAIL;
+}
+static esp_err_t httpd_resp_set_type(httpd_req_t *req, const char *type) {
+    (void)req;
+    snprintf(g_last_type, sizeof(g_last_type), "%s", type);
+    return ESP_OK;
+}
+static esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *name, const char *val) {
+    (void)req;
+    if (strcmp(name, "Content-Disposition") == 0) snprintf(g_last_disp, sizeof(g_last_disp), "%s", val);
+    return ESP_OK;
+}
+static esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *buf, ssize_t len) {
+    (void)req;
+    if (len == 0) { g_chunk_terminated = true; return ESP_OK; }
+    assert(len > 0 && g_stream_len + (size_t)len < sizeof(g_stream));
+    memcpy(g_stream + g_stream_len, buf, (size_t)len);
+    g_stream_len += (size_t)len;
+    g_stream[g_stream_len] = '\0';
+    return ESP_OK;
+}
+
+static void map_sd_path(const char *path, char *out, size_t cap) {
+    // 严格要求访问 /sdcard/logs/...，禁止误拼 /sdcard/books/logs/...
+    // Strictly require /sdcard/logs/... and reject any misrouted /sdcard/books/logs/...
+    assert(strncmp(path, "/sdcard/logs/", 13) == 0);
+    snprintf(out, cap, "sdcard/%s", path + 8);
+}
+static int mapped_stat(const char *path, struct stat *st) {
+    char mapped[256];
+    map_sd_path(path, mapped, sizeof(mapped));
+    return stat(mapped, st);
+}
+static FILE *mapped_fopen(const char *path, const char *mode) {
+    char mapped[256];
+    map_sd_path(path, mapped, sizeof(mapped));
+    return fopen(mapped, mode);
+}
+#define stat(p, s) mapped_stat((p), (s))
+#define fopen(p, m) mapped_fopen((p), (m))
+'''
+
+HTTP_UNIT_SUFFIX = r'''
+#undef stat
+#undef fopen
+
+static bool fake_flush(uint32_t ms) { ++g_flush_calls; g_flush_timeout = ms; return true; }
+
+static void write_text(const char *path, const char *s) {
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL);
+    assert(fwrite(s, 1, strlen(s), f) == strlen(s));
+    assert(fclose(f) == 0);
+}
+
+int main(void) {
+    httpd_req_t req = {0};
+    s_cfg.syslog_flush_cb = fake_flush;
+    assert(mkdir("sdcard", 0755) == 0);
+    assert(mkdir("sdcard/logs", 0755) == 0);
+
+    // 1. 无文件返回 404 且释放 s_upload_active。/ Missing files return 404 and clear s_upload_active.
+    assert(logs_download_handler(&req) == ESP_FAIL);
+    assert(strncmp(g_last_status, "404", 3) == 0 && !s_upload_active && g_flush_calls == 1 && g_flush_timeout == 1000);
+
+    // 2. sys.log.1 + sys.log 均存在时按时间先后顺序流式拼接下载。
+    // 2. Stream sys.log.1 followed by sys.log in order with attachment headers.
+    write_text("sdcard/logs/sys.log.1", "OLD-ROTATED\n");
+    write_text("sdcard/logs/sys.log", "NEW-ACTIVE\n");
+    g_stream_len = 0; g_stream[0] = '\0'; g_chunk_terminated = false;
+    assert(logs_download_handler(&req) == ESP_OK);
+    assert(!s_upload_active && g_chunk_terminated && g_flush_calls == 2);
+    assert(strcmp(g_last_type, "text/plain; charset=utf-8") == 0);
+    assert(strstr(g_last_disp, "mogo-syslog.log") != NULL);
+    assert(strcmp(g_stream, "OLD-ROTATED\nNEW-ACTIVE\n") == 0);
+
+    // 3. s_buffer 为空返回 503 且释放锁标记。/ Null buffer returns 503 and clears s_upload_active.
+    s_buffer = NULL;
+    assert(logs_download_handler(&req) == ESP_FAIL);
+    assert(strncmp(g_last_status, "503", 3) == 0 && !s_upload_active);
+    s_buffer = s_buf_storage;
+
+    // 4. is_flash 返回 503。/ Flash-only mode returns 503.
+    s_cfg.is_flash = true;
+    assert(logs_download_handler(&req) == ESP_FAIL);
+    assert(strncmp(g_last_status, "503", 3) == 0 && !s_upload_active);
+
+    puts("PASS: real wifi_transfer logs_download_handler streams /sdcard/logs/sys.log.1 + sys.log");
+    return 0;
+}
+'''
+
+with tempfile.TemporaryDirectory(prefix="system-log-http-") as folder:
+    work = Path(folder)
+    env, compiler = toolchain(work)
+    wt = ROOT / "components/wifi_transfer/wifi_transfer.c"
+    unit = (
+        HTTP_UNIT_PREFIX
+        + function("stream_log_file", wt) + "\n"
+        + function("logs_download_handler", wt) + "\n"
+        + HTTP_UNIT_SUFFIX
+    )
+    source, binary = work / "http_test.c", work / "http_test"
+    source.write_text(unit)
+    subprocess.run(
+        compiler + [
+            "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            str(source), "-o", str(binary),
         ],
         env=env,
         check=True,

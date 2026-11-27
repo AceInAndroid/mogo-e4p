@@ -1902,7 +1902,7 @@ static esp_err_t logs_status_handler(httpd_req_t *req) {
 
 static esp_err_t stream_log_file(httpd_req_t *req, const char *path) {
     FILE *fp = fopen(path, "rb");
-    if (!fp) return ESP_OK;
+    if (!fp) return errno == ENOENT ? ESP_OK : ESP_FAIL;
     esp_err_t err = ESP_OK;
     for (;;) {
         portENTER_CRITICAL(&s_lock);
@@ -1930,14 +1930,19 @@ static esp_err_t logs_download_handler(httpd_req_t *req) {
     bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
     portEXIT_CRITICAL(&s_lock);
     if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再下载系统日志\"}");
+    if (!s_buffer) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "503 Service Unavailable", "{\"error\":\"下载缓冲不可用\"}");
+    }
 
     // 下载前排空内存日志，保证刚复现的异常能完整包含在导出文件里。
     // Flush buffered records before reading so freshly reproduced faults appear in the download.
     if (s_cfg.syslog_flush_cb) (void)s_cfg.syslog_flush_cb(1000);
 
-    char bak_path[192], cur_path[192];
-    snprintf(bak_path, sizeof(bak_path), "%s/logs/sys.log.1", s_root);
-    snprintf(cur_path, sizeof(cur_path), "%s/logs/sys.log", s_root);
+    // 系统日志固定保存在 TF 卡根目录 /sdcard/logs 下（s_root 为书籍目录 /sdcard/books，不可拼接）。
+    // System logs live under the SD root /sdcard/logs (never under s_root, which is /sdcard/books).
+    static const char *const bak_path = "/sdcard/logs/sys.log.1";
+    static const char *const cur_path = "/sdcard/logs/sys.log";
     struct stat st_bak = {0}, st_cur = {0};
     const bool has_bak = stat(bak_path, &st_bak) == 0 && S_ISREG(st_bak.st_mode) && st_bak.st_size > 0;
     const bool has_cur = stat(cur_path, &st_cur) == 0 && S_ISREG(st_cur.st_mode) && st_cur.st_size > 0;
