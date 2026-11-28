@@ -179,12 +179,12 @@ void app_main(void) {
     // Start the battery calibration log per the setting; the off default creates no batt.log
     // and prints no batt line.
     device_power_set_batt_log(app_settings_batt_log());
-    // 前光在板级初始化里已挂好 LEDC；这里按 NVS 恢复用户状态，早于首帧。
-    // The board step already wired LEDC; restore the user state before the first frame.
+    // 前光在板级初始化里已挂好 LEDC；这里按 NVS 恢复用户状态并平滑渐亮，早于首帧。
+    // The board step already wired LEDC; restore the user state with a gentle fade-in before the first frame.
     const bool fl_on = app_settings_frontlight_on();
     const uint8_t fl_bri = app_settings_frontlight_brightness();
     const uint8_t fl_cct = app_settings_frontlight_cct();
-    esp_err_t fl_err = frontlight_apply(fl_on, fl_bri, fl_cct);
+    esp_err_t fl_err = frontlight_apply_fade(fl_on, fl_bri, fl_cct);
     if (fl_err != ESP_OK && fl_err != ESP_ERR_NOT_SUPPORTED) {
         ESP_LOGW(TAG, "frontlight restore %s", esp_err_to_name(fl_err));
     } else if (fl_err == ESP_OK) {

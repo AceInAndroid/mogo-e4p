@@ -262,14 +262,16 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc) {
 // 触摸、加速度计都在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断它们的电，必须主动送进最低功耗态。
 // Touch and accelerometer sit on the always-on 3V3; neither light sleep nor EN low cuts them, so park them explicitly.
 static void periph_suspend(bool host_off) {
-    // 前光最先灭：锁屏图已经上屏，接下来不应再照在面板上。
-    // Frontlight first: the lock image is already on the panel and should not stay lit.
+    // 前光先平滑渐暗至熄灭：锁屏图已经上屏，熄灭后再进入睡眠或下电流程。
+    // Fade the frontlight gently down to dark first before parking rails, sleeping or powering off.
     frontlight_suspend();
     if (board_buzzer_score_busy()) (void)board_buzzer_score_stop();
     esp_err_t ioe = board_ioe_sleep(host_off);
     if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
-    s_acc_was_on = sc7a20h_powered(s_acc);
-    if (s_acc_was_on) (void)sc7a20h_power_down(s_acc);
+    if (sc7a20h_powered(s_acc)) {
+        s_acc_was_on = true;
+        (void)sc7a20h_power_down(s_acc);
+    }
     if (s_tp != NULL && cst836u_get_mode(s_tp) != CST836U_MODE_DEEPSLEEP) {
         esp_err_t err = cst836u_set_mode(s_tp, CST836U_MODE_DEEPSLEEP);
         if (err != ESP_OK) ESP_LOGW(TAG, "touch deepsleep %s", esp_err_to_name(err));
@@ -614,7 +616,13 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         sc7a20h_power_down(acc);
         sc7a20h_int1_begin(acc);
     }
-    periph_resume();
+    if (wake == APP_WAKE_TIMEOUT) {
+        // 定时关机到期只需恢复 IOE 供关机图刷屏，保持前光熄灭与触摸休眠，避免无人时亮灯。
+        // Timed-shutdown expiry only restores IOE for shutdown art, keeping frontlight dark and touch parked.
+        (void)board_ioe_wake();
+    } else {
+        periph_resume();
+    }
     network_service_resume_after_sleep();
     app_settings_set_last_wake((uint8_t)(wake == APP_WAKE_TIMEOUT ? APP_WAKE_NONE : wake));
     (void)device_power_key_sampler_enable(key_sampling);

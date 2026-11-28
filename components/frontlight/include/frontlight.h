@@ -48,8 +48,12 @@ void frontlight_deinit(void);
 /// 本板前光是否可用。/ Whether this board has a usable frontlight.
 bool frontlight_ready(void);
 
-/// 一次写入开关、亮度和色温，参数越界时夹紧。/ Apply on, brightness and CCT together, clamping out-of-range values.
+/// 一次写入开关、亮度和色温，参数越界时夹紧；立即生效并取消进行中的渐变。
+/// Apply on, brightness and CCT immediately, clamping out-of-range values and cancelling any active fade.
 esp_err_t frontlight_apply(bool on, uint8_t brightness, uint8_t cct);
+/// 写入开关、亮度和色温；若开启则平滑渐亮至目标亮度（关闭或休眠期间保持全灭）。
+/// Apply on, brightness and CCT with a gentle fade-in when switched on (remains dark while off or suspended).
+esp_err_t frontlight_apply_fade(bool on, uint8_t brightness, uint8_t cct);
 esp_err_t frontlight_set_on(bool on);
 esp_err_t frontlight_set_brightness(uint8_t percent);
 esp_err_t frontlight_set_cct(uint8_t percent);
@@ -58,8 +62,11 @@ bool frontlight_on(void);
 uint8_t frontlight_brightness(void);
 uint8_t frontlight_cct(void);
 
-/// 睡前全灭但保留用户状态；醒后恢复该状态。/ Blank output for sleep while keeping the user state; resume restores it.
+/// 睡前或关机前同步渐暗至全灭并保留用户状态；若前光已关则立即返回。
+/// Fade smoothly down to zero before sleep or power-off while keeping the user state; returns immediately when already dark.
 void frontlight_suspend(void);
+/// 醒后恢复睡前用户状态；若前光开启则异步平滑渐亮至原亮度，不阻塞唤醒流程。
+/// Restore the pre-sleep user state; fade gently back up asynchronously when on without blocking wake.
 void frontlight_resume(void);
 
 #ifdef __cplusplus

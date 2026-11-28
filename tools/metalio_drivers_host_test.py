@@ -688,7 +688,7 @@ typedef struct {bool jobs_ready,ble_stopped;} app_lifecycle_light_t;
 static bool jobs_ready=true, ble_stopped=true, pickup_setting=true, key_pending;
 static unsigned cellular_service_resumes, wifi_transfer_resumes;
 static void network_service_resume_after_sleep(void){++cellular_service_resumes;++wifi_transfer_resumes;}
-static unsigned suspend_count,resume_count,sleep_count,key_polls,cache_restores,last_wake;
+static unsigned suspend_count,resume_count,ioe_wake_count,sleep_count,key_polls,cache_restores,last_wake;
 static int scenario;
 static uint32_t wake_causes;
 static bool parked, no_ioe;
@@ -775,6 +775,7 @@ static bool app_settings_pickup_wake(void){return pickup_setting;}
 static void app_settings_set_last_wake(uint8_t value){last_wake=value;}
 static void periph_suspend(bool off){assert(!off&&!key_sampling);++suspend_count;parked=true;}
 static void periph_resume(void){assert(log_locks==1 && log_wakes==1);++resume_count;parked=false;now_us+=30000;}
+static int board_ioe_wake(void){assert(log_locks==1 && log_wakes==1);++ioe_wake_count;parked=false;now_us+=30000;return ESP_OK;}
 static int gpio_wakeup_disable(int pin){assert(pin==2);return ESP_OK;}
 static void board_clear_ioe_int(void){devices[0x20].latched[0]=devices[0x20].latched[1]=false;}
 static bool device_power_take_key_wakeup(void){
@@ -833,7 +834,7 @@ static void reset_sleep(int next){
     jobs_ready=ble_stopped=pickup_setting=true;key_pending=false;
     key_sampling=true;clock_style=false;clock_ticks=clock_refreshes=0;
     wake_causes=0;parked=no_ioe=false;
-    suspend_count=resume_count=sleep_count=key_polls=cache_restores=last_wake=0;
+    suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=last_wake=0;
     assert(!calibration_locked);log_locks=log_wakes=0;timer_us=0;
     nvs_fault=0;saved_size=pending_size=0;
     nvs_reads=nvs_writes=nvs_commits=nvs_closes=live_logs=saved_logs=0;
@@ -868,7 +869,7 @@ int main(void){
 #endif
     reset_sleep(0);assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==1 && cache_restores==1);
     check_trace(1,1,0,SLEEP_TRACE_KEY);
-    assert(suspend_count==1 && resume_count==1 && !acc->powered && irq_type==GPIO_INTR_LOW_LEVEL);
+    assert(suspend_count==1 && resume_count==1 && !ioe_wake_count && !acc->powered && irq_type==GPIO_INTR_LOW_LEVEL);
     assert(key_sampling);
     for(int n=1;n<=2;++n){reset_sleep(n);assert(app_light_sleep_wait(acc)==APP_WAKE_PICKUP && !sleep_count && last_wake==APP_WAKE_PICKUP);}
     reset_sleep(3);assert(app_light_sleep_wait(acc)==APP_WAKE_PICKUP && sleep_count==2);
@@ -963,7 +964,7 @@ int main(void){
         assert(sleep_wait_as_locked(acc,deadline,NULL)==APP_WAKE_TIMEOUT);
         assert(now_us==deadline+30000+(CONFIG_APP_SLEEP_DIAGNOSTICS?70000:0));
         assert(sleep_count==minutes*30&&cache_restores==sleep_count&&last_wake==APP_WAKE_NONE);
-        assert(key_sampling&&resume_count==1);
+        assert(key_sampling&&!resume_count&&ioe_wake_count==1);
         check_trace(sleep_count,sleep_count,0,SLEEP_TRACE_TIMEOUT);
 #if CONFIG_APP_SLEEP_DIAGNOSTICS
         sleep_trace_t timeout=saved_trace();
@@ -974,6 +975,7 @@ int main(void){
     reset_sleep(20);pickup_setting=false;
     assert(sleep_wait_as_locked(acc,1501000,NULL)==APP_WAKE_TIMEOUT&&timer_us==1500000);
     assert(now_us==1501000+30000+(CONFIG_APP_SLEEP_DIAGNOSTICS?70000:0));
+    assert(!resume_count&&ioe_wake_count==1);
     check_trace(1,1,0,SLEEP_TRACE_TIMEOUT);
     reset_sleep(21);pickup_setting=false;
     assert(sleep_wait_as_locked(acc,now_us+600000000,NULL)==APP_WAKE_KEY&&sleep_count==1);
@@ -996,13 +998,13 @@ int main(void){
     EpdiyHighlevelState hl={0};
     reset_sleep(23);clock_style=true;pickup_setting=false;
     assert(sleep_wait_as_locked(acc,now_us+600000000,&hl)==APP_WAKE_KEY);
-    assert(clock_refreshes==1&&!sleep_count&&resume_count==1&&key_sampling);
+    assert(clock_refreshes==1&&!sleep_count&&resume_count==1&&!ioe_wake_count&&key_sampling);
     reset_sleep(24);clock_style=true;
-    assert(sleep_wait_as_locked(acc,now_us+600000000,&hl)==APP_WAKE_PICKUP&&clock_refreshes==1&&!sleep_count);
+    assert(sleep_wait_as_locked(acc,now_us+600000000,&hl)==APP_WAKE_PICKUP&&clock_refreshes==1&&!sleep_count&&resume_count==1&&!ioe_wake_count);
     reset_sleep(25);clock_style=true;pickup_setting=false;
     int64_t original_deadline=now_us+600000000;
     assert(sleep_wait_as_locked(acc,original_deadline,&hl)==APP_WAKE_TIMEOUT);
-    assert(clock_refreshes==1200&&!sleep_count&&resume_count==1);
+    assert(clock_refreshes==1200&&!sleep_count&&!resume_count&&ioe_wake_count==1);
     puts("PASS: GPIO P17 capture before release, motion-only/unknown/read-error/stale wake causes, diagnostic on/off, summary accounting and NVS/replay failure boundaries");
 }
 """

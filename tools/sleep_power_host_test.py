@@ -183,6 +183,14 @@ int main(void) {
         assert(fl_pauses == 1 && fl_resumes == 1);
     }
     reset(); acc_on = false; periph_suspend(false); periph_resume(); assert(!acc_on && !acc_ups);
+    // 定时关机唤醒跳过 periph_resume 直接进关机时，连续两次 suspend 不得覆盖已记录的加速度计唤醒需求。
+    // Back-to-back suspends across a silent timed-shutdown wake must keep the recorded accelerometer restore state.
+    reset(); acc_on = true; periph_suspend(false);
+    assert(s_acc_was_on && !acc_on);
+    periph_suspend(true);
+    assert(s_acc_was_on && !acc_on);
+    periph_resume();
+    assert(acc_on && acc_ups == 1);
     reset(); s_ioe_ok = false;
     assert(board_ioe_sleep(true) == ESP_ERR_INVALID_STATE);
     assert(board_ioe_wake() == ESP_ERR_INVALID_STATE && !step);
