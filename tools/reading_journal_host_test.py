@@ -22,10 +22,11 @@ UNIT = r'''
 #include "device_power.h"
 static bool allocation_ok=true,mount_ok=true,guard_ok=true,write_ok=true;
 static int guards,ends,wall_reads;
+static bool blank_volume;
 static int64_t clock_ms,monotonic_us,clock_step;
 void *heap_caps_malloc(size_t n,int caps){(void)caps;return allocation_ok?malloc(n):NULL;}
 void *heap_caps_calloc(size_t n,size_t size,int caps){(void)caps;return allocation_ok?calloc(n,size):NULL;}
-int book_store_prepare_data(void){return mount_ok?0:1;}
+int book_store_prepare_or_init_blank(void){if(!mount_ok)return 1;blank_volume=false;return 0;}
 bool epd_flash_begin(void){++guards;return guard_ok;}
 void epd_flash_end(void){++ends;}
 int64_t esp_timer_get_time(void){return monotonic_us;}
@@ -141,7 +142,8 @@ static void remove_slots(void){char p[256];for(int i=0;i<2;++i){snprintf(p,sizeo
 static void record(unsigned chapter,uint32_t ms,uint32_t turns){app_reading_journal_record("/sdcard/books/A.epub","A",10,chapter,ms,turns);}
 static void service_cases(void){
     remove_slots();clock_ms=civil(2026,11,4,12,0,0);simulate_restart();
-    assert(app_reading_journal_poll()&&s_loaded&&!s_storage_error);
+    blank_volume=true;
+    assert(app_reading_journal_poll()&&s_loaded&&!s_storage_error&&!blank_volume);
     record(1,1000,1);assert(app_reading_journal_flush());uint64_t first=s_sequence;
     simulate_restart();app_reading_journal_poll();assert(s_sequence==first&&reading_journal_totals(&s_model,4).milliseconds==1000);
     record(1,1000,1);assert(app_reading_journal_flush());
@@ -153,7 +155,10 @@ static void service_cases(void){
     simulate_restart();app_reading_journal_poll();assert(s_loaded&&!s_storage_error&&reading_journal_totals(&s_model,4).milliseconds==3000);
     // 延迟挂载必须把新会话叠加到已保存数据上。/ Late mounting must merge the new session with saved data.
     simulate_restart();mount_ok=false;record(4,2000,1);assert(s_model.count==1&&!s_loaded&&s_storage_error);
-    mount_ok=true;monotonic_us+=31000000;app_reading_journal_poll();
+    // 主动导出应跳过30秒退避，先合并旧快照和待保存会话再写备份。
+    // Explicit export retries immediately and merges the stored snapshot with the pending session before writing.
+    FILE *retry=tmpfile();assert(retry&&app_reading_journal_backup_write(retry)==ESP_ERR_INVALID_STATE&&ftell(retry)==0);
+    mount_ok=true;assert(app_reading_journal_backup_write(retry)==ESP_OK&&ftell(retry)>1&&!fclose(retry));
     assert(s_loaded&&reading_journal_totals(&s_model,4).milliseconds==5000&&reading_journal_totals(&s_model,4).chapters==3);
     assert(app_reading_journal_flush());
     clock_ms=civil(2026,11,5,0,0,0)+200;record(5,500,0);
@@ -238,6 +243,17 @@ static void backup_cases(void) {
     assert(fseek(file,5,SEEK_SET)==0 && fputc(0,file)==0); rewind(file);
     assert(app_reading_journal_backup_read(file,true,NULL)==ESP_ERR_INVALID_RESPONSE && s_model.count==1);
     assert(fclose(file)==0); simulate_restart(); remove_slots();
+    // 两个机内槽都损坏时不得导出空手账，也不得改动任一槽。
+    // With two corrupt internal slots, never export an empty journal or overwrite either slot.
+    char paths[2][256];
+    for(int i=0;i<2;++i){
+        snprintf(paths[i],sizeof(paths[i]),"%s-%d.bin",READING_JOURNAL_STORAGE,i);
+        FILE *slot=fopen(paths[i],"wb");assert(slot&&fputc('X'+i,slot)!=EOF&&!fclose(slot));
+    }
+    file=tmpfile();assert(file&&app_reading_journal_backup_write(file)==ESP_ERR_INVALID_STATE);
+    assert(ftell(file)==0&&!fclose(file)&&s_storage_error);
+    for(int i=0;i<2;++i){FILE *slot=fopen(paths[i],"rb");assert(slot&&fgetc(slot)=='X'+i&&fgetc(slot)==EOF&&!fclose(slot));}
+    simulate_restart();remove_slots();
     puts("PASS: journal backup round trip and reboot, validate-only, corrupt snapshot and failed write preservation");
 }
 int main(void){model_cases();streak_cases();service_cases();streak_service_cases();backup_cases();assert(guards>=ends);return 0;}
@@ -248,7 +264,7 @@ with tempfile.TemporaryDirectory(prefix="reading-journal-") as directory:
     env, compiler = toolchain(work)
     (work / "esp_heap_caps.h").write_text("#pragma once\n#include <stddef.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\nvoid *heap_caps_malloc(size_t,int);\nvoid *heap_caps_calloc(size_t,size_t,int);\n")
     (work / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_NO_MEM 0x101\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_INVALID_RESPONSE 0x108\n")
-    (work / "book_store.h").write_text("#pragma once\n#define ESP_OK 0\nint book_store_prepare_data(void);\n")
+    (work / "book_store.h").write_text("#pragma once\n#define ESP_OK 0\nint book_store_prepare_or_init_blank(void);\n")
     (work / "epdiy.h").write_text("#pragma once\n#include <stdbool.h>\nbool epd_flash_begin(void);\nvoid epd_flash_end(void);\n")
     (work / "esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n")
     (work / "device_power.h").write_text("#pragma once\n#include <stdbool.h>\n#include <stdint.h>\ntypedef struct {bool time_synced;uint32_t unix_sec;} pmu_snapshot_t;\nconst pmu_snapshot_t *device_power_get(void);\n")

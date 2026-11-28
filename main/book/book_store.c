@@ -2,15 +2,15 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 书目录与 FAT 容量查询；调用方负责先显示首次初始化提示。
- * Book directories and FAT capacity queries; callers show initialization feedback first.
+ * 书目录、内置卷准备与 FAT 容量查询，不访问界面。
+ * Book directories, internal volume preparation and FAT capacity queries, without UI dependencies.
  *
- * 冻结：不格式化 SD；内部 FAT 承载用户进度，只允许书库初始化或已确认且通过校验的配置恢复
- * 初始化全为擦除态的逻辑卷；存在数据或读错时禁止格式化。
- * Frozen: never format SD. Only library setup or a confirmed, validated settings restore may
- * initialize a fully erased internal logical volume. Never format on existing data or a read error.
- * 决策变更：整擦后可直接恢复配置，无需先进入书架。
- * Decision change: restore after a full erase no longer depends on opening the shelf first.
+ * 冻结：不格式化 TF 卡。仅书库初始化、手账首次加载、配置导出或已确认且通过校验的恢复可初始化机内卷；
+ * 必须读完整个逻辑卷并确认全为擦除态。已有数据或读错时禁止格式化；其余数据入口只挂载已有卷。
+ * Frozen: only library setup, journal loading, backup export or a confirmed and validated restore may initialize
+ * a fully verified erased internal volume. Never format SD, nonblank or unreadable media; other callers only mount.
+ * 决策变更：整擦后手账及配置备份也必须可用，不能依赖先扫描书架。
+ * Decision change: after a chip erase, journaling and backup must work without a prior shelf scan.
  * 冻结：有卡但挂载失效时不把上传静默切换到内置存储；拔卡不复用旧容量。
  * Frozen: present but invalid media must not silently redirect uploads to flash; never reuse removed-card capacity.
  * 冻结：用户确认后仅删已挂载根内的直接普通书籍；文件与进度部分失败必须返回，不通知 UI 版本。
@@ -30,6 +30,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "epdiy.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "board_sd.h"
@@ -83,7 +84,7 @@ static esp_err_t mount_flash(bool initialize_blank) {
             if (handle==WL_INVALID_HANDLE) break;
             // 失败后先检查已取得的逻辑卷，再释放 WL；有任何数据或读错均不重试格式化。
             // Check the acquired logical volume before releasing WL; any data or read error forbids formatting.
-            bool blank=initialize_blank && !config.format_if_mount_failed && erased_volume(handle);
+            bool blank=initialize_blank && err==ESP_FAIL && !config.format_if_mount_failed && erased_volume(handle);
             esp_err_t cleanup=wl_unmount(handle);
             if (cleanup!=ESP_OK) { ESP_LOGW(TAG,"failed mount cleanup: %s",esp_err_to_name(cleanup)); break; }
             if (!blank) break;
@@ -96,7 +97,7 @@ static esp_err_t mount_flash(bool initialize_blank) {
 
 static esp_err_t flash_root(book_store_root_t* out) {
     if (!book_store_flash_ready()) {
-        esp_err_t err = mount_flash(true);
+        esp_err_t err = book_store_prepare_or_init_blank();
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "flash mount: %s", esp_err_to_name(err));
             return err;
@@ -173,8 +174,14 @@ esp_err_t book_store_prepare_data(void) {
     return mount_flash(false);
 }
 
-esp_err_t book_store_prepare_restore_data(void) {
-    return mount_flash(true);
+esp_err_t book_store_prepare_or_init_blank(void) {
+    if (book_store_flash_ready()) return ESP_OK;
+    // WL 首挂也可能写入；先拿屏幕供电锁，再拿挂载锁，已挂载时不打断刷新。
+    // Even the first WL mount may write; take the power guard before the mount lock, never for an already mounted volume.
+    if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = mount_flash(true);
+    epd_flash_end();
+    return err;
 }
 
 esp_err_t book_store_delete(const char* path, bool* removed) {

@@ -126,13 +126,18 @@ void haptics_set_intensity(uint8_t intensity) { (void)intensity; }
 
 static bool mount_failure, erased_volume, empty_volume_payload;
 esp_err_t book_store_prepare_data(void) { return mount_failure || erased_volume ? ESP_FAIL : ESP_OK; }
-esp_err_t book_store_prepare_restore_data(void) {
+esp_err_t book_store_prepare_or_init_blank(void) {
     if (mount_failure) return ESP_FAIL;
     erased_volume = false;
     return ESP_OK;
 }
 static long journal_offset;
-esp_err_t app_reading_journal_backup_write(FILE *file) { journal_offset = ftell(file); return fputc('J', file) == 'J' ? ESP_OK : ESP_FAIL; }
+static bool journal_unavailable;
+esp_err_t app_reading_journal_backup_write(FILE *file) {
+    if (journal_unavailable) return ESP_ERR_INVALID_STATE;
+    journal_offset = ftell(file);
+    return fputc('J', file) == 'J' ? ESP_OK : ESP_FAIL;
+}
 esp_err_t app_reading_journal_backup_read(FILE *file, bool apply, bool *needs_volume) {
     (void)apply;
     if (needs_volume && !empty_volume_payload) *needs_volume = true;
@@ -1913,7 +1918,19 @@ static void test_portable_backup(void) {
         {.configured = 1, .ssid = "Two", .password = "password2"},
     }};
     assert(app_setup_save(UI_LANG_EN, SETUP_DONE));
-    assert((app_settings_backup_save)() == ESP_OK);
+    // 整擦后先导出，不经过书架；后续读写失败不替换此备份，仍可完整恢复。
+    // Export before shelf setup on erased flash; subsequent source or card failures must leave this backup restorable.
+    erased_volume = true; card_mounted = false;
+    assert((app_settings_backup_save)() == ESP_ERR_INVALID_STATE && erased_volume);
+    card_mounted = true;
+    assert((app_settings_backup_save)() == ESP_OK && !erased_volume);
+    mount_failure = true;
+    assert((app_settings_backup_save)() == APP_BACKUP_INTERNAL_VOLUME);
+    mount_failure = false; journal_unavailable = true;
+    assert((app_settings_backup_save)() == APP_BACKUP_INTERNAL_VOLUME && access(BACKUP_TEMP, F_OK) != 0);
+    journal_unavailable = false;
+    assert(mkdir(BACKUP_TEMP, 0700) == 0);
+    assert((app_settings_backup_save)() == APP_BACKUP_TF_WRITE && rmdir(BACKUP_TEMP) == 0);
     assert(app_settings_set_gestures(true,0));
     assert(app_settings_set_reader_volume_reverse(false) && !app_settings_reader_volume_reverse());
     assert(app_settings_set_reader_landscape_notice_muted(false) && !app_settings_reader_landscape_notice_muted());

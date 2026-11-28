@@ -22,6 +22,9 @@ static int mount_calls, mount_error, mkdir_error, is_directory = 1, fat_error;
 static int partial_mounts, mount_cleanups;
 static bool blank, fail_after_wl, wl_read_failure;
 static int formats;
+static bool guard_ok=true, guarded;
+bool epd_flash_begin(void) { assert(!guarded); return guarded=guard_ok; }
+void epd_flash_end(void) { assert(guarded); guarded=false; }
 size_t wl_size(wl_handle_t h) { assert(h==7); return 1024; }
 esp_err_t wl_read(wl_handle_t h, size_t off, void *out, size_t n) {
     assert(h == 7);
@@ -99,7 +102,7 @@ esp_err_t esp_vfs_fat_spiflash_mount_rw_wl(const char* path, const char* label,
     const esp_vfs_fat_mount_config_t* config, wl_handle_t* out) {
     assert(!strcmp(path, "/flash") && !strcmp(label, "storage"));
     assert(config->max_files == 4 && config->allocation_unit_size == 4096);
-    if (config->format_if_mount_failed) { assert(blank); ++formats; *out=1; return ESP_OK; }
+    if (config->format_if_mount_failed) { assert(blank && guarded); ++formats; *out=1; return ESP_OK; }
     ++mount_calls;
     if (mount_error && fail_after_wl) { assert(!partial_mounts); *out = 7; ++partial_mounts; }
     if (!mount_error) *out = 1;
@@ -115,7 +118,7 @@ esp_err_t esp_vfs_fat_info(const char* path, uint64_t* total, uint64_t* free_byt
     *total = 9999; *free_bytes = 1234; return fat_error;
 }
 
-static void test_restore_mount(void) {
+static void test_verified_blank_mount(void) {
     assert(!book_store_flash_ready());
     forbid_sd = true;
     mount_error = ESP_FAIL;
@@ -124,20 +127,26 @@ static void test_restore_mount(void) {
 
     // 后续扇区非空或读错均禁止格式化；普通数据挂载也不能初始化确认全空的卷。
     // Data or read failure in a later sector forbids formatting; ordinary mounts cannot initialize even a blank volume.
-    blank = false;
-    assert(book_store_prepare_restore_data() == ESP_FAIL && !partial_mounts);
+    guard_ok = false;
+    assert(book_store_prepare_or_init_blank() == ESP_ERR_INVALID_STATE && mount_calls == before_mounts);
+    guard_ok = true;
+    blank = true; mount_error = ESP_ERR_NO_MEM;
+    assert(book_store_prepare_or_init_blank() == ESP_ERR_NO_MEM && !guarded && formats == before_formats);
+    mount_error = ESP_FAIL; blank = false;
+    assert(book_store_prepare_or_init_blank() == ESP_FAIL && !partial_mounts);
     blank = wl_read_failure = true;
-    assert(book_store_prepare_restore_data() == ESP_FAIL && !partial_mounts);
+    assert(book_store_prepare_or_init_blank() == ESP_FAIL && !partial_mounts);
     wl_read_failure = false;
     assert(book_store_prepare_data() == ESP_FAIL && !partial_mounts);
-    assert(!book_store_flash_ready() && formats == before_formats && mount_cleanups == before_cleanups + 3);
+    assert(!book_store_flash_ready() && formats == before_formats && mount_cleanups == before_cleanups + 4);
 
-    assert(book_store_prepare_restore_data() == ESP_OK && book_store_flash_ready() && !partial_mounts);
-    assert(mount_cleanups == before_cleanups + 4);
-    assert(book_store_prepare_restore_data() == ESP_OK && book_store_prepare_data() == ESP_OK);
-    assert(formats == before_formats + 1 && mount_calls == before_mounts + 4);
+    assert(book_store_prepare_or_init_blank() == ESP_OK && book_store_flash_ready() && !partial_mounts);
+    assert(mount_cleanups == before_cleanups + 5 && !guarded);
+    guard_ok = false;
+    assert(book_store_prepare_or_init_blank() == ESP_OK && book_store_prepare_data() == ESP_OK);
+    assert(formats == before_formats + 1 && mount_calls == before_mounts + 5);
     forbid_sd = false;
-    puts("book store restore: initialize blank once without shelf or SD; preserve nonblank and unreadable volumes");
+    puts("book store: initialize blank once without shelf or SD; preserve nonblank and unreadable volumes");
 }
 
 int main(void) {
@@ -261,5 +270,5 @@ int main(void) {
     assert(book_store_delete(path, NULL) == ESP_ERR_INVALID_ARG);
     puts("book store: mount fallback, precedence, capacity, lazy init and directory errors passed");
     puts("book delete: path bounds, symlinks, unlink failure, partial cleanup, retry and root isolation passed");
-    test_restore_mount();
+    test_verified_blank_mount();
 }

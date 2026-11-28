@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复全擦后未进书架就无法保存新阅读手账或导出配置的问题。机内阅读数据不可用时，备份不再误提示检查 TF 卡空间。/ After a chip erase, new journal entries and configuration backups no longer require opening the shelf first. Unavailable internal reading data is no longer reported as a TF space problem.
+
 - 阅读水波纹翻页提速：正文和栏位准备好后再上电，每拍不再重复写控制扩展器；保留原有 44 拍和灰阶波形。/ Reader ripple turns prepare text and bars before power-up and skip redundant expander writes on each tick. The 44 ticks and grayscale waveforms are unchanged.
 
 ## v1.2.2 · 2026-11-27

@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
  *
- * 中文：当月阅读明细与跨月打卡摘要；共用正文计时和双快照，不依赖TF卡、不格式化。
- * English: Monthly reading details and cross-month streaks share body timing and dual snapshots, without SD dependency or formatting.
+ * 中文：当月阅读明细与跨月打卡摘要；共用正文计时和双快照，不依赖TF卡，全空机内卷由存储层初始化。
+ * English: Monthly reading details and cross-month streaks share body timing and dual snapshots, independent of SD; the storage layer initializes verified blank internal volumes.
  */
 #include "reading_journal.h"
 #include "book_store.h"
@@ -71,7 +71,7 @@ static bool merge_pending(reading_journal_model_t *loaded) {
     return true;
 }
 static bool load_storage(void) {
-    if (book_store_prepare_data()!=ESP_OK) return false;
+    if (book_store_prepare_or_init_blank()!=ESP_OK) return false;
     reading_journal_model_t slots[2]={{0},{0}};
     uint64_t sequences[2]={0};
     int status[2]={read_slot(0,&slots[0],&sequences[0]),read_slot(1,&slots[1],&sequences[1])};
@@ -125,7 +125,7 @@ bool app_reading_journal_flush(void) {
     if (ok) s_dirty=false;
     return ok;
 }
-static bool poll_at(int64_t wall) {
+static bool poll_at(int64_t wall, bool retry_now) {
     s_started=true;
     reading_journal_date_t today={0}; (void)reading_journal_date(wall,&today);
     bool changed=memcmp(&today,&s_today,sizeof(today))!=0;
@@ -133,7 +133,7 @@ static bool poll_at(int64_t wall) {
     bool old_error=s_storage_error;
     int64_t now=esp_timer_get_time();
     if (s_model.streak.day && reading_journal_sync(&s_model,&s_today)) { s_dirty=true; changed=true; s_capacity_error=false; }
-    if (!s_loaded && now>=s_retry_us) {
+    if (!s_loaded && (retry_now || now>=s_retry_us)) {
         s_retry_us=now+INT64_C(30000000);
         s_storage_error=!load_storage(); changed=true;
     }
@@ -142,9 +142,10 @@ static bool poll_at(int64_t wall) {
         (void)app_reading_journal_flush();
     return changed || old_error!=s_storage_error;
 }
-bool app_reading_journal_poll(void) { return poll_at(wall_ms()); }
+bool app_reading_journal_poll(void) { return poll_at(wall_ms(), false); }
 esp_err_t app_reading_journal_backup_write(FILE *file) {
-    (void)app_reading_journal_poll();
+    // 用户主动备份不等待后台重试间隔。/ An explicit backup must not wait for the background retry interval.
+    (void)poll_at(wall_ms(), true);
     if (!s_loaded) return ESP_ERR_INVALID_STATE;
     bool present = s_model.records || s_model.streak.day || s_model.scene_ready;
     if (fputc(present, file) == EOF) return ESP_FAIL;
@@ -178,7 +179,7 @@ esp_err_t app_reading_journal_backup_read(FILE *file, bool apply, bool *needs_vo
     esp_err_t err = ESP_OK;
     if (apply) {
         // 先持久化新快照，失败保留现有手账与插画。/ Commit a new slot before replacing the live journal and its scene.
-        (void)app_reading_journal_poll();
+        (void)poll_at(wall_ms(), true);
         if (!s_loaded || !save_snapshot(&restored)) err = ESP_FAIL;
         else {
             reading_journal_clear(&s_model);
@@ -223,7 +224,7 @@ void app_reading_journal_record(const char *path, const char *title, uint32_t si
                                 unsigned chapter, uint32_t milliseconds, uint32_t turns) {
     if (!path || !*path || !title || !*title) return;
     int64_t now=wall_ms();
-    (void)poll_at(now);
+    (void)poll_at(now, false);
     if (!s_today.serial) return;
     uint64_t book=reading_journal_book_id(path,size);
     // 单次采样最多5秒；明细跨月只保留本月，七日摘要保留昨日尾段。

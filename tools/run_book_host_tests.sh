@@ -12,7 +12,7 @@ if [[ "$(uname -s)" == Darwin ]]; then link_gc=(-Wl,-dead_strip); else link_gc=(
 gcc "${flags[@]}" -Itools/book_epub_stubs -Itools/zip_host_stubs -Itools/book_layout_stubs -Icomponents/mobi_codec/include tools/book_source_host_test.c tools/reader_session_no_layout_stubs.c main/book/reader_session.c main/book/book_source.c main/book/book_index_cache.c main/book/book_txt.c main/book/gbk.c main/book/book_epub.c main/book/book_mobi.c main/book/book_mobi_markup.c main/book/book_kf8.c main/book/book_kf8_indx.c main/book/book_kf8_markup.c components/mobi_codec/palm_doc.c components/mobi_codec/huff_cdic.c main/image/book_image_header.c main/book/zip_reader.c main/book/html_text.c -lz -o build/book-tests/source
 gcc "${flags[@]}" -Itools/book_layout_stubs -Itools/book_source_host_stubs tools/book_layout_host_test.c main/book/reader_session.c main/book/book_layout.c main/book/book_hyphen_en.c main/book/html_text.c -o build/book-tests/layout
 gcc "${flags[@]}" -Itools/book_storage_stubs -DPROGRESS_PARENT='"."' -Itools/ota_stubs tools/book_storage_host_test.c main/book/book_progress.c main/book/book_progress_store.c -o build/book-tests/progress
-gcc "${flags[@]}" -Imain -Imain/diagnostics -Imain/display -Imain/settings -Itools/book_storage_stubs -Icomponents/board_support/include tools/book_store_host_test.c -o build/book-tests/store
+gcc "${flags[@]}" -Imain -Imain/diagnostics -Imain/display -Imain/settings -Itools/book_storage_stubs -Icomponents/board_support/include -Itools/ota_stubs tools/book_store_host_test.c -o build/book-tests/store
 gcc "${flags[@]}" tools/book_policy_host_test.c -o build/book-tests/policy
 build/book-tests/source build/book-fixtures/books/*.txt build/book-fixtures/books/*.epub
 build/book-tests/layout

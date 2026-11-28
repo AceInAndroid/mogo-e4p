@@ -2552,6 +2552,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     s_backup_bad_bookmark[0] = 0;
     board_sd_info_t card;
     if (!backup_card_ready(&card)) return ESP_ERR_INVALID_STATE;
+    if (portable_format && book_store_prepare_or_init_blank() != ESP_OK) return APP_BACKUP_INTERNAL_VOLUME;
     app_weather_init();
     app_home_components_init(app_weather_view()->enabled);
     settings_backup_v1_t backup = {0};
@@ -2697,7 +2698,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     for (unsigned i = 0; i < 4; ++i) background.checksum[i] = (uint8_t)(background_hash >> (8 * i));
 
     FILE *file = fopen(BACKUP_TEMP, "wb");
-    if (!file) { backup_erase_secret(&wifi, sizeof(wifi)); return ESP_FAIL; }
+    if (!file) { backup_erase_secret(&wifi, sizeof(wifi)); return APP_BACKUP_TF_WRITE; }
     bool ok = fwrite(&backup, 1, sizeof(backup), file) == sizeof(backup);
     if (ok) ok = fwrite(extension, 1, sizeof(extension), file) == sizeof(extension);
     if (ok) ok = fwrite(&profile, 1, sizeof(profile), file) == sizeof(profile);
@@ -2820,12 +2821,20 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
             ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
         }
     }
-    if (ok && portable_format) ok = book_store_prepare_data() == ESP_OK &&
-        app_reading_journal_backup_write(file) == ESP_OK &&
-        book_folder_backup_write(file, card.identity) == ESP_OK;
+    esp_err_t failure = ESP_FAIL;
+    if (ok && portable_format) {
+        esp_err_t journal = app_reading_journal_backup_write(file);
+        if (journal == ESP_ERR_INVALID_STATE) failure = APP_BACKUP_INTERNAL_VOLUME;
+        ok = journal == ESP_OK && book_folder_backup_write(file, card.identity) == ESP_OK;
+    }
     if (ok) ok = book_history_backup_write(file, s_backup_bad_bookmark, sizeof(s_backup_bad_bookmark)) == ESP_OK;
-    if (ok) ok = fflush(file) == 0;
-    if (ok) ok = fsync(fileno(file)) == 0;
+    // 输出流错误或发布临时文件失败属于 TF；不能把源数据读取失败误报为卡满。
+    // Only destination stream or publication failures implicate TF, not a failure to read source records.
+    if (ferror(file)) { failure = APP_BACKUP_TF_WRITE; ok = false; }
+    if (ok) {
+        failure = APP_BACKUP_TF_WRITE;
+        ok = fflush(file) == 0 && fsync(fileno(file)) == 0;
+    }
     if (fclose(file) != 0) ok = false;
     bool rotated = false;
     if (ok && remove(BACKUP_PREVIOUS) != 0 && errno != ENOENT) ok = false;
@@ -2834,7 +2843,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     if (ok && rename(BACKUP_TEMP, BACKUP_FILE) != 0) ok = false;
     if (!ok && rotated) (void)rename(BACKUP_PREVIOUS, BACKUP_FILE);
     if (ok && rotated) (void)remove(BACKUP_PREVIOUS);
-    if (!ok) { (void)remove(BACKUP_TEMP); return ESP_FAIL; }
+    if (!ok) { (void)remove(BACKUP_TEMP); return failure; }
     return ESP_OK;
 }
 
@@ -3223,7 +3232,7 @@ esp_err_t app_settings_backup_restore(void) {
     bool lock_cover_crop = version >= 49 && (backup.flags[BK_LOCK] & BACKUP_LOCK_COVER_CROP_BIT) != 0;
     backup.flags[BK_LOCK] &= ~(BACKUP_LOCK_PROTOTYPE_BIT | BACKUP_LOCK_COVER_CROP_BIT);
 
-    if ((needs_volume || has_history) && book_store_prepare_restore_data() != ESP_OK) {
+    if ((needs_volume || has_history) && book_store_prepare_or_init_blank() != ESP_OK) {
         fclose(file);
         backup_erase_secret(&wifi, sizeof(wifi));
         backup_erase_secret(&portable, sizeof(portable));

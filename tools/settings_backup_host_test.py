@@ -38,7 +38,7 @@ typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE, APP_REDRAW_DONE} app_redraw_t;
 typedef int esp_err_t;
 enum {SETTINGS_MAIN, SETTINGS_CONFIG};
 enum {ESP_OK, ESP_ERR_INVALID_STATE, APP_RESTORE_NO_CARD, APP_RESTORE_INTERNAL_VOLUME,
-      ESP_ERR_NVS_NOT_ENOUGH_SPACE, ESP_ERR_NOT_FOUND, ESP_ERR_INVALID_RESPONSE, ESP_ERR_INVALID_SIZE};
+      APP_BACKUP_INTERNAL_VOLUME, APP_BACKUP_TF_WRITE, ESP_ERR_NVS_NOT_ENOUGH_SPACE, ESP_ERR_NOT_FOUND, ESP_ERR_INVALID_RESPONSE, ESP_ERR_INVALID_SIZE};
 enum {DISPLAY_REFRESH_FEEDBACK, DISPLAY_REFRESH_DEFAULT, UI_GRAY_WHITE};
 enum {EPD_DRAW_ALIGN_CENTER, EPD_DRAW_ALIGN_LEFT};
 enum EpdDrawError {EPD_DRAW_SUCCESS, EPD_DRAW_FAILED};
@@ -48,7 +48,7 @@ static char s_notice[96];
 static int64_t clock_ms;
 static int restores, saves, results, partials, busy_paints, buttons, activated, lights, books_changed;
 static bool wifi;
-static esp_err_t outcome;
+static esp_err_t outcome, save_outcome;
 static enum EpdDrawError push_error;
 static int64_t esp_timer_get_time(void) {return clock_ms * 1000;}
 static bool ui_rect_hit(EpdRect r, int x, int y) {
@@ -73,7 +73,7 @@ static enum EpdDrawError display_refresh_area(void *hl, int mode, EpdRect r, int
     assert(restores == results); ++partials; return push_error;
 }
 static void guard_draw_result(void *hl, enum EpdDrawError err) {assert(hl && err == push_error);}
-static esp_err_t app_settings_backup_save(void) {++saves; return ESP_OK;}
+static esp_err_t app_settings_backup_save(void) {++saves; return save_outcome;}
 static const char *app_settings_backup_bad_bookmark(void) {return "";}
 static esp_err_t app_settings_backup_restore(void) {
     assert(partials > restores && restores == results); ++restores; clock_ms += 2350; return outcome;
@@ -137,6 +137,10 @@ int main(void) {
     assert(tick(&ctx) == APP_REDRAW_DONE && restores == 2 && results == 2);
     assert(strstr(s_notice, "未识别到 TF 卡") && activated == 1 && lights == 1 && books_changed == 1);
     assert(tap(&ctx, 300, 600, clock_ms+30, clock_ms+44) == APP_REDRAW_PAGE && saves == 1);
+    save_outcome = APP_BACKUP_INTERNAL_VOLUME;
+    assert(tap(&ctx, 300, 600, clock_ms+51, clock_ms+65) == APP_REDRAW_PAGE && strstr(s_notice, "机内阅读数据"));
+    save_outcome = APP_BACKUP_TF_WRITE;
+    assert(tap(&ctx, 300, 600, clock_ms+70, clock_ms+82) == APP_REDRAW_PAGE && strstr(s_notice, "TF 卡剩余空间"));
     puts("PASS: restore feedback precedes I/O; replayed taps cannot rearm restore; success and failure unlock controls");
 }
 '''

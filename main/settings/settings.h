@@ -529,7 +529,9 @@ esp_err_t app_settings_backup_save(void);
 const char *app_settings_backup_bad_bookmark(void);
 enum {
     APP_RESTORE_NO_CARD = -2,         ///< TF 未挂载 / TF not mounted
-    APP_RESTORE_INTERNAL_VOLUME = -3 ///< 本次恢复需要的内部 FAT 不可用 / Required internal FAT unavailable
+    APP_RESTORE_INTERNAL_VOLUME = -3, ///< 本次恢复需要的内部 FAT 不可用 / Required internal FAT unavailable for restore
+    APP_BACKUP_INTERNAL_VOLUME = -4,  ///< 无法挂载机内卷或加载手账 / Internal volume or journal unavailable for export
+    APP_BACKUP_TF_WRITE = -5          ///< TF 备份文件无法写入或发布 / Cannot write or publish the TF backup file
 };
 /// 校验备份后恢复 NVS；缺失的外部字体或壁纸回退到内建资源。
 /// Validate before restoring NVS; missing external assets fall back safely.

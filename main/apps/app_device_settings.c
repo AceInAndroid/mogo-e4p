@@ -3031,7 +3031,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             snprintf(s_notice, sizeof(s_notice), "%s",
                      err == ESP_OK ? ui_tr("已保存到 TF 卡根目录") :
                      err == ESP_ERR_INVALID_STATE ? ui_tr("未识别到 TF 卡，请插卡后重试") :
-                     ui_tr("保存失败，请检查 TF 卡剩余空间"));
+                     err == APP_BACKUP_INTERNAL_VOLUME ? ui_tr("机内阅读数据不可用，无法备份") :
+                     err == APP_BACKUP_TF_WRITE ? ui_tr("保存失败，请检查 TF 卡剩余空间") :
+                     ui_tr("设置保存失败，请稍后重试"));
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(s_config_restore_button, ev->x0, y)) {
