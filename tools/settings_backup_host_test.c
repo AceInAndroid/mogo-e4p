@@ -1881,6 +1881,10 @@ static void test_portable_backup(void) {
         assert(app_settings_set_reader_touch_disabled(false));
         assert(app_settings_set_key_binding(k,g,APP_READER_KEY_NONE));
     }
+    assert(!app_settings_reader_tap_action_valid(APP_READER_KEY_PREV_CHAPTER));
+    assert(!app_settings_reader_tap_action_valid(APP_READER_KEY_NEXT_CHAPTER));
+    assert(app_settings_set_key_binding(0,APP_KEY_HOLD,APP_READER_KEY_PREV_CHAPTER));
+    assert(app_settings_set_key_binding(1,APP_KEY_DOUBLE,APP_READER_KEY_NEXT_CHAPTER));
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_TOUCH));
     assert(app_settings_gestures() && app_settings_gesture_width()==1);
     assert(!app_settings_reader_volume_reverse() && !app_settings_reader_landscape_notice_muted());
@@ -1925,6 +1929,8 @@ static void test_portable_backup(void) {
     weather_view.has_city = false;
     weather_view.auto_refresh = true;
     saved_profiles = (wifi_transfer_profiles_backup_t){0};
+    assert(app_settings_set_key_binding(0,APP_KEY_HOLD,APP_READER_KEY_NONE));
+    assert(app_settings_set_key_binding(1,APP_KEY_DOUBLE,APP_READER_KEY_NONE));
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_NONE));
     int commits = commit_count;
     unsigned records = history_restores;
@@ -1983,6 +1989,8 @@ static void test_portable_backup(void) {
     assert(saved_profiles.count == 2 && !strcmp(saved_profiles.items[1].ssid, "Two"));
     app_settings_init();
     assert(app_settings_key_binding(APP_KEY_UP,APP_KEY_HOLD)==APP_READER_KEY_TOUCH);
+    assert(app_settings_key_binding(0,APP_KEY_HOLD)==APP_READER_KEY_PREV_CHAPTER);
+    assert(app_settings_key_binding(1,APP_KEY_DOUBLE)==APP_READER_KEY_NEXT_CHAPTER);
     assert(!app_settings_gestures() && app_settings_gesture_width()==2);
     assert(app_settings_reader_volume_reverse() && app_settings_reader_landscape_notice_muted());
     assert(ui_language()==UI_LANG_EN && app_setup_step()==SETUP_WIFI);

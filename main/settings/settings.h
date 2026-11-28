@@ -337,6 +337,8 @@ typedef enum {
     APP_READER_KEY_FRONTLIGHT, ///< 开关前光 / Toggle the frontlight
     APP_READER_KEY_TOUCH, ///< 开关阅读触摸 / Toggle reader screen touch
     APP_READER_KEY_BACK, ///< 返回当前画面的上一级 / Unwind one visible layer
+    APP_READER_KEY_PREV_CHAPTER, ///< 上一章 / Previous chapter
+    APP_READER_KEY_NEXT_CHAPTER, ///< 下一章 / Next chapter
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 

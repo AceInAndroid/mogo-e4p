@@ -73,6 +73,7 @@ static void invalidate_prep(void){++invalidates;}
 static void copy_text(char *out,size_t cap,const char *in){snprintf(out,cap,"%s",in);}
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;assert(0);return APP_REDRAW_NONE;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
+static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
 static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;++turns;last_direction=direction;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_return(app_ctx_t *ctx){(void)ctx;++homes;return APP_REDRAW_PAGE;}
 // 全局返回不应从九宫格触发。/ A tap-grid action must not dispatch global Back.

@@ -21,6 +21,8 @@ typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int64_t now_ms;} app_ctx_t;
 enum {READER_PANEL_NONE, READER_PANEL_KEY_SETTINGS, READER_PANEL_KEY_PICKER, READER_PANEL_REFRESH_SETTINGS, APP_REDRAW_NONE, APP_REDRAW_PAGE};
 #define APP_KEY_UP 3
+#define UI_LOCK_WIDTH 684
+#define UI_LOCK_HEIGHT 1216
 static int s_reader_panel;
 static unsigned s_key_tab;
 static int64_t s_reader_notice_until;
@@ -38,13 +40,14 @@ unit += enum_block(settings,'APP_READER_KEY_PREV','app_reader_key_action_t') + e
 unit += '''
 static app_key_gesture_t s_key_gesture;
 static unsigned seen[4][3];
+static app_reader_key_action_t picked;
 static bool app_settings_set_key_binding(unsigned k,app_key_gesture_t g,app_reader_key_action_t a){
- assert(k<4&&g<3&&a==APP_READER_KEY_REFRESH);if(save)++seen[k][g];return save;
+ assert(k<4&&g<3);if(save){++seen[k][g];picked=a;}return save;
 }
 static bool app_settings_key_binding_allowed(unsigned k,app_key_gesture_t g,app_reader_key_action_t a){(void)k;(void)g;(void)a;return allow;}
 '''
 unit += source[source.index('#define KEY_SETTINGS_TOP'):source.index('static void draw_key_settings')]
-unit += source[source.index('static const app_reader_key_action_t s_reader_key_order'):source.index('_Static_assert(KEY_ACTION_TOP')]
+unit += source[source.index('static const app_reader_key_action_t s_reader_key_order'):source.index('static void draw_key_picker')]
 unit += function('reader_sheet_back_rect',book) + '\n'
 a = function('reader_panel_action',book)
 unit += 'static int hit(app_ctx_t *ctx,int x,int y){\n'+a[a.index('    if (s_reader_panel == READER_PANEL_KEY_SETTINGS ||'):a.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||')]+'return APP_REDRAW_NONE;}\n'
@@ -59,12 +62,28 @@ int main(void){
   for(int g=0;g<3;++g){
    EpdRect row=reader_key_row_rect(g);assert(row.y>=tab.y+tab.height&&row.y+row.height<=reader_key_row_rect(g+1).y);
    assert(s_key_gestures[g][0]&&hit(&ctx,row.x+10,row.y+10)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_KEY_PICKER&&s_key_gesture==(app_key_gesture_t)g);
-   EpdRect pick=reader_key_action_card(5);save=false;allow=false;hit(&ctx,pick.x+1,pick.y+1);
+   int index=2+(t+g)%2;EpdRect pick=reader_key_action_card(index);save=false;allow=false;hit(&ctx,pick.x+1,pick.y+1);
    assert(s_reader_panel==READER_PANEL_KEY_PICKER&&strstr(s_reader_key_error,"触摸开关"));
    allow=true;hit(&ctx,pick.x+1,pick.y+1);assert(strstr(s_reader_key_error,"保存失败"));
    save=true;hit(&ctx,pick.x+1,pick.y+1);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&s_key_tab==t&&seen[order[t]][g]==1);
+   assert(picked==(index==2?APP_READER_KEY_PREV_CHAPTER:APP_READER_KEY_NEXT_CHAPTER));
   }
  }
+ // 两栏的全部动作、间隙、全宽末项与返回热区。/ All actions, gutters, full-width final row and Back.
+ assert(KEY_ACTION_COUNT==11 && KEY_PICKER_TOP>=UI_LOCK_HEIGHT/2);
+ for(int i=0;i<KEY_ACTION_COUNT;++i){
+  s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect r=reader_key_action_card(i);
+  assert(r.y>reader_sheet_back_rect(KEY_PICKER_TOP).y+64 && r.y+r.height<=1164);
+  assert(r.height>=64 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
+  if(i<10 && i%2==0){EpdRect next=reader_key_action_card(i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
+   assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
+ }
+ assert(reader_key_action_card(10).width==612);
+ s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect back=reader_sheet_back_rect(KEY_PICKER_TOP);
+ assert(hit(&ctx,back.x+1,back.y+1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_KEY_SETTINGS);
+ s_reader_panel=READER_PANEL_KEY_PICKER;
+ assert(hit(&ctx,342,KEY_PICKER_TOP-1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE);
+ s_reader_panel=READER_PANEL_KEY_SETTINGS;
  for(int i=3;i<5;++i){EpdRect r=reader_key_row_rect(i);assert(r.y+r.height<=1216);hit(&ctx,r.x+1,r.y+1);}assert(volume&&reverse);
  puts("PASS: physical tab order, all twelve hit targets, failure stays in picker, contextual return and volume controls");
 }

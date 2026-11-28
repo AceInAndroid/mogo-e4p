@@ -78,6 +78,9 @@ static int saved,freed,restored,shelf_page=4,shelf_category=3;
 static void save_progress(void){++saved;}
 static void free_book(void){++freed;}
 static void return_to_cached_shelf(app_ctx_t *ctx){++restored;ctx->leaf=shelf_page;assert(shelf_category==3);}
+static bool app_book_reader_body_visible(void){return s_view==READING && s_reader_panel==READER_PANEL_NONE;}
+static int jumped;
+static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;jumped=dir;return APP_REDRAW_PAGE;}
 static app_redraw_t turn_page(app_ctx_t *ctx,int d){(void)ctx;(void)d;return APP_REDRAW_AREA;}
 static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_FULL;}
 static void invalidate_prep(void){}
@@ -137,6 +140,12 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  assert(layouts==13&&reading_slots==6);
  assert(!strcmp(reader_key_label(APP_READER_KEY_HOME),"返回主页"));
  assert(!strcmp(reader_key_label(APP_READER_KEY_BACK),"返回") && reader_key_action(&ctx,APP_READER_KEY_BACK)==APP_REDRAW_PAGE);
+ assert(!strcmp(reader_key_label(APP_READER_KEY_PREV_CHAPTER),"上一章") && !strcmp(reader_key_label(APP_READER_KEY_NEXT_CHAPTER),"下一章"));
+ s_view=READING;s_reader_panel=READER_PANEL_NONE;
+ assert(reader_key_action(&ctx,APP_READER_KEY_PREV_CHAPTER)==APP_REDRAW_PAGE && jumped==-1);
+ assert(reader_key_action(&ctx,APP_READER_KEY_NEXT_CHAPTER)==APP_REDRAW_PAGE && jumped==1);
+ s_reader_panel=READER_PANEL_TOOLS;
+ assert(reader_key_action(&ctx,APP_READER_KEY_PREV_CHAPTER)==APP_REDRAW_NONE && jumped==1);
  assert(!strcmp(reader_key_label(APP_READER_KEY_FRONTLIGHT),"前光开关"));
  // 前光开关只驱动灯，不重画正文；再按一次关灯。
  // The frontlight toggle only drives the light and requests no redraw; a second press turns it off.

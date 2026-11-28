@@ -441,6 +441,8 @@ static void *s_backgrounds;static int s_background_count;
 static void vTaskDelete(void* p){(void)p;}
 static void vSemaphoreDelete(void* p){(void)p;}
 static int test_turn_direction;
+bool app_book_reader_body_visible(void);
+static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
 static app_redraw_t turn_page(app_ctx_t* ctx,int dir){(void)ctx;test_turn_direction=dir;return APP_REDRAW_NONE;}
 static app_redraw_t paint_catalog_page(app_ctx_t* ctx){(void)ctx;return APP_REDRAW_AREA;}
 static int test_delete_error,test_forget_error,test_notify_count,test_delete_calls;

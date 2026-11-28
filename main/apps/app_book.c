@@ -22,8 +22,8 @@
  * 冻结修订：排版滑杆起手优先于侧滑返回，避免边缘重叠处无法拖动；其他侧边内滑仍退一层，纯正文保存后回首页。同一退层动作可绑按键，不改默认映射。
  * Frozen revision: typography rails capture starts before edge Back so their overlapping ends stay draggable. Other edge swipes still unwind one layer; bare text exits to Home. Back bindings and defaults are unchanged.
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
- * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。
- * Frozen revision (2026-11-28): select Middle, Left, Right or Up, then assign tap, double tap and hold independently; retain existing bindings and volume switches.
+ * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。正文可直接换章；为缩短长列表，动作面板用半屏双列，不增加翻页步骤。
+ * Frozen revision (2026-11-28): select Middle, Left, Right or Up, then assign tap, double tap and hold independently; retain existing bindings and volume switches. Body keys may jump chapters directly; a half-height paired picker avoids a long list or extra paging.
  * 用户2026-11-27修订：横屏阅读提示改为带「今后不再提示」选项与「确认」按钮的确认卡；按键控制增加「音量键反向」开关（五行首屏同显）；阅读工具栏上方增加悬浮式「上一章 / 下一章」快捷跳转栏，工具栏开关差分带向上扩展以覆盖悬浮栏。
  * User revision 2026-11-27: landscape reading prompt now includes a "don't show again" checkbox and Confirm button; key settings add a volume-key reverse switch with all five rows visible on one sheet; a floating previous/next chapter jump bar sits above the reader toolbar and shares its toggle diff band.
  * 用户2026-11-27续定：目录页选中项改为纯白底、加粗黑框与右侧实心黑圆点（同步去除页码胶囊和跳转预览卡灰底以减轻正文残影）；底栏升级为全书百分比进度跳转（0%–100%直接跳至对应正文页，兼容同章快速定位与跨章加载回滚），分页栏中间页码胶囊保留目录跳页入口。
@@ -2724,6 +2724,8 @@ static const char *reader_key_label(app_reader_key_action_t action) {
     static const char *const labels[APP_READER_KEY_COUNT] = {
         [APP_READER_KEY_PREV] = "上一页",
         [APP_READER_KEY_NEXT] = "下一页",
+        [APP_READER_KEY_PREV_CHAPTER] = "上一章",
+        [APP_READER_KEY_NEXT_CHAPTER] = "下一章",
         [APP_READER_KEY_TOOLS] = "阅读工具栏",
         [APP_READER_KEY_LEGACY_FULLSCREEN] = "阅读工具栏",
         [APP_READER_KEY_BACK] = "返回",
@@ -2816,39 +2818,57 @@ static void draw_key_settings(uint8_t *fb) {
         if (row == 3) ui_hairline(fb,r.y+r.height-1,36,612,0xb0);
     }
 }
-// 动作列表的显示顺序；前光开关排在「不操作」前，存储值仍按枚举原值。
-// Display order for the action list; the frontlight toggle sits before "no action" while
-// stored values keep the enum's own numbering.
+// 页面、章节、返回、工具与开关依次成对；仅调整展示，不改变持久化编号。
+// Pair pages, chapters, destinations, tools and toggles without renumbering stored actions.
 static const app_reader_key_action_t s_reader_key_order[] = {
-    APP_READER_KEY_PREV, APP_READER_KEY_NEXT, APP_READER_KEY_TOOLS,
-    APP_READER_KEY_BACK, APP_READER_KEY_HOME, APP_READER_KEY_REFRESH,
-    APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH, APP_READER_KEY_NONE,
+    APP_READER_KEY_PREV, APP_READER_KEY_NEXT,
+    APP_READER_KEY_PREV_CHAPTER, APP_READER_KEY_NEXT_CHAPTER,
+    APP_READER_KEY_BACK, APP_READER_KEY_HOME,
+    APP_READER_KEY_TOOLS, APP_READER_KEY_REFRESH,
+    APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH,
+    APP_READER_KEY_NONE,
 };
-#define READER_KEY_ACTION_ROWS ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
-#define KEY_ACTION_TOP 390
-#define KEY_ACTION_PITCH 86
-#define KEY_ACTION_HEIGHT 78
-// 九个动作共用绘制和命中矩形，提示与返回键仍有独立空间。
-// Nine actions share paint/hit rectangles, leaving separate hint and Back space.
+#define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
+#define KEY_PICKER_TOP (UI_LOCK_HEIGHT / 2)
+// 同一矩形用于绘制与点击；分组留白和列间距不接受点击。
+// Share paint and hit bounds; gutters and group spacing are not tap targets.
 static EpdRect reader_key_action_card(int index) {
-    return (EpdRect){36, KEY_ACTION_TOP + index * KEY_ACTION_PITCH, 612, KEY_ACTION_HEIGHT};
+    const int row = index / 2;
+    const int y = KEY_PICKER_TOP + 100 + row * 72 + (row >= 2 ? 14 : 0) + (row >= 5 ? 12 : 0);
+    const int margin = 36, gap = 16, width = UI_LOCK_WIDTH - 2 * margin;
+    const int column = (width - gap) / 2;
+    return (EpdRect){margin + (index % 2) * (column + gap), y,
+                     s_reader_key_order[index] == APP_READER_KEY_NONE ? width : column, 64};
 }
-_Static_assert(KEY_ACTION_TOP + (READER_KEY_ACTION_ROWS - 1) * KEY_ACTION_PITCH + KEY_ACTION_HEIGHT <= UI_LOCK_HEIGHT-60,
-               "key action rows must clear the hint");
 static void draw_key_picker(uint8_t *fb) {
     char title[96];
-    snprintf(title,sizeof(title),"%s · %s",ui_tr(s_key_names[s_key_tab]),ui_tr(s_key_gestures[s_key_gesture]));
-    draw_sheet(fb, 270, title);
-    draw_sheet_back(fb, 270);
-    app_reader_key_action_t current = app_settings_key_binding(s_reader_key_slots[s_key_tab], s_key_gesture);
-    for (int i = 0; i < READER_KEY_ACTION_ROWS; ++i) {
-        app_reader_key_action_t action = s_reader_key_order[i];
-        EpdRect card = reader_key_action_card(i);
-        if (current == action) ui_draw_control_frame(fb, card, 12, UI_GRAY_BLACK);
-        else ui_hairline(fb, card.y+card.height-1, 48, 588, 0xb0);
-        reader_panel_text_vc(fb, 58, card.y + card.height / 2, 27, reader_key_label(action), EPD_DRAW_ALIGN_LEFT, false);
-        epd_draw_circle(608, card.y + card.height / 2, 11, UI_GRAY_BLACK, fb);
-        if (current == action) epd_fill_circle(608, card.y + card.height / 2, 6, UI_GRAY_BLACK, fb);
+    snprintf(title, sizeof(title), "%s · %s", ui_tr(s_key_names[s_key_tab]), ui_tr(s_key_gestures[s_key_gesture]));
+    draw_sheet(fb, KEY_PICKER_TOP, title);
+    draw_sheet_back(fb, KEY_PICKER_TOP);
+    const app_reader_key_action_t current = app_settings_key_binding(s_reader_key_slots[s_key_tab], s_key_gesture);
+    const ui_icon_t directions[] = {UI_ICON_CHEVRON_LEFT, UI_ICON_CHEVRON_RIGHT,
+                                    UI_ICON_PAGER_CHEVRON_FIRST, UI_ICON_PAGER_CHEVRON_LAST};
+    for (int i = 0; i < KEY_ACTION_COUNT; ++i) {
+        const app_reader_key_action_t action = s_reader_key_order[i];
+        const EpdRect r = reader_key_action_card(i);
+        const int cy = r.y + r.height / 2;
+        const bool selected = current == action;
+        if (selected) {
+            ui_draw_control_frame(fb, r, 10, UI_GRAY_BLACK);
+            epd_fill_circle(r.x + r.width - 24, cy, 13, UI_GRAY_BLACK, fb);
+            ui_draw_icon(fb, r.x + r.width - 24, cy, 18, UI_ICON_CHECK, UI_GRAY_WHITE);
+        } else if (i < 4 || action == APP_READER_KEY_NONE) {
+            ui_draw_round_rect(fb, r, 10, UI_GRAY_LIGHT);
+        } else {
+            ui_hairline(fb, r.y + r.height - 1, r.x, r.width, UI_GRAY_LIGHT);
+        }
+        int inset = 16;
+        if (i < 4) {
+            ui_draw_icon(fb, r.x + 29, cy, 25, directions[i], UI_GRAY_BLACK);
+            inset = 56;
+        }
+        ui_text_box(fb, (EpdRect){r.x + inset, r.y + 6, r.width - inset - 46, r.height - 12},
+                    28, reader_key_label(action), EPD_DRAW_ALIGN_LEFT, false);
     }
     reader_panel_text_vc(fb, 342, 1186, 20, s_reader_key_error[0] ? s_reader_key_error : "从底部上滑可随时打开阅读工具栏", EPD_DRAW_ALIGN_CENTER, false);
 }
@@ -7074,12 +7094,12 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         return reading_settings_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_KEY_SETTINGS || s_reader_panel == READER_PANEL_KEY_PICKER) {
         bool picker = s_reader_panel == READER_PANEL_KEY_PICKER;
-        int top = picker ? 270 : KEY_SETTINGS_TOP;
+        int top = picker ? KEY_PICKER_TOP : KEY_SETTINGS_TOP;
         if (y < top) s_reader_panel = READER_PANEL_NONE;
         else if (ui_rect_hit(reader_sheet_back_rect(top), x, y))
             s_reader_panel = picker ? READER_PANEL_KEY_SETTINGS : READER_PANEL_REFRESH_SETTINGS;
         else if (picker) {
-            for (int i = 0; i < READER_KEY_ACTION_ROWS; ++i) if (ui_rect_hit(reader_key_action_card(i), x, y)) {
+            for (int i = 0; i < KEY_ACTION_COUNT; ++i) if (ui_rect_hit(reader_key_action_card(i), x, y)) {
                 app_reader_key_action_t action = s_reader_key_order[i];
                 unsigned key = s_reader_key_slots[s_key_tab];
                 bool saved = app_settings_set_key_binding(key, s_key_gesture, action);
@@ -8642,6 +8662,9 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
         case APP_READER_KEY_PREV: case APP_READER_KEY_NEXT:
             s_stats_activity_ms = ctx->now_ms;
             return turn_page(ctx, action == APP_READER_KEY_PREV ? -1 : 1);
+        case APP_READER_KEY_PREV_CHAPTER: case APP_READER_KEY_NEXT_CHAPTER:
+            if (!app_book_reader_body_visible()) return APP_REDRAW_NONE;
+            return reader_jump_chapter(ctx, action == APP_READER_KEY_PREV_CHAPTER ? -1 : 1);
         case APP_READER_KEY_BACK: return book_edge_back(ctx).redraw;
         case APP_READER_KEY_HOME: return reader_return(ctx);
         case APP_READER_KEY_REFRESH: return reader_manual_refresh(ctx);

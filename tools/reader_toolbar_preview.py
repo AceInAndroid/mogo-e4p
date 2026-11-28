@@ -140,7 +140,9 @@ static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s"
 static unsigned s_key_tab;
 static app_key_gesture_t s_key_gesture;
 static char s_reader_key_error[64];
+static app_reader_key_action_t double_pick=APP_READER_KEY_NONE;
 static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){
+ if(key==1 && gesture==APP_KEY_DOUBLE)return double_pick;
  static const app_reader_key_action_t taps[]={APP_READER_KEY_PREV,APP_READER_KEY_TOOLS,APP_READER_KEY_NEXT,APP_READER_KEY_NONE};
  return gesture==APP_KEY_SINGLE?taps[key]:key==1&&gesture==APP_KEY_HOLD?APP_READER_KEY_HOME:APP_READER_KEY_NONE;
 }
@@ -244,8 +246,12 @@ int main(int argc,char **argv){
   s_reader_panel=READER_PANEL_KEY_SETTINGS;background(fb);draw_reader_panel(fb);
   char path[1024];snprintf(path,sizeof(path),"%s/keys-%u-%u.raw",argv[1],s_key_tab,font_scale);save(path,fb);
  }
- s_reader_panel=READER_PANEL_KEY_PICKER;s_key_tab=0;s_key_gesture=APP_KEY_DOUBLE;font_scale=100;
- background(fb);draw_reader_panel(fb);char picker_path[1024];snprintf(picker_path,sizeof(picker_path),"%s/key-picker.raw",argv[1]);save(picker_path,fb);
+ s_reader_panel=READER_PANEL_KEY_PICKER;s_key_tab=0;s_key_gesture=APP_KEY_DOUBLE;
+ for(font_scale=100;font_scale<=200;font_scale+=100){
+  double_pick=font_scale==100?APP_READER_KEY_NONE:APP_READER_KEY_NEXT_CHAPTER;
+  background(fb);draw_reader_panel(fb);char path[1024];
+  snprintf(path,sizeof(path),"%s/%s.raw",argv[1],font_scale==100?"key-picker":"key-picker-200");save(path,fb);
+ }
  // 内置与自选系统字体的滑杆都只能输出黑白，才能复用完整 DU 差分。/ Both UI faces must draw binary rails for complete DU differences.
  for(font_scale=100;font_scale<=200;font_scale+=50)for(int custom=0;custom<2;++custom){
   memset(fb,255,684*1216/2);s_system_ttf=custom!=0;ui_text_set_system_scale(true);
@@ -281,7 +287,7 @@ int main(int argc,char **argv){
  assert(guide_action(back.x+1,back.y+1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);
  body_guides(fb,argv[1]);
  guide_text_ink(fb);
- printf("PASS: 55 actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
+ printf("PASS: actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
  free(fb);return 0;
 }
 '''

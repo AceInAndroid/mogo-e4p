@@ -50,6 +50,7 @@ static void invalidate_prep(void){++invalidations;}
 static void copy_text(char *out,size_t cap,const char *text){snprintf(out,cap,"%s",text);}
 static bool app_book_reader_body_visible(void){return s_view==READING&&s_reader_panel==READER_PANEL_NONE&&!s_landscape_notice_open;}
 static app_redraw_t dictionary_dismiss(void){dictionary_cancel();return APP_REDRAW_PAGE;}
+static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
 static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;assert(direction==1||direction==-1);last_turn_dir=direction;++turns;s_reader_panel=READER_PANEL_NONE;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_return(app_ctx_t *ctx){ctx->request_return=true;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_FULL;}
