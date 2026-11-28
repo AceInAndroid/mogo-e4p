@@ -22,6 +22,8 @@
  * 冻结修订：排版滑杆起手优先于侧滑返回，避免边缘重叠处无法拖动；其他侧边内滑仍退一层，纯正文保存后回首页。同一退层动作可绑按键，不改默认映射。
  * Frozen revision: typography rails capture starts before edge Back so their overlapping ends stay draggable. Other edge swipes still unwind one layer; bare text exits to Home. Back bindings and defaults are unchanged.
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
+ * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。
+ * Frozen revision (2026-11-28): select Middle, Left, Right or Up, then assign tap, double tap and hold independently; retain existing bindings and volume switches.
  * 用户2026-11-27修订：横屏阅读提示改为带「今后不再提示」选项与「确认」按钮的确认卡；按键控制增加「音量键反向」开关（五行首屏同显）；阅读工具栏上方增加悬浮式「上一章 / 下一章」快捷跳转栏，工具栏开关差分带向上扩展以覆盖悬浮栏。
  * User revision 2026-11-27: landscape reading prompt now includes a "don't show again" checkbox and Confirm button; key settings add a volume-key reverse switch with all five rows visible on one sheet; a floating previous/next chapter jump bar sits above the reader toolbar and shares its toggle diff band.
  * 用户2026-11-27续定：目录页选中项改为纯白底、加粗黑框与右侧实心黑圆点（同步去除页码胶囊和跳转预览卡灰底以减轻正文残影）；底栏升级为全书百分比进度跳转（0%–100%直接跳至对应正文页，兼容同章快速定位与跨章加载回滚），分页栏中间页码胶囊保留目录跳页入口。
@@ -58,7 +60,7 @@
  * User revision 2026-10-27: with a reading background the ripple left the previous page's glyphs on
  * illustration pages; those frames now take their own waveform (dark pairs keep the leading erase,
  * equal pairs hold), and the background derivative serves text pages only.
- * 三键单击、中键长按与中键双击可自定义；中键长按默认返回主页，阅读页不画右下角菜单图标。
+ * 四键均支持单击、双击与长按；中键长按默认返回主页，阅读页不画右下角菜单图标。
  * 用户授权基础管理：长按书架先看完整详情，清进度与删文件分别确认；失败保留待重试记录，不自动回收其他书进度。
  * 用户2026-11-23修订：为与电脑目录一致，分类使用 TF books 一级文件夹，归类实际移动原书；新建后立即选书，归类勾选跨搜索/筛选保留，避免反复重选。
  * 单本管理仍为书架弹窗；原文件批量管理保留其筛选、搜索及重扫清除勾选的语义。
@@ -626,7 +628,8 @@ static unsigned s_notepad_author_rows; // 仅本次同步推屏借用行号。/ 
 static int64_t s_notepad_author_retry_ms;
 static bool s_cover_batch_present_pending;
 static bool s_shelf_page_pending;
-static unsigned s_reader_key_pick;
+static unsigned s_key_tab;
+static app_key_gesture_t s_key_gesture;
 static char s_reader_key_error[64];
 // 页眉页脚设置面板状态：选中槽位、列表滚动与保存错误提示。
 // Chrome settings panel state: the picked slot, list scroll and the save-error notice.
@@ -640,14 +643,6 @@ static bool s_chrome_drag;
 static int s_chrome_pick_scroll;
 static bool s_chrome_pick_drag;
 static char s_chrome_error[64];
-// 中键双击：绑定动作后，单击先挂起一个双击窗口，超时且无触摸才补发。
-// Middle double press: once an action is bound, a single click is held for the double-press
-// window and replayed only after it expires with no contact.
-#define READER_MIDDLE_DOUBLE_MS 340
-static bool s_middle_pending;
-static app_reader_key_action_t s_middle_pending_action;
-static int64_t s_middle_pending_ms;
-static void middle_pending_clear(void) { s_middle_pending = false; }
 static int64_t s_du_ms;
 static unsigned s_du_count;
 static EpdRect s_du_area;
@@ -1896,7 +1891,7 @@ static app_redraw_t reader_progress_tick(const app_ctx_t *ctx) {
     if (!retry && (!reading || s_unsaved < READER_PROGRESS_SAVE_TURNS)) return APP_REDRAW_NONE;
     if (ctx->consumed || ctx->user_activity || ctx->pressed || ctx->released ||
         ctx->request_app || ctx->request_menu || ctx->request_return ||
-        (ctx->touch && ctx->touch->touched) || s_middle_pending || usb_storage_active() ||
+        (ctx->touch && ctx->touch->touched) || usb_storage_active() ||
         ctx->now_ms - ctx->last_input_ms < READER_PROGRESS_IDLE_MS) return APP_REDRAW_NONE;
     if (reading && (!app_book_reader_body_visible() || s_dictionary_view.open || s_dictionary_notice_until ||
         s_reader_notice[0] || !s_progress_frame_ms || ctx->now_ms - s_progress_frame_ms < READER_PROGRESS_IDLE_MS))
@@ -1928,9 +1923,6 @@ static void set_reader_view(book_view_t view) {
     if (view == READING) app_font_activate_reading();
     else app_font_activate_system();
     s_view = view;
-    // 离开正文时丢弃未到期的中键单击，回来不再补发。
-    // Drop an unexpired middle click when leaving the body so it never replays on return.
-    if (view != READING) middle_pending_clear();
     unlock_draw();
     if (view == READING) (void)reader_orientation_sync();
 }
@@ -2767,86 +2759,62 @@ static void draw_tap_grid(uint8_t *fb) {
         ui_reader_tap_picker_draw(fb, (unsigned)s_tap_selected, options, selected);
     }
 }
-// 面板上移以一屏显示全部五行；双击说明收在动作列表里，页面上不再重复。
-// The sheet rises to keep all five rows visible; the double-press note stays in the picker.
-#define KEY_SETTINGS_TOP 310
-#define KEY_ICON_Y 444
-#define KEY_LABEL_Y 498
-#define KEY_CARDS_TOP 528
-// 五行同高且首屏全部可见：中键长按、中键双击、上键单击、音量键翻页、音量键反向。
-// Five equal rows all fit: middle hold, middle double press, up-key single press, volume turning and volume reverse.
-#define KEY_ROW_TOP 666
-#define KEY_ROW_HEIGHT 96
-#define KEY_ROW_GAP 12
-#define KEY_ROW_PITCH (KEY_ROW_HEIGHT + KEY_ROW_GAP)
-#define KEY_ROW_VISIBLE 5
-#define KEY_ROW_VIEW_HEIGHT (KEY_ROW_VISIBLE * KEY_ROW_HEIGHT + (KEY_ROW_VISIBLE - 1) * KEY_ROW_GAP)
+#define KEY_SETTINGS_TOP 300
 #define KEY_ROW_COUNT 5
-#define KEY_ROW_MAX_SCROLL ((KEY_ROW_COUNT - KEY_ROW_VISIBLE) * KEY_ROW_PITCH)
-// 行序号也决定拾取项：0 中键长按、1 中键双击、2 上键单击、3 音量键翻页、4 音量键反向。
-// The row index doubles as the picker key: 0 hold, 1 double press, 2 up key, 3 volume switch, 4 volume reverse.
-static int s_key_scroll;
-static bool s_key_drag;
+// 可见顺序遵循盖板；顶键在最右独立列出。绘制与命中共用几何。
+// Follow the cover order, with the upper key last. Paint and hit testing share geometry.
+static const unsigned s_reader_key_slots[] = {1, 0, 2, APP_KEY_UP};
+static const char *const s_key_names[] = {"中键", "左键", "右键", "上键"};
+static const char *const s_key_gestures[] = {"单击", "双击", "长按"};
+static EpdRect reader_key_card(unsigned tab) { return (EpdRect){36 + (int)tab * 155, 422, 147, 112}; }
 static EpdRect reader_key_row_rect(int row) {
-    return (EpdRect){36, KEY_ROW_TOP - s_key_scroll + row * KEY_ROW_PITCH, 612, KEY_ROW_HEIGHT};
-}
-// 本板盖板三键的物理顺序是中、左、右（中键在最左）；示意图按实体位置摆，
-// 左侧圆圈才是中键。命中测试与绘制共用这张表，逻辑键号不变。
-// This board's cover orders the keys middle, left, right (the middle key is leftmost), so the
-// diagram follows the physical slots: the left circle is the middle key. Painting and hit
-// testing share this table and the logical key indices stay unchanged.
-static const unsigned s_reader_key_slots[3] = {1, 0, 2};
-static EpdRect reader_key_card(unsigned slot) { return (EpdRect){36 + (int)slot * 208, KEY_CARDS_TOP, 196, 114}; }
-// 视口外的整行不画；滚动量总是整行，所以不会出现半张卡片。
-// Rows outside the viewport are skipped; the offset is always whole rows, so no card is partial.
-static void draw_key_row(uint8_t *fb, int row) {
-    static const char *const names[] = {"中键长按", "中键双击", "上键（AI键）单击", "音量键翻页", "音量键反向"};
-    EpdRect card = reader_key_row_rect(row);
-    if (card.y + card.height <= KEY_ROW_TOP || card.y >= KEY_ROW_TOP + KEY_ROW_VIEW_HEIGHT) return;
-    ui_fill_round_rect(fb, card, 20, 0xf0);
-    ui_draw_control_frame(fb, card, 20, 0x58);
-    if (row == 3) {
-        bool on = app_settings_reader_volume_turn();
-        ui_text_box(fb,(EpdRect){58,card.y+24,300,48},26,names[row],EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_box(fb,(EpdRect){330,card.y+24,196,48},25,on?"开启":"关闭",EPD_DRAW_ALIGN_RIGHT,false);
-        draw_reading_switch(fb,(EpdRect){556,card.y+28,69,39},on);
-        return;
-    }
-    if (row == 4) {
-        bool reversed = app_settings_reader_volume_reverse();
-        ui_text_box(fb,(EpdRect){58,card.y+10,480,42},26,names[row],EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_box(fb,(EpdRect){58,card.y+52,480,34},20,
-                    reversed ? "上键下一页，下键上一页" : "上键上一页，下键下一页",
-                    EPD_DRAW_ALIGN_LEFT,false);
-        draw_reading_switch(fb,(EpdRect){556,card.y+28,69,39},reversed);
-        return;
-    }
-    app_reader_key_action_t action = row == 0 ? app_settings_reader_hold_action()
-        : row == 1 ? app_settings_reader_double_action() : app_settings_reader_up_action();
-    ui_text_box(fb,(EpdRect){58,card.y+24,238,48},26,names[row],EPD_DRAW_ALIGN_LEFT,false);
-    ui_text_box(fb,(EpdRect){322,card.y+24,270,48},25,reader_key_label(action),EPD_DRAW_ALIGN_RIGHT,false);
-    ui_draw_icon(fb, 625, card.y + 48, 20, UI_ICON_CHEVRON_DOWN, 0x38);
+    return row < 3 ? (EpdRect){36, 619 + row * 88, 612, 88} : (EpdRect){36, 970 + (row-3)*98, 612, 98};
 }
 static void draw_key_settings(uint8_t *fb) {
     draw_sheet(fb, KEY_SETTINGS_TOP, "按键控制");
     draw_sheet_back(fb, KEY_SETTINGS_TOP);
-    static const char *const names[] = {"左键", "中键", "右键"};
-    for (unsigned slot = 0; slot < 3; ++slot) {
-        unsigned key = s_reader_key_slots[slot];
-        int cx = 134 + (int)slot * 208;
-        if (key == 1) {
-            epd_draw_circle(cx, KEY_ICON_Y, 25, UI_GRAY_BLACK, fb);
-            epd_draw_circle(cx, KEY_ICON_Y, 24, UI_GRAY_BLACK, fb);
-        } else ui_fill_round_rect(fb, (EpdRect){cx - 26, KEY_ICON_Y - 3, 52, 6}, 3, UI_GRAY_BLACK);
-        reader_panel_text_vc(fb, cx, KEY_LABEL_Y, 22, names[key], EPD_DRAW_ALIGN_CENTER, false);
-        EpdRect card = reader_key_card(slot);
-        ui_fill_round_rect(fb, card, 20, 0xf0);
-        ui_draw_control_frame(fb, card, 20, 0x58);
-        ui_text_box(fb,(EpdRect){card.x+17,card.y+7,card.width-57,36},20,"单击",EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_box(fb,(EpdRect){card.x+12,card.y+52,card.width-24,52},24,reader_key_label(app_settings_reader_key_action(key)),EPD_DRAW_ALIGN_CENTER,false);
-        ui_draw_icon(fb, card.x + card.width - 23, card.y + 24, 20, UI_ICON_CHEVRON_DOWN, 0x38);
+    for (unsigned tab = 0; tab < 4; ++tab) {
+        EpdRect r = reader_key_card(tab);
+        bool active = tab == s_key_tab;
+        uint8_t ink = active ? UI_GRAY_WHITE : UI_GRAY_BLACK;
+        if (active) ui_fill_round_rect(fb, r, 16, UI_GRAY_BLACK);
+        else ui_draw_control_frame(fb, r, 16, 0xa0);
+        int cx = r.x + r.width/2, cy = r.y + 33;
+        if (!tab) {
+            epd_draw_circle(cx,cy,11,ink,fb); epd_draw_circle(cx,cy,10,ink,fb);
+        } else {
+            ui_draw_icon(fb,cx,cy,27,tab == 1 ? UI_ICON_CHEVRON_LEFT : tab == 2 ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_UP,ink);
+        }
+        ui_text_box(fb,(EpdRect){r.x+6,r.y+54,r.width-12,44},25,s_key_names[tab],EPD_DRAW_ALIGN_CENTER,active);
     }
-    for (int row = 0; row < KEY_ROW_COUNT; ++row) draw_key_row(fb, row);
+    reader_panel_text_vc(fb,42,580,23,"按键动作",EPD_DRAW_ALIGN_LEFT,false);
+    reader_panel_text_vc(fb,642,580,20,s_key_names[s_key_tab],EPD_DRAW_ALIGN_RIGHT,false);
+    ui_draw_separator(fb,612,36,612,0x38);
+    for (int row = 0; row < APP_KEY_GESTURES; ++row) {
+        EpdRect r = reader_key_row_rect(row);
+        int cy = r.y + r.height/2;
+        // 节奏标记：一点、两点、一条长线。不靠灰度分辨手势。/ One dot, two dots, one bar: distinguish rhythms without gray tones.
+        if (row == APP_KEY_HOLD) ui_fill_round_rect(fb,(EpdRect){52,cy-3,29,6},3,UI_GRAY_BLACK);
+        else {
+            epd_fill_circle(row == APP_KEY_DOUBLE ? 58 : 66,cy,4,UI_GRAY_BLACK,fb);
+            if (row == APP_KEY_DOUBLE) epd_fill_circle(74,cy,4,UI_GRAY_BLACK,fb);
+        }
+        ui_text_box(fb,(EpdRect){100,r.y+12,178,64},28,s_key_gestures[row],EPD_DRAW_ALIGN_LEFT,false);
+        const char *label = reader_key_label(app_settings_key_binding(s_reader_key_slots[s_key_tab], row));
+        ui_text_box(fb,(EpdRect){284,r.y+12,304,64},26,label,EPD_DRAW_ALIGN_RIGHT,false);
+        ui_draw_icon(fb,625,cy,20,UI_ICON_CHEVRON_RIGHT,0x48);
+        ui_hairline(fb,r.y+r.height-1,36,612,0xb0);
+    }
+    reader_panel_text_vc(fb,42,933,23,"音量键",EPD_DRAW_ALIGN_LEFT,false);
+    ui_draw_separator(fb,966,36,612,0x38);
+    for (int row = 3; row < KEY_ROW_COUNT; ++row) {
+        EpdRect r = reader_key_row_rect(row);
+        bool on = row == 3 ? app_settings_reader_volume_turn() : app_settings_reader_volume_reverse();
+        ui_text_box(fb,(EpdRect){52,r.y+(row==3?19:5),470,55},26,row==3?"音量键翻页":"音量键反向",EPD_DRAW_ALIGN_LEFT,false);
+        if (row == 4) ui_text_box(fb,(EpdRect){52,r.y+54,470,36},21,on?"上键下一页，下键上一页":"上键上一页，下键下一页",EPD_DRAW_ALIGN_LEFT,false);
+        draw_reading_switch(fb,(EpdRect){561,r.y+30,69,39},on);
+        if (row == 3) ui_hairline(fb,r.y+r.height-1,36,612,0xb0);
+    }
 }
 // 动作列表的显示顺序；前光开关排在「不操作」前，存储值仍按枚举原值。
 // Display order for the action list; the frontlight toggle sits before "no action" while
@@ -2868,18 +2836,16 @@ static EpdRect reader_key_action_card(int index) {
 _Static_assert(KEY_ACTION_TOP + (READER_KEY_ACTION_ROWS - 1) * KEY_ACTION_PITCH + KEY_ACTION_HEIGHT <= UI_LOCK_HEIGHT-60,
                "key action rows must clear the hint");
 static void draw_key_picker(uint8_t *fb) {
-    static const char *const titles[] = {"左键功能", "中键功能", "右键功能", "中键长按功能", "中键双击功能", "上键（AI键）单击功能"};
-    draw_sheet(fb, 270, titles[s_reader_key_pick < 6 ? s_reader_key_pick : 0]);
+    char title[96];
+    snprintf(title,sizeof(title),"%s · %s",ui_tr(s_key_names[s_key_tab]),ui_tr(s_key_gestures[s_key_gesture]));
+    draw_sheet(fb, 270, title);
     draw_sheet_back(fb, 270);
-    app_reader_key_action_t current = s_reader_key_pick == 3 ? app_settings_reader_hold_action()
-        : s_reader_key_pick == 4 ? app_settings_reader_double_action()
-        : s_reader_key_pick == 5 ? app_settings_reader_up_action()
-        : app_settings_reader_key_action(s_reader_key_pick);
+    app_reader_key_action_t current = app_settings_key_binding(s_reader_key_slots[s_key_tab], s_key_gesture);
     for (int i = 0; i < READER_KEY_ACTION_ROWS; ++i) {
         app_reader_key_action_t action = s_reader_key_order[i];
         EpdRect card = reader_key_action_card(i);
-        ui_fill_round_rect(fb, card, 20, current == action ? 0xd8 : UI_GRAY_WHITE);
-        ui_draw_control_frame(fb, card, 20, 0x58);
+        if (current == action) ui_draw_control_frame(fb, card, 12, UI_GRAY_BLACK);
+        else ui_hairline(fb, card.y+card.height-1, 48, 588, 0xb0);
         reader_panel_text_vc(fb, 58, card.y + card.height / 2, 27, reader_key_label(action), EPD_DRAW_ALIGN_LEFT, false);
         epd_draw_circle(608, card.y + card.height / 2, 11, UI_GRAY_BLACK, fb);
         if (current == action) epd_fill_circle(608, card.y + card.height / 2, 6, UI_GRAY_BLACK, fb);
@@ -6820,7 +6786,6 @@ static app_redraw_t reader_slider_gesture(app_ctx_t *ctx, const ui_gesture_event
         if (abs((int)ev->x - s_reader_slider_origin_x) >= READER_SLIDER_SLOP_PX) s_reader_slider_dragged = true;
         if (s_reader_slider_dragged) reader_slider_move(ev->x);
         if (ev->type == UI_GESTURE_MOVE) return APP_REDRAW_NONE;
-        middle_pending_clear();
         if (reader_slider_value(slider, true) != reader_slider_value(slider, false)) {
             const app_redraw_t redraw = reader_slider_commit(ctx);
             if (redraw != APP_REDRAW_NONE) return redraw;
@@ -6849,7 +6814,6 @@ static app_redraw_t reader_toggle_touch(app_ctx_t *ctx) {
     } else {
         reader_indent_hold_cancel();
         dictionary_cancel();
-        middle_pending_clear();
         s_reader_panel = READER_PANEL_NONE;
         s_landscape_notice_open = s_landscape_notice_mute = false;
         s_reader_slider = -1;
@@ -6890,8 +6854,7 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
         s_reader_panel = READER_PANEL_TURN_SETTINGS;
     } else if (ui_rect_hit(reading_setting_rect(3), x, y)) {
         s_reader_panel = READER_PANEL_KEY_SETTINGS;
-        s_key_scroll = 0;
-        s_key_drag = false;
+        s_key_tab = 0;
     } else if (ui_rect_hit(reading_setting_rect(7), x, y)) {
         s_reader_panel = READER_PANEL_CHROME_SETTINGS;
         s_chrome_scroll = 0;
@@ -7118,13 +7081,11 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         else if (picker) {
             for (int i = 0; i < READER_KEY_ACTION_ROWS; ++i) if (ui_rect_hit(reader_key_action_card(i), x, y)) {
                 app_reader_key_action_t action = s_reader_key_order[i];
-                bool saved = s_reader_key_pick == 3 ? app_settings_set_reader_hold_action(action)
-                    : s_reader_key_pick == 4 ? app_settings_set_reader_double_action(action)
-                    : s_reader_key_pick == 5 ? app_settings_set_reader_up_action(action)
-                    : app_settings_set_reader_key_action(s_reader_key_pick, action);
+                unsigned key = s_reader_key_slots[s_key_tab];
+                bool saved = app_settings_set_key_binding(key, s_key_gesture, action);
                 if (!saved) {
                     copy_text(s_reader_key_error, sizeof(s_reader_key_error),
-                        !app_settings_reader_key_action_allowed(s_reader_key_pick, action)
+                        !app_settings_key_binding_allowed(key, s_key_gesture, action)
                             ? "请保留至少一个触摸开关快捷键" : "保存失败，请重试");
                     return APP_REDRAW_PAGE;
                 }
@@ -7133,10 +7094,9 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             }
             return APP_REDRAW_NONE;
         } else {
-            for (unsigned slot = 0; slot < 3; ++slot) if (ui_rect_hit(reader_key_card(slot), x, y)) {
-                s_reader_key_pick = s_reader_key_slots[slot];
-                s_reader_key_error[0] = 0;
-                s_reader_panel = READER_PANEL_KEY_PICKER;
+            for (unsigned tab = 0; tab < 4; ++tab) if (ui_rect_hit(reader_key_card(tab), x, y)) {
+                if (tab == s_key_tab) return APP_REDRAW_NONE;
+                s_key_tab = tab;
                 return APP_REDRAW_PAGE;
             }
             for (int row = 0; row < KEY_ROW_COUNT; ++row) {
@@ -7152,7 +7112,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
                     }
                     return APP_REDRAW_PAGE;
                 }
-                s_reader_key_pick = 3 + (unsigned)row;
+                s_key_gesture = (app_key_gesture_t)row;
                 s_reader_key_error[0] = 0;
                 s_reader_panel = READER_PANEL_KEY_PICKER;
                 return APP_REDRAW_PAGE;
@@ -8018,7 +7978,6 @@ static void book_on_exit(app_ctx_t* ctx) {
     category_reset();
     s_shelf_selecting=false;clear_selection();
     track_ticket_stats(ctx);
-    middle_pending_clear();
     reader_indent_hold_cancel();
     // 离页恢复加速度计静默；门槛与静默窗口一并复位，下次进书重新起步。
     // Silence the accelerometer on exit; reset the gate and touch window so the next session starts clean.
@@ -8055,7 +8014,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     book_excerpt_reset(); s_excerpt_forward = false;
     category_reset();
     s_shelf_selecting=false;
-    middle_pending_clear();
     reader_indent_hold_cancel();
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     shelf_category_remember(ctx);
@@ -8298,32 +8256,7 @@ static app_redraw_t title_style_scroll_gesture(app_ctx_t *ctx, const ui_gesture_
     s_mode = MODE_GL16;
     return APP_REDRAW_AREA;
 }
-// 按键控制首屏显示全部四行，列表已无可滚动距离；保留手势隔离。
-// All four key-control rows fit without a scroll range; keep the list's gesture isolation.
-static app_redraw_t key_settings_scroll_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (ev->y0 < KEY_ROW_TOP || ev->y0 >= KEY_ROW_TOP + KEY_ROW_VIEW_HEIGHT) return APP_REDRAW_NONE;
-    if (s_key_drag) {
-        if (ev->type != UI_GESTURE_MOVE) s_key_drag = false;
-        return APP_REDRAW_NONE;
-    }
-    int dy = (int)ev->y - ev->y0, dx = (int)ev->x - ev->x0;
-    int distance = dy < 0 ? -dy : dy;
-    if (ev->type == UI_GESTURE_MOVE) {
-        int across = dx < 0 ? -dx : dx;
-        if (distance < 108 || distance <= across) return APP_REDRAW_NONE;
-    }
-    bool up = ev->type == UI_GESTURE_SWIPE_U || (ev->type == UI_GESTURE_MOVE && dy < 0);
-    int next = s_key_scroll + (up ? KEY_ROW_PITCH : -KEY_ROW_PITCH);
-    if (next < 0) next = 0;
-    if (next > KEY_ROW_MAX_SCROLL) next = KEY_ROW_MAX_SCROLL;
-    if (ev->type == UI_GESTURE_MOVE) s_key_drag = true;
-    if (next == s_key_scroll) return APP_REDRAW_NONE;
-    s_key_scroll = next;
-    render(ctx, ctx->fb);
-    s_area = (EpdRect){0, KEY_ROW_TOP, UI_LOCK_WIDTH, KEY_ROW_VIEW_HEIGHT};
-    s_mode = MODE_GL16;
-    return APP_REDRAW_AREA;
-}
+
 
 static void dictionary_cancel(void) {
     reader_dictionary_cancel();
@@ -8335,7 +8268,6 @@ static void dictionary_cancel(void) {
 }
 static app_redraw_t dictionary_dismiss(void) {
     dictionary_cancel();
-    middle_pending_clear();
     invalidate_prep();
     return APP_REDRAW_PAGE;
 }
@@ -8407,7 +8339,6 @@ static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t 
             s_mode = MODE_DU; s_dictionary_feedback_pending = true; return APP_REDRAW_AREA;
         }
         lock_draw(); invalidate_prep(); unlock_draw();
-        middle_pending_clear();
         if (!g) {
             s_dictionary_notice_until = ctx->now_ms + 2400;
             render(ctx, ctx->fb); s_area = (EpdRect){208,150,268,68};
@@ -8522,12 +8453,6 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     bool indent_handled=false;
     app_redraw_t indent_redraw=reader_indent_gesture(ctx,ev,&indent_handled);
     if(indent_handled)return indent_redraw;
-    // 正文里的点按或滑动是另一件事，丢掉还没到期的中键单击；取消/按下不算。
-    // A body tap or swipe is a different action, so drop an unexpired middle click; cancel/press do not.
-    if (s_view == READING && (ev->type == UI_GESTURE_TAP || ev->type == UI_GESTURE_LONG_PRESS ||
-        ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R ||
-        ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D))
-        middle_pending_clear();
     if (s_view==SHELF && (book_shelf_categories_menu_is_open(&s_shelf_categories) || ui_rect_hit(shelf_category_title_rect(),ev->x0,ev->y0)))
         return shelf_category_gesture(ctx,ev);
     if (s_view == READING && s_reader_panel == READER_PANEL_TITLE_STYLE) {
@@ -8544,24 +8469,12 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             return title_style_scroll_gesture(ctx, ev);
     }
     if (s_view == READING && s_reader_panel == READER_PANEL_KEY_SETTINGS) {
-        // TAP 仍交给 action_at 选行；这里只接管列表视口内的纵向滚动与手势收尾。
-        // TAP still picks a row in action_at; only vertical scrolling inside the list viewport
-        // and gesture ends land here.
-        if (ev->type == UI_GESTURE_PRESS) {
-            s_pressed_control = -1;
-            s_key_drag = false;
-            return APP_REDRAW_NONE;
-        }
-        if (ev->type == UI_GESTURE_CANCEL) { s_key_drag = false; return APP_REDRAW_NONE; }
-        if (ev->type == UI_GESTURE_MOVE || ev->type == UI_GESTURE_SWIPE_U ||
-            ev->type == UI_GESTURE_SWIPE_D)
-            return key_settings_scroll_gesture(ctx, ev);
+        // 单屏不滚动，滑动不能打开动作选择器。/ Fixed sheet: swipes must not open a picker.
+        if (ev->type != UI_GESTURE_TAP) { s_pressed_control = -1; return APP_REDRAW_NONE; }
     }
     if (s_view == READING && (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||
                               s_reader_panel == READER_PANEL_CHROME_PICKER)) {
-        // 与按键控制同构：TAP 留给命中测试，这里只接管列表视口内的纵向滚动。
-        // Mirrors the key sheet: TAP stays with hit testing; only vertical scrolling inside the
-        // list viewport lands here.
+        // TAP 留给命中测试，这里只处理列表滚动。/ Keep taps for hit testing; handle list scrolling here.
         if (ev->type == UI_GESTURE_PRESS) {
             s_pressed_control = -1;
             s_chrome_drag = s_chrome_pick_drag = false;
@@ -8750,36 +8663,6 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
         default: return APP_REDRAW_NONE;
     }
 }
-// 未绑定双击时单击立即生效；绑定后第一次单击先挂起，第二次落在窗口内才算双击。
-// 上一次已超时的单击在本次按键里补发，本次单击重新挂起，输入不丢。
-// With no double action a single click fires at once; once bound, the first click is held and
-// only a second click inside the window counts as a double. An expired single is replayed on
-// the next press while the new click becomes pending, so no input is lost.
-static app_redraw_t middle_short_press(app_ctx_t *ctx) {
-    app_reader_key_action_t action = app_settings_reader_key_action(1);
-    app_reader_key_action_t double_action = app_settings_reader_double_action();
-    if (double_action == APP_READER_KEY_NONE) return reader_key_action(ctx, action);
-    if (s_middle_pending && ctx->now_ms - s_middle_pending_ms <= READER_MIDDLE_DOUBLE_MS) {
-        s_middle_pending = false;
-        return reader_key_action(ctx, double_action);
-    }
-    app_redraw_t replayed = APP_REDRAW_NONE;
-    if (s_middle_pending) replayed = reader_key_action(ctx, s_middle_pending_action);
-    s_middle_pending = true;
-    s_middle_pending_action = action;
-    s_middle_pending_ms = ctx->now_ms;
-    return replayed;
-}
-// 窗口到期且没有触摸时补发挂起的单击；手指还按着就顺延到抬手之后。
-// Replays the held single once the window expires with no contact; a finger still down
-// postpones it until release.
-static app_redraw_t middle_pending_tick(app_ctx_t *ctx) {
-    if (!s_middle_pending) return APP_REDRAW_NONE;
-    if (s_view != READING || (ctx->touch && ctx->touch->touched) ||
-        ctx->now_ms - s_middle_pending_ms <= READER_MIDDLE_DOUBLE_MS) return APP_REDRAW_NONE;
-    s_middle_pending = false;
-    return reader_key_action(ctx, s_middle_pending_action);
-}
 static app_redraw_t shelf_back_level(app_ctx_t *ctx) {
     if (s_view == CATEGORIES) return category_back(ctx);
     if (s_view == EDIT) { ui_keyboard_end(); free(s_editor_cover); s_editor_cover = NULL; s_view = MANAGE; return APP_REDRAW_PAGE; }
@@ -8833,11 +8716,7 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
     }
     if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
     if (s_view == READING && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) {
-        if (key != UI_KEY_2) {
-            middle_pending_clear();
-            return reader_key_action(ctx, app_settings_reader_key_action(key == UI_KEY_1 ? 0 : 2));
-        }
-        return middle_short_press(ctx);
+        return reader_key_action(ctx, app_settings_reader_key_action(key - UI_KEY_1));
     }
     if (key == UI_KEY_2) {
         if (s_view == BULK) s_view = SHELF;
@@ -8882,9 +8761,6 @@ static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
     if (s_dictionary_selection.active) return dictionary_dismiss();
     reader_indent_hold_cancel();
     if (key != UI_KEY_2) return APP_REDRAW_NONE;
-    // 长按是新的明确手势，吃掉未到期的单击，避免先翻页再回首页。
-    // A hold is an explicit new gesture: drop the unexpired click instead of compounding actions.
-    middle_pending_clear();
     if (s_view == TOC && s_toc_jump_open) {
         s_toc_jump_open = s_toc_jump_drag = false;
         return APP_REDRAW_PAGE;
@@ -8999,16 +8875,20 @@ static app_redraw_t reader_volume_tick(app_ctx_t* ctx) {
 }
 bool app_book_reader_keys_active(void) { return s_view == READING; }
 
-app_redraw_t app_book_up_key_action(app_ctx_t *ctx) {
-    const app_reader_key_action_t action = app_settings_reader_up_action();
-    if (s_landscape_notice_open && action != APP_READER_KEY_TOUCH) return APP_REDRAW_NONE;
-    const bool sheet_action = action == APP_READER_KEY_TOUCH || app_settings_reader_touch_disabled() ||
-        action == APP_READER_KEY_BACK || action == APP_READER_KEY_HOME || action == APP_READER_KEY_REFRESH || action == APP_READER_KEY_FRONTLIGHT;
-    if (!app_book_reader_keys_active() ||
-        (!sheet_action && !app_book_reader_body_visible() && !s_dictionary_selection.active))
-        return APP_REDRAW_NONE;
-    s_stats_activity_ms = ctx->now_ms;
+app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
+    if (!app_book_reader_keys_active() || s_open_error[0]) return APP_REDRAW_NONE;
+    const app_reader_key_action_t action = app_settings_key_binding(key, gesture);
     ctx->user_activity = true;
+    s_stats_activity_ms = ctx->now_ms;
+    if (action == APP_READER_KEY_TOUCH) return reader_toggle_touch(ctx);
+    if (key != APP_KEY_UP && gesture == APP_KEY_SINGLE) return on_key(ctx, key);
+    if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
+    if (s_landscape_notice_open) return APP_REDRAW_NONE;
+    if (key == APP_KEY_UP && !app_settings_reader_touch_disabled() && !app_book_reader_body_visible() &&
+        !s_dictionary_selection.active && action != APP_READER_KEY_BACK && action != APP_READER_KEY_HOME &&
+        action != APP_READER_KEY_REFRESH && action != APP_READER_KEY_FRONTLIGHT) return APP_REDRAW_NONE;
+    if (action == APP_READER_KEY_NONE) return APP_REDRAW_NONE;
+    reader_indent_hold_cancel();
     return reader_key_action(ctx, action);
 }
 // 屏轴映射：基准为倒置竖屏，整机 X（board_accel_to_device 已转换）为屏幕短边横轴，
@@ -9198,8 +9078,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             ? editor_paint(ctx, false) : APP_REDRAW_NONE;
     }
     if (ctx->consumed) return APP_REDRAW_NONE;
-    app_redraw_t middle = middle_pending_tick(ctx);
-    if (middle != APP_REDRAW_NONE) return middle;
     // 上/左为上一页，下/右为下一页；书架复用滑动的局部刷新，不闪动题头和底栏。
     // Up/left turn back, down/right turn forward; the shelf reuses swipe refresh without flashing chrome.
     if (app_settings_ble_turner()) {
@@ -9299,9 +9177,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 static void before_lock(app_ctx_t* ctx) {
     dictionary_cancel();
     s_reader_slider = -1;
-    // 锁屏期间不补发按键动作，唤醒后从干净状态开始。
-    // Never replay a key action across lock; resume from a clean state.
-    middle_pending_clear();
     if(s_view==CATEGORIES || (s_view==SEARCH&&s_search_parent==CATEGORIES) || s_shelf_selecting){
         ui_keyboard_end();book_category_ui_suspend(&s_category_ui);category_reset();s_view=SHELF;s_shelf_selecting=false;clear_selection();sort_shelf(ctx);shelf_category_restore(ctx);
     }
@@ -9382,7 +9257,7 @@ static app_redraw_t reader_step_tab(app_ctx_t *ctx, int delta) {
     return s_reader_panel == READER_PANEL_REFRESH_SETTINGS ? select_settings_group((int)s_reader_settings_group + delta) : APP_REDRAW_NONE;
 }
 static app_back_result_t book_edge_back(app_ctx_t *ctx) {
-    cancel_auto_resume(); middle_pending_clear(); reader_indent_hold_cancel();
+    cancel_auto_resume(); reader_indent_hold_cancel();
     if (s_open_error[0]) return (app_back_result_t){dismiss_open_error(), true};
     if (s_view == READING && s_landscape_notice_open)
         return (app_back_result_t){reader_landscape_notice_dismiss(ctx, false), true};

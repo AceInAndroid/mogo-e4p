@@ -96,7 +96,6 @@ static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=
 static int display_orientation_get(void){return orientation;}
 static unsigned app_settings_system_font_size(void){return 100;}
 static EpdRect ui_reader_notice_area(const char *notice,unsigned size){(void)notice;(void)size;return crop;}
-static void middle_pending_clear(void){}
 static void ui_text_set_system_scale(bool on){scaled=on;}
 static void shape(EpdRect r,int gray){
  assert(gray==UI_GRAY_WHITE||gray==UI_GRAY_BLACK);

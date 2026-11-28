@@ -132,10 +132,28 @@ static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s"
                  'draw_reader_chapter_bar_title', 'draw_reader_chapter_bar', 'draw_reader_toolbar'):
         code += host.function(name, BOOK) + '\n'
     code += re.sub(r'^#include[^\n]*\n', '', (ROOT / 'main/ui/ui_reader_settings.c').read_text(), flags=re.M)
+    settings = ROOT / 'main/settings/settings.h'
+    code += host.enum_block(settings, 'APP_READER_KEY_PREV', 'app_reader_key_action_t')
+    code += host.enum_block(settings, 'APP_KEY_SINGLE', 'app_key_gesture_t')
+    code += r'''
+#define APP_KEY_UP 3
+static unsigned s_key_tab;
+static app_key_gesture_t s_key_gesture;
+static char s_reader_key_error[64];
+static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){
+ static const app_reader_key_action_t taps[]={APP_READER_KEY_PREV,APP_READER_KEY_TOOLS,APP_READER_KEY_NEXT,APP_READER_KEY_NONE};
+ return gesture==APP_KEY_SINGLE?taps[key]:key==1&&gesture==APP_KEY_HOLD?APP_READER_KEY_HOME:APP_READER_KEY_NONE;
+}
+static bool app_settings_reader_volume_turn(void){return false;}
+static bool app_settings_reader_volume_reverse(void){return false;}
+'''
+    code += host.function('reader_key_label', BOOK) + '\n'
+    text = BOOK.read_text()
+    code += text[text.index('#define KEY_SETTINGS_TOP'):text.index('\n}',text.index('static void draw_key_picker'))+2] + '\n'
     # Only leaf sheets not shown in this preview are replaced. All new screens use actual production paint.
     for name in ('draw_weight_settings', 'draw_layout_settings', 'draw_font_picker',
                  'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_stats_recent', 'draw_turn_settings',
-                 'draw_tap_grid', 'draw_key_settings', 'draw_key_picker', 'draw_chrome_settings', 'draw_chrome_picker',
+                 'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
                  'draw_title_style_picker', 'draw_note_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
@@ -222,6 +240,12 @@ int main(int argc,char **argv){
   draw_reader_panel(fb);
   char path[1024];snprintf(path,sizeof(path),"%s/%s-%u.raw",argv[1],names[frame],font_scale);save(path,fb);
  }
+ for(font_scale=100;font_scale<=200;font_scale+=50)for(s_key_tab=0;s_key_tab<4;++s_key_tab){
+  s_reader_panel=READER_PANEL_KEY_SETTINGS;background(fb);draw_reader_panel(fb);
+  char path[1024];snprintf(path,sizeof(path),"%s/keys-%u-%u.raw",argv[1],s_key_tab,font_scale);save(path,fb);
+ }
+ s_reader_panel=READER_PANEL_KEY_PICKER;s_key_tab=0;s_key_gesture=APP_KEY_DOUBLE;font_scale=100;
+ background(fb);draw_reader_panel(fb);char picker_path[1024];snprintf(picker_path,sizeof(picker_path),"%s/key-picker.raw",argv[1]);save(picker_path,fb);
  // 内置与自选系统字体的滑杆都只能输出黑白，才能复用完整 DU 差分。/ Both UI faces must draw binary rails for complete DU differences.
  for(font_scale=100;font_scale<=200;font_scale+=50)for(int custom=0;custom<2;++custom){
   memset(fb,255,684*1216/2);s_system_ttf=custom!=0;ui_text_set_system_scale(true);
@@ -257,7 +281,7 @@ int main(int argc,char **argv){
  assert(guide_action(back.x+1,back.y+1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);
  body_guides(fb,argv[1]);
  guide_text_ink(fb);
- printf("PASS: 42 actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
+ printf("PASS: 55 actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
  free(fb);return 0;
 }
 '''

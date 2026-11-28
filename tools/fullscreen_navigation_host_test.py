@@ -25,7 +25,7 @@ static bool s_open_error[1], s_shelf_categories, s_shelf_selecting, s_clear_conf
 static bool s_toc_jump_open,s_toc_jump_drag,s_text,s_tap_picker,s_bookmark_delete_confirm,s_bookmark_delete_error;
 static bool s_bookmark_edit,s_reader_tools_toggle,s_landscape_notice_open,landscape_confirmed;
 static struct {bool active;} s_dictionary_selection;
-static void cancel_auto_resume(void){} static void middle_pending_clear(void){} static void reader_indent_hold_cancel(void){}
+static void cancel_auto_resume(void){} static void reader_indent_hold_cancel(void){}
 static void invalidate_prep(void){} static void clear_selection(void){} static void bookmark_selection_clear(void){}
 static bool book_shelf_categories_menu_is_open(bool *v){return *v;}
 static void book_shelf_categories_menu_close(bool *v){*v=false;}

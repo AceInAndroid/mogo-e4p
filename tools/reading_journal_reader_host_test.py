@@ -47,7 +47,6 @@ static void app_reading_journal_record(const char *path,const char *title,uint32
 }
 static bool app_reading_journal_poll(void){++polls;return false;}
 static bool app_reading_journal_flush(void){++flushes;return true;}
-static void middle_pending_clear(void){}
 static void reader_indent_hold_cancel(void){}
 static int s_category_ui;
 static unsigned category_suspends;

@@ -26,14 +26,16 @@ typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
 enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE};
 #define ESP_OK 0
-#define READER_MIDDLE_DOUBLE_MS 340
+typedef enum {APP_KEY_SINGLE,APP_KEY_DOUBLE,APP_KEY_HOLD} app_key_gesture_t;
+#define APP_KEY_UP 3
+static bool s_scan_pending,s_clear_confirm;
+static char s_open_error[8];
 #define READER_VOLUME_POLL_MS 30
 #define BOARD_VOLUME_UP 1
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE,s_reader_slider=-1,s_pressed_control=-1;
 static int64_t s_stats_activity_ms,s_reader_notice_until;
 static char s_reader_notice[128];
-static bool s_reader_tools_toggle,s_middle_pending,s_landscape_notice_open,s_landscape_notice_mute;
-static int64_t s_middle_pending_ms;
+static bool s_reader_tools_toggle,s_landscape_notice_open,s_landscape_notice_mute;
 static struct {bool active;} s_dictionary_selection;
 static bool disabled,bound,fail_save,volume_enabled=true,volume_reverse;
 static uint8_t volume_keys;
@@ -44,7 +46,6 @@ static bool app_settings_reader_touch_toggle_bound(void){return bound;}
 static bool app_settings_set_reader_touch_disabled(bool on){if(fail_save||(on&&!bound))return false;disabled=on;return true;}
 static void reader_indent_hold_cancel(void){}
 static void dictionary_cancel(void){s_dictionary_selection.active=false;}
-static void middle_pending_clear(void){s_middle_pending=false;}
 static void invalidate_prep(void){++invalidations;}
 static void copy_text(char *out,size_t cap,const char *text){snprintf(out,cap,"%s",text);}
 static bool app_book_reader_body_visible(void){return s_view==READING&&s_reader_panel==READER_PANEL_NONE&&!s_landscape_notice_open;}
@@ -64,21 +65,19 @@ static bool app_settings_reader_volume_reverse(void){return volume_reverse;}
 '''
 unit += settings[start:end] + '\n'
 unit += r'''
-static app_reader_key_action_t s_middle_pending_action,up_action=APP_READER_KEY_TOUCH;
-static app_reader_key_action_t single_action=APP_READER_KEY_TOUCH,double_action=APP_READER_KEY_NONE;
-static app_reader_key_action_t app_settings_reader_up_action(void){return up_action;}
-static app_reader_key_action_t app_settings_reader_key_action(unsigned key){assert(key==1);return single_action;}
-static app_reader_key_action_t app_settings_reader_double_action(void){return double_action;}
+static app_reader_key_action_t up_action=APP_READER_KEY_TOUCH;
+static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){(void)key;(void)gesture;return up_action;}
+static app_redraw_t on_key(app_ctx_t *ctx,int key){(void)ctx;(void)key;return APP_REDRAW_NONE;}
 '''
 for name in ('reader_notice_tick','reader_toggle_touch','screen_touch_disabled','toggle_reader_tools_panel',
-             'reader_key_action','middle_short_press','middle_pending_tick',
-             'app_book_reader_keys_active','app_book_up_key_action','reader_volume_tick'):
+             'reader_key_action',
+             'app_book_reader_keys_active','app_book_key_gesture','reader_volume_tick'):
     unit += function(name, book) + '\n'
 unit += r'''
 int main(void){
  app_touch_t contact={0};app_ctx_t ctx={.now_ms=1000,.touch=&contact};
  s_view=READING;s_reader_panel=READER_PANEL_TOOLS;up_action=APP_READER_KEY_BACK;
- assert(app_book_up_key_action(&ctx)==APP_REDRAW_PAGE);up_action=APP_READER_KEY_TOUCH;s_reader_panel=READER_PANEL_NONE;
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE);up_action=APP_READER_KEY_TOUCH;s_reader_panel=READER_PANEL_NONE;
  assert(!screen_touch_disabled(&ctx));
  reader_toggle_touch(&ctx);assert(!disabled&&strstr(s_reader_notice,"按键控制")&&strstr(s_reader_notice,"触摸开关")&&s_reader_notice_until==3000);
  ctx.now_ms=2999;assert(reader_notice_tick(&ctx)==APP_REDRAW_NONE&&s_reader_notice[0]);
@@ -92,28 +91,27 @@ int main(void){
  assert(disabled&&screen_touch_disabled(&ctx)&&!s_dictionary_selection.active&&s_reader_panel==READER_PANEL_NONE&&s_reader_slider==-1&&s_pressed_control==-1&&ctx.user_activity);
  assert(strstr(s_reader_notice,"触摸已关闭")&&strstr(s_reader_notice,"快捷键恢复"));
  for(int view=SHELF;view<=TOC;++view){s_view=view;assert(screen_touch_disabled(&ctx)==(view==READING));}s_view=READING;
- // 绑定在中键双击、单击时，从任意阅读弹层都能恢复；失败保留关闭状态。
- // Middle double/single bindings recover from reader sheets; failed saves keep the disabled policy.
- s_reader_panel=READER_PANEL_TOOLS;single_action=APP_READER_KEY_NEXT;double_action=APP_READER_KEY_TOUCH;
- assert(middle_short_press(&ctx)==APP_REDRAW_NONE&&disabled);ctx.now_ms+=100;
- assert(middle_short_press(&ctx)==APP_REDRAW_PAGE&&!disabled&&!turns);
- reader_toggle_touch(&ctx);single_action=APP_READER_KEY_TOUCH;double_action=APP_READER_KEY_NONE;
- assert(middle_short_press(&ctx)==APP_REDRAW_PAGE&&!disabled);
- reader_toggle_touch(&ctx);fail_save=true;reader_key_action(&ctx,APP_READER_KEY_TOUCH);assert(disabled);fail_save=false;
+ // 十二项均可从阅读弹层恢复，写入失败保持禁触。/ All twelve bindings recover from reader sheets; a failed save retains touch lock.
+ s_reader_panel=READER_PANEL_TOOLS;up_action=APP_READER_KEY_TOUCH;
+ for (unsigned k=0;k<4;++k) for (unsigned g=0;g<3;++g) {
+  assert(app_book_key_gesture(&ctx,k,g)==APP_REDRAW_PAGE&&!disabled&&!turns);
+  reader_toggle_touch(&ctx);
+ }
+ fail_save=true;reader_key_action(&ctx,APP_READER_KEY_TOUCH);assert(disabled);fail_save=false;
  // 上键恢复在正文、工具栏和说明弹层均可用，音量键在禁触工具栏中仍可翻页。
  // Up-key recovery works in the body, toolbar and note sheet; volume turns work in locked reader sheets.
  for(int panel=READER_PANEL_NONE;panel<=READER_PANEL_NOTE;++panel){
   disabled=true;s_reader_panel=panel;ctx.now_ms+=1000;
-  assert(app_book_up_key_action(&ctx)==APP_REDRAW_PAGE&&!disabled);
+  assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE&&!disabled);
  }
  disabled=true;s_reader_panel=READER_PANEL_TOOLS;up_action=APP_READER_KEY_NEXT;
  ctx.now_ms+=1000;
- assert(app_book_up_key_action(&ctx)==APP_REDRAW_PAGE&&turns==1);
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE&&turns==1);
  disabled=false;s_reader_panel=READER_PANEL_TOOLS;
- assert(app_book_up_key_action(&ctx)==APP_REDRAW_NONE&&turns==1);
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_NONE&&turns==1);
  up_action=APP_READER_KEY_REFRESH;
- assert(app_book_up_key_action(&ctx)==APP_REDRAW_FULL);
- s_view=SHELF;assert(app_book_up_key_action(&ctx)==APP_REDRAW_NONE);s_view=READING;
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_FULL);
+ s_view=SHELF;assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_NONE);s_view=READING;
  disabled=true;s_reader_panel=READER_PANEL_TOOLS;ctx.now_ms+=1000;volume_keys=0;reader_volume_tick(&ctx);
  ctx.now_ms+=80;volume_keys=1;assert(reader_volume_tick(&ctx)==APP_REDRAW_PAGE&&turns==2&&last_turn_dir==-1);
  ctx.now_ms+=80;volume_keys=2;assert(reader_volume_tick(&ctx)==APP_REDRAW_PAGE&&turns==3&&last_turn_dir==1);
@@ -128,16 +126,11 @@ int main(void){
  s_landscape_notice_open=true;
  ctx.now_ms+=80;volume_keys=0;reader_volume_tick(&ctx);
  ctx.now_ms+=80;volume_keys=1;assert(reader_volume_tick(&ctx)==APP_REDRAW_NONE&&turns==5);
- up_action=APP_READER_KEY_NEXT;assert(app_book_up_key_action(&ctx)==APP_REDRAW_NONE);
- up_action=APP_READER_KEY_TOUCH;assert(app_book_up_key_action(&ctx)==APP_REDRAW_PAGE&&!disabled&&!s_landscape_notice_open);
+ up_action=APP_READER_KEY_NEXT;assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_NONE);
+ up_action=APP_READER_KEY_TOUCH;assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE&&!disabled&&!s_landscape_notice_open);
  s_view=SHELF;unsigned before=volume_reads;ctx.now_ms+=1000;reader_volume_tick(&ctx);assert(volume_reads==before);
- // 绑定双击后挂起的单击只在超时且抬手后执行一次。
- // A deferred single after a double binding fires once after timeout and lift.
- s_view=READING;disabled=false;single_action=APP_READER_KEY_TOUCH;double_action=APP_READER_KEY_NEXT;
- middle_short_press(&ctx);ctx.now_ms+=400;assert(middle_pending_tick(&ctx)==APP_REDRAW_PAGE&&disabled);
- assert(middle_pending_tick(&ctx)==APP_REDRAW_NONE);
  assert(invalidations>=10);
- puts("PASS: actual reader touch toggle prerequisites, failures, page scope, panel recovery, middle single/double/timeout, up-key and volume dispatch");
+ puts("PASS: actual reader touch toggle prerequisites, failures, page scope, panel recovery, all twelve key bindings, up-key and volume dispatch");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='touch-lock-') as directory:

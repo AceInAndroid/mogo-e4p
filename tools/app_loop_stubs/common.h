@@ -78,6 +78,9 @@ typedef enum {
     APP_READER_KEY_HOME, APP_READER_KEY_REFRESH, APP_READER_KEY_NONE, APP_READER_KEY_LEGACY_BACK,
     APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH, APP_READER_KEY_BACK, APP_READER_KEY_COUNT,
 } app_reader_key_action_t;
+typedef enum {APP_KEY_SINGLE,APP_KEY_DOUBLE,APP_KEY_HOLD,APP_KEY_GESTURES} app_key_gesture_t;
+#define APP_KEY_UP 3
+app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t gesture);
 app_reader_key_action_t app_settings_reader_key_action(unsigned key);
 app_reader_key_action_t app_settings_reader_hold_action(void);
 app_reader_key_action_t app_settings_reader_double_action(void);

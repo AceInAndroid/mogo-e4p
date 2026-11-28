@@ -16,6 +16,8 @@
  * Frozen (user revision 2026-11-25): to allow one-layer navigation without touch, mapped Back, Home, full refresh and frontlight take priority over the same native gesture on ordinary pages.
  * Other bindings retain the native side-key tabs, middle-hold refresh and shelf middle-tap paging; overlays and exclusive flows retain ownership.
  * Holds suppress taps, active global double clicks wait for a second release, the reader retains its return target, and the menu handle fires on contact.
+ * 冻结修订（2026-11-28）：四键共用手势判定，避免双击或长按先触发单击；非阅读页保留未绑定的原生手势。
+ * Frozen revision (2026-11-28): share gesture arbitration across all four keys to prevent tap leakage; keep unbound native gestures outside reading.
  * 用户修订：四个主页面底栏作为统一导航路由在按下时报点即响应，模态和阅读手势保持原归属。
  * User revision: root-tab routing commits on initial contact; modal controls and reader gestures retain their owners.
  * 用户修订：系统页面切换使用 GL16，不再每次 GC16 全刷；锁屏、手动强刷和周期清残影仍可全刷。
@@ -297,20 +299,22 @@ static void present_menu(app_ctx_t* ctx, const app_desc_t* current, int leaf, me
     guard_draw_result(ctx->hl, update_display_fast_page(ctx->hl));
 }
 
+#define KEY_DOUBLE_MS 340
+typedef struct {
+    bool active, reader, main_page;
+    unsigned key;
+    int64_t released_ms;
+} pending_key_t;
 typedef struct {
     int key;
-    bool main_page;
+    bool main_page, mapped, reader;
     int64_t since_ms;
-    bool global_middle;
-    bool middle_pending;
-    int64_t middle_ms;
+    pending_key_t pending;
 } panel_key_hold_t;
-
-#define GLOBAL_MIDDLE_DOUBLE_MS 340
 
 static void panel_key_cancel(panel_key_hold_t *hold) {
     hold->key = -1;
-    hold->middle_pending = false;
+    hold->pending.active = false;
 }
 
 // 单帧与积压帧按同一起点判定底栏；从内容区划入底栏不会劫持手势。
@@ -377,44 +381,49 @@ static bool uses_reader_keys(const app_desc_t *current) {
     return current == &app_book && app_book_reader_keys_active();
 }
 
-static app_redraw_t native_middle_single(app_ctx_t *ctx, const app_desc_t *current) {
-    if (app_navigation_main_page_ready(ctx, current))
-        return app_navigation_main_key_action(ctx, current, UI_KEY_2, false);
-    if (current->owns_keys) return current->on_key ? current->on_key(ctx, UI_KEY_2) : APP_REDRAW_NONE;
-    return APP_REDRAW_FULL;
+static bool mapped_gesture(unsigned key, app_key_gesture_t gesture, bool reader) {
+    app_reader_key_action_t action = app_settings_key_binding(key, gesture);
+    return reader ? action != APP_READER_KEY_NONE : global_key_action(action);
 }
 
-static app_redraw_t global_middle_single(app_ctx_t *ctx, const app_desc_t *current) {
-    const app_reader_key_action_t action = app_settings_reader_key_action(UI_KEY_2);
-    return global_key_action(action) ? dispatch_global_key(ctx, current, action) : native_middle_single(ctx, current);
-}
-
-static app_redraw_t global_middle_hold(app_ctx_t *ctx, const app_desc_t *current) {
-    const app_reader_key_action_t action = app_settings_reader_hold_action();
-    if (global_key_action(action)) return dispatch_global_key(ctx, current, action);
-    if (app_navigation_main_page_ready(ctx, current))
-        return app_navigation_main_key_action(ctx, current, UI_KEY_2, true);
-    if (current->owns_keys && current->on_key_long) return current->on_key_long(ctx, UI_KEY_2);
-    return global_key_action(app_settings_reader_key_action(UI_KEY_2))
-        ? APP_REDRAW_NONE : native_middle_single(ctx, current);
-}
-
-static app_redraw_t global_middle_release(app_ctx_t *ctx, const app_desc_t *current,
-                                         panel_key_hold_t *hold) {
-    const app_reader_key_action_t action = app_settings_reader_double_action();
-    if (!global_key_action(action)) {
-        hold->middle_pending = false;
-        return global_middle_single(ctx, current);
+static app_redraw_t dispatch_key(app_ctx_t *ctx, const app_desc_t *app, unsigned key, app_key_gesture_t gesture) {
+    if (uses_reader_keys(app)) return app_book_key_gesture(ctx, key, gesture);
+    app_reader_key_action_t action = app_settings_key_binding(key, gesture);
+    if (global_key_action(action)) return dispatch_global_key(ctx, app, action);
+    if (key == APP_KEY_UP || gesture == APP_KEY_DOUBLE) return APP_REDRAW_NONE;
+    if (app_navigation_main_page_ready(ctx, app)) return app_navigation_main_key_action(ctx, app, key, gesture == APP_KEY_HOLD);
+    if (gesture == APP_KEY_HOLD) {
+        if (app->owns_keys && app->on_key_long) return app->on_key_long(ctx, key);
+        if (key != UI_KEY_2 || mapped_gesture(key, APP_KEY_SINGLE, false)) return APP_REDRAW_NONE;
     }
-    const int64_t elapsed = ctx->now_ms - hold->middle_ms;
-    if (hold->middle_pending && elapsed >= 0 && elapsed <= GLOBAL_MIDDLE_DOUBLE_MS) {
-        hold->middle_pending = false;
-        return dispatch_global_key(ctx, current, action);
+    if (!app->owns_keys && key == UI_KEY_2) return APP_REDRAW_FULL;
+    if (!app->owns_keys && key == UI_KEY_3) { ctx->request_menu = true; return APP_REDRAW_NONE; }
+    return app->on_key ? app->on_key(ctx, key) : APP_REDRAW_NONE;
+}
+
+static bool pending_owner(app_ctx_t *ctx, const app_desc_t *app, const pending_key_t *p) {
+    return global_keys_allowed(ctx, app) && p->reader == uses_reader_keys(app) &&
+        p->main_page == app_navigation_main_page_ready(ctx, app);
+}
+static app_redraw_t pending_single(app_ctx_t *ctx, const app_desc_t *app, pending_key_t *p) {
+    p->active = false;
+    return pending_owner(ctx, app, p) ? dispatch_key(ctx, app, p->key, APP_KEY_SINGLE) : APP_REDRAW_NONE;
+}
+static app_redraw_t key_release(app_ctx_t *ctx, const app_desc_t *app, pending_key_t *p, unsigned key) {
+    bool reader = uses_reader_keys(app);
+    if (!mapped_gesture(key, APP_KEY_DOUBLE, reader)) {
+        p->active = false;
+        return dispatch_key(ctx, app, key, APP_KEY_SINGLE);
     }
-    bool expired = hold->middle_pending && elapsed > GLOBAL_MIDDLE_DOUBLE_MS;
-    hold->middle_pending = true;
-    hold->middle_ms = ctx->now_ms;
-    return expired ? global_middle_single(ctx, current) : APP_REDRAW_NONE;
+    int64_t gap = ctx->now_ms - p->released_ms;
+    if (p->active && p->key == key && pending_owner(ctx, app, p) && gap >= 0 && gap <= KEY_DOUBLE_MS) {
+        p->active = false;
+        return dispatch_key(ctx, app, key, APP_KEY_DOUBLE);
+    }
+    app_redraw_t previous = p->active ? pending_single(ctx, app, p) : APP_REDRAW_NONE;
+    *p = (pending_key_t){.active = true, .key = key, .reader = reader,
+        .main_page = app_navigation_main_page_ready(ctx, app), .released_ms = ctx->now_ms};
+    return previous;
 }
 
 // 直读和回放共用三键路由，按下沿只执行一次；屏幕触摸仍由原管线处理。
@@ -427,26 +436,30 @@ static void panel_key_press(app_ctx_t* ctx, const app_desc_t* current, ui_gestur
     app_input_cancel_gesture(ctx, current, gesture);
     if (*menu_pressed >= 0) menu_feedback(ctx, current, *menu_leaf, *menu_pressed, false, feedback);
     *menu_pressed = UI_MENU_HIT_NONE;
-    if (key != UI_KEY_2 || ctx->touch->count != 1) hold->middle_pending = false;
-    if (!*menu_open && global_keys_allowed(ctx, current) && !uses_reader_keys(current)) {
-        const app_reader_key_action_t action = app_settings_reader_key_action(key);
-        if (key == UI_KEY_2 && (global_key_action(action) ||
-                global_key_action(app_settings_reader_hold_action()) ||
-                global_key_action(app_settings_reader_double_action()))) {
-            if (ctx->touch->count == 1) {
-                hold->key = key;
-                hold->main_page = app_navigation_main_page_ready(ctx, current);
-                hold->since_ms = ctx->now_ms;
-                hold->global_middle = true;
-            }
+    if (ctx->touch->count != 1) { panel_key_cancel(hold); return; }
+    bool allowed = !*menu_open && global_keys_allowed(ctx, current);
+    if (!allowed) hold->pending.active = false;
+    if (hold->pending.active && (hold->pending.key != (unsigned)key ||
+        ctx->now_ms - hold->pending.released_ms > KEY_DOUBLE_MS)) {
+        present_page(ctx,current,gesture,pending_single(ctx,current,&hold->pending));
+        if (ctx->request_app || ctx->request_menu || ctx->request_return) return;
+    }
+    bool reader = uses_reader_keys(current);
+    if (allowed) {
+        if (reader || mapped_gesture(key, APP_KEY_HOLD, false) || mapped_gesture(key, APP_KEY_DOUBLE, false) ||
+            (key == UI_KEY_2 && mapped_gesture(key, APP_KEY_SINGLE, false))) {
+            hold->key = key;
+            hold->reader = reader;
+            hold->mapped = true;
+            hold->main_page = app_navigation_main_page_ready(ctx, current);
+            hold->since_ms = ctx->now_ms;
             return;
         }
-        if (key != UI_KEY_2 && global_key_action(action)) {
-            present_page(ctx, current, gesture, dispatch_global_key(ctx, current, action));
+        if (mapped_gesture(key, APP_KEY_SINGLE, false)) {
+            present_page(ctx,current,gesture,dispatch_key(ctx,current,key,APP_KEY_SINGLE));
             return;
         }
     }
-    hold->middle_pending = false;
     if (current->owns_keys && !*menu_open) {
         bool main_keys = app_navigation_main_page_ready(ctx, current);
         app_redraw_t redraw = main_keys
@@ -493,24 +506,24 @@ static void panel_key_hold(app_ctx_t* ctx, const app_desc_t* current, ui_gesture
                            const app_touch_t* touch, bool menu_open, panel_key_hold_t* hold) {
     if (hold->key < 0) return;
     if ((hold->main_page && !app_navigation_main_page_ready(ctx, current)) ||
-        (hold->global_middle && (!global_keys_allowed(ctx, current) || uses_reader_keys(current))) ||
+        (hold->mapped && (!global_keys_allowed(ctx, current) || hold->reader != uses_reader_keys(current))) ||
         menu_open || ctx->request_app || ctx->request_menu || ctx->request_return || ctx->now_ms < hold->since_ms) {
         panel_key_cancel(hold);
         return;
     }
-    if (ctx->released && hold->key == UI_KEY_2 && ui_key_hit_test(ctx->touch->x, ctx->touch->y) == UI_KEY_2 &&
-        (hold->global_middle || current->defer_middle_short || app_navigation_main_page_ready(ctx, current))) {
+    if (ctx->released && ui_key_hit_test(ctx->touch->x, ctx->touch->y) == hold->key &&
+        (hold->mapped || (hold->key == UI_KEY_2 && (current->defer_middle_short || hold->main_page)))) {
         int key = hold->key;
         hold->key = -1;
         ctx->consumed = true;
         bool held = ctx->now_ms - hold->since_ms >= UI_LONG_PRESS_MS;
         app_redraw_t redraw;
-        if (hold->global_middle) {
+        if (hold->mapped) {
             if (held) {
-                hold->middle_pending = false;
-                redraw = global_middle_hold(ctx, current);
+                hold->pending.active = false;
+                redraw = dispatch_key(ctx,current,key,APP_KEY_HOLD);
             } else {
-                redraw = global_middle_release(ctx, current, hold);
+                redraw = key_release(ctx,current,&hold->pending,key);
             }
         } else {
             redraw = app_navigation_main_page_ready(ctx, current)
@@ -524,7 +537,7 @@ static void panel_key_hold(app_ctx_t* ctx, const app_desc_t* current, ui_gesture
         int key = hold->key;
         panel_key_cancel(hold);
         ctx->consumed = true;
-        present_page(ctx, current, gesture, hold->global_middle ? global_middle_hold(ctx, current)
+        present_page(ctx, current, gesture, hold->mapped ? dispatch_key(ctx,current,key,APP_KEY_HOLD)
             : app_navigation_main_page_ready(ctx, current) ? app_navigation_main_key_action(ctx, current, key, true)
             : current->on_key_long(ctx, key));
     }
@@ -609,56 +622,50 @@ static void discard_lock_input(app_ctx_t* ctx, app_touch_t* latest, bool* was_to
 }
 
 
-// AI 键统一在松手时派发；页面或覆盖层换手时丢弃旧按下状态。
-// Dispatch the AI key on release; drop pending presses across page and overlay boundaries.
+// 顶键独立采样；与盖板共用抬手判定，长按只发一次。/ Sample Up independently with shared release arbitration and one hold per press.
 #define UP_KEY_POLL_MS 30
 #define UP_KEY_DEBOUNCE_MS 30
 #define UP_KEY_LONG_MS 1000
 typedef struct {
-    int64_t poll_ms;
-    int64_t down_ms;
-    bool down;
-    bool wait_release;
-    bool reader;
-    app_reader_key_action_t action;
+    int64_t poll_ms, down_ms;
+    bool down, wait_release, reader, main_page;
+    pending_key_t pending;
 } up_key_state_t;
-
 static void up_key_cancel(up_key_state_t *state) {
     if (state->down) state->wait_release = true;
-    state->down = false;
+    state->down = state->pending.active = false;
 }
-
-static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *current, up_key_state_t *state) {
-    const bool reader = uses_reader_keys(current);
-    const app_reader_key_action_t action = app_settings_reader_up_action();
-    if (!global_keys_allowed(ctx, current) || action == APP_READER_KEY_NONE ||
-        (!reader && !global_key_action(action))) {
+static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_state_t *state) {
+    const bool reader = uses_reader_keys(app);
+    if (!global_keys_allowed(ctx,app) || (!mapped_gesture(APP_KEY_UP,APP_KEY_SINGLE,reader) &&
+        !mapped_gesture(APP_KEY_UP,APP_KEY_DOUBLE,reader) && !mapped_gesture(APP_KEY_UP,APP_KEY_HOLD,reader))) {
         up_key_cancel(state);
         return APP_REDRAW_NONE;
     }
-    if (state->reader != reader || state->action != action) up_key_cancel(state);
-    state->reader = reader;
-    state->action = action;
+    const bool main_page = app_navigation_main_page_ready(ctx, app);
+    if (state->reader != reader || state->main_page != main_page) up_key_cancel(state);
+    state->reader = reader; state->main_page = main_page;
     if (ctx->now_ms - state->poll_ms < UP_KEY_POLL_MS) return APP_REDRAW_NONE;
     state->poll_ms = ctx->now_ms;
     bool pressed = false;
-    if (board_read_up_key(&pressed) != ESP_OK) {
-        up_key_cancel(state);
-        return APP_REDRAW_NONE;
+    if (board_read_up_key(&pressed) != ESP_OK) { up_key_cancel(state); return APP_REDRAW_NONE; }
+    if (state->wait_release) { if (!pressed) state->wait_release = false; return APP_REDRAW_NONE; }
+    if (pressed && !state->down) { state->down_ms = ctx->now_ms; state->down = true; }
+    if (state->down) {
+        ctx->user_activity = true;
+        int64_t elapsed = ctx->now_ms - state->down_ms;
+        if (elapsed >= UP_KEY_LONG_MS) {
+            up_key_cancel(state); state->wait_release = pressed;
+            return mapped_gesture(APP_KEY_UP,APP_KEY_HOLD,reader) ? dispatch_key(ctx,app,APP_KEY_UP,APP_KEY_HOLD) : APP_REDRAW_NONE;
+        }
+        if (!pressed) {
+            state->down = false;
+            if (elapsed >= UP_KEY_DEBOUNCE_MS) return key_release(ctx,app,&state->pending,APP_KEY_UP);
+        }
     }
-    if (state->wait_release) {
-        if (!pressed) state->wait_release = false;
-        return APP_REDRAW_NONE;
-    }
-    if (pressed) {
-        if (!state->down) { state->down = true; state->down_ms = ctx->now_ms; }
-        return APP_REDRAW_NONE;
-    }
-    if (!state->down) return APP_REDRAW_NONE;
-    state->down = false;
-    const int64_t held = ctx->now_ms - state->down_ms;
-    if (held < UP_KEY_DEBOUNCE_MS || held >= UP_KEY_LONG_MS) return APP_REDRAW_NONE;
-    return reader ? app_book_up_key_action(ctx) : dispatch_global_key(ctx, current, action);
+    if (!pressed && state->pending.active && ctx->now_ms - state->pending.released_ms > KEY_DOUBLE_MS)
+        return pending_single(ctx,app,&state->pending);
+    return APP_REDRAW_NONE;
 }
 
 void app_loop_run(const app_loop_config_t* config) {
@@ -814,6 +821,7 @@ void app_loop_run(const app_loop_config_t* config) {
                     app_input_ingest_touch_frame(&ctx, &latest, &touch, ESP_OK, &was_touched,
                                        (int64_t)f.t_ms, &last_input_ms, &pressed, &released);
                     // 缺帧后的抬手不能提交连续调节。/ A lift after a sample gap must not commit a continuous adjustment.
+                    if (f.interrupted) panel_key_cancel(&key_hold);
                     if (f.interrupted && gesture.captured_drag)
                         app_input_cancel_gesture(&ctx, current, &gesture);
                     // 快捷层与电源弹窗都按帧回放：只在排空后喂最后一帧会丢掉按下沿，
@@ -928,6 +936,7 @@ void app_loop_run(const app_loop_config_t* config) {
             }
             app_input_ingest_touch_frame(&ctx, &latest, &touch, err, &was_touched,
                                frame_ms, &last_input_ms, &pressed, &released);
+            if (sample_interrupted) panel_key_cancel(&key_hold);
             if (sample_interrupted && gesture.captured_drag)
                 app_input_cancel_gesture(&ctx, current, &gesture);
             // 单指按下沿给一记短震；回放帧不重复，多点、读错与读卡模式不震。
@@ -960,6 +969,7 @@ void app_loop_run(const app_loop_config_t* config) {
             bool media_changed;
             TD_TIME("media_poll", media_changed = app_media_poll(&ctx, current, &media_mounted, &media_invalidated));
             if (media_changed) {
+                up_key_cancel(&up_key);
                 power_dialog_open = false;
                 ui_power_dialog_reset(&power_dialog, touch.touched);
                 app_quick_layer_reset();
@@ -1242,6 +1252,7 @@ void app_loop_run(const app_loop_config_t* config) {
             bool font_ready;
             TD_TIME("font_retry", font_ready = app_media_retry_font(!media_invalidated));
             if (font_ready) {
+                up_key_cancel(&up_key);
                 panel_key_cancel(&key_hold);
                 app_input_cancel_gesture(&ctx, current, &gesture);
                 ctx.consumed = true;
@@ -1290,14 +1301,10 @@ void app_loop_run(const app_loop_config_t* config) {
             !ctx.request_app && !ctx.request_menu && !ctx.request_return;
         if (!shortcuts_uncovered) {
             up_key_cancel(&up_key);
-            key_hold.middle_pending = false;
+            key_hold.pending.active = false;
         } else {
-            if (key_hold.middle_pending && !touch.touched &&
-                ctx.now_ms - key_hold.middle_ms > GLOBAL_MIDDLE_DOUBLE_MS) {
-                key_hold.middle_pending = false;
-                if (global_keys_allowed(&ctx, current) && !uses_reader_keys(current))
-                    present_page(&ctx, current, &gesture, global_middle_single(&ctx, current));
-            }
+            if (key_hold.pending.active && !touch.touched && ctx.now_ms - key_hold.pending.released_ms > KEY_DOUBLE_MS)
+                present_page(&ctx, current, &gesture, pending_single(&ctx, current, &key_hold.pending));
             if (!ctx.request_app && !ctx.request_menu && !ctx.request_return) {
                 const app_redraw_t redraw = up_key_tick(&ctx, current, &up_key);
                 if (redraw != APP_REDRAW_NONE) present_page(&ctx, current, &gesture, redraw);

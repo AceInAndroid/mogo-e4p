@@ -345,6 +345,11 @@ static bool s_reader_statusbar = true;
 static bool s_reader_hide_images;
 static bool s_reader_hold_refresh;
 static const char *s_reader_key_names[] = {"rd_key_l", "rd_key_m", "rd_key_r"};
+// 保留原六项 NVS 名称；仅新手势使用新键。/ Preserve the six original NVS slots; only new gestures use new keys.
+static const char *const s_extra_names[] = {"rd_l_double", "rd_l_hold", "rd_r_double", "rd_r_hold", "rd_u_double", "rd_u_hold"};
+#define EXTRA_KEYS 6
+#define EXTRA_DEFAULTS {APP_READER_KEY_NONE, APP_READER_KEY_NONE, APP_READER_KEY_NONE, APP_READER_KEY_NONE, APP_READER_KEY_NONE, APP_READER_KEY_NONE}
+static uint8_t s_extra_keys[EXTRA_KEYS] = EXTRA_DEFAULTS;
 static uint8_t s_reader_hold_action = APP_READER_KEY_HOME;
 static uint8_t s_reader_double_action = APP_READER_KEY_NONE;
 static uint8_t s_reader_up_action = APP_READER_KEY_NONE;
@@ -766,11 +771,8 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_HOLD_REFRESH, &hold_refresh) == ESP_OK) s_reader_hold_refresh = hold_refresh == 1;
     for (unsigned i = 0; i < 3; ++i) {
         uint8_t value;
-        // 短按仍不接受「不操作」；前光、触摸和逐层返回使用较新的编号。
-        // Short presses still reject "no action"; frontlight, touch and one-level Back use newer IDs.
         if (nvs_get_u8(h, s_reader_key_names[i], &value) == ESP_OK &&
-            (value < APP_READER_KEY_NONE || value == APP_READER_KEY_FRONTLIGHT || value == APP_READER_KEY_TOUCH ||
-             value == APP_READER_KEY_BACK))
+            value < APP_READER_KEY_COUNT && value != APP_READER_KEY_LEGACY_BACK)
             s_reader_keys[i] = reader_action_migrate(value);
     }
     uint8_t hold_action = APP_READER_KEY_HOME;
@@ -785,6 +787,11 @@ void app_settings_init(void) {
     s_reader_up_action = nvs_get_u8(h, NVS_KEY_UP_ACTION, &up_action) == ESP_OK &&
             up_action < APP_READER_KEY_COUNT && up_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(up_action) : APP_READER_KEY_NONE;
+    for (unsigned i = 0; i < EXTRA_KEYS; ++i) {
+        uint8_t value;
+        s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK && value < APP_READER_KEY_COUNT &&
+            value != APP_READER_KEY_LEGACY_BACK && value != APP_READER_KEY_LEGACY_FULLSCREEN ? value : APP_READER_KEY_NONE;
+    }
     uint8_t touch_disabled = 0;
     s_reader_touch_disabled = nvs_get_u8(h, NVS_KEY_TOUCH_DISABLED, &touch_disabled) == ESP_OK &&
         touch_disabled == 1 && app_settings_reader_touch_toggle_bound();
@@ -1524,13 +1531,13 @@ void app_settings_set_reader_shake_turn(bool on) {
 }
 bool app_settings_reader_statusbar(void) { return s_reader_statusbar; }
 bool app_settings_reader_touch_disabled(void) { return s_reader_touch_disabled; }
-static bool reader_touch_binding(const uint8_t keys[3], uint8_t hold, uint8_t double_action, uint8_t up) {
-    return keys[0] == APP_READER_KEY_TOUCH || keys[1] == APP_READER_KEY_TOUCH ||
+static bool reader_touch_binding(const uint8_t keys[3], uint8_t hold, uint8_t double_action, uint8_t up, const uint8_t extra[EXTRA_KEYS]) {
+    return memchr(extra, APP_READER_KEY_TOUCH, EXTRA_KEYS) != NULL || keys[0] == APP_READER_KEY_TOUCH || keys[1] == APP_READER_KEY_TOUCH ||
         keys[2] == APP_READER_KEY_TOUCH || hold == APP_READER_KEY_TOUCH ||
         double_action == APP_READER_KEY_TOUCH || up == APP_READER_KEY_TOUCH;
 }
 bool app_settings_reader_touch_toggle_bound(void) {
-    return reader_touch_binding(s_reader_keys, s_reader_hold_action, s_reader_double_action, s_reader_up_action);
+    return reader_touch_binding(s_reader_keys, s_reader_hold_action, s_reader_double_action, s_reader_up_action, s_extra_keys);
 }
 bool app_settings_set_reader_touch_disabled(bool on) {
     if (on && !app_settings_reader_touch_toggle_bound()) return false;
@@ -1588,62 +1595,64 @@ bool app_settings_ble_turner(void) { return s_ble_turner; }
 app_reader_key_action_t app_settings_reader_key_action(unsigned key) {
     return key < 3 ? (app_reader_key_action_t)s_reader_keys[key] : APP_READER_KEY_NONE;
 }
-bool app_settings_reader_key_action_allowed(unsigned key, app_reader_key_action_t action) {
-    if (key >= 6 || action < 0 || action >= APP_READER_KEY_COUNT ||
-        action == APP_READER_KEY_LEGACY_FULLSCREEN || action == APP_READER_KEY_LEGACY_BACK) return false;
-    if (!s_reader_touch_disabled) return true;
-    uint8_t keys[3];
-    memcpy(keys, s_reader_keys, sizeof(keys));
-    if (key < 3) keys[key] = action;
-    return reader_touch_binding(keys, key == 3 ? action : s_reader_hold_action,
-        key == 4 ? action : s_reader_double_action, key == 5 ? action : s_reader_up_action);
+// 存储槽 0–5 保持旧 ABI；UI 与路由均使用键号和手势。/ Slots 0–5 retain the legacy ABI; UI and routing use key + gesture.
+static unsigned binding_slot(unsigned key, app_key_gesture_t gesture) {
+    static const uint8_t slots[4][APP_KEY_GESTURES] = {{0,6,7}, {1,4,3}, {2,8,9}, {5,10,11}};
+    return key < 4 && (unsigned)gesture < APP_KEY_GESTURES ? slots[key][gesture] : 12;
+}
+static uint8_t *binding_value(unsigned slot) {
+    if (slot < 3) return &s_reader_keys[slot];
+    if (slot == 3) return &s_reader_hold_action;
+    if (slot == 4) return &s_reader_double_action;
+    if (slot == 5) return &s_reader_up_action;
+    return &s_extra_keys[slot - 6];
+}
+app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t gesture) {
+    unsigned slot = binding_slot(key, gesture);
+    return slot < 12 ? *binding_value(slot) : APP_READER_KEY_NONE;
+}
+static bool binding_allowed(unsigned slot, app_reader_key_action_t action) {
+    if (slot >= 12 || (unsigned)action >= APP_READER_KEY_COUNT || action == APP_READER_KEY_LEGACY_FULLSCREEN ||
+        action == APP_READER_KEY_LEGACY_BACK) return false;
+    if (!s_reader_touch_disabled || action == APP_READER_KEY_TOUCH) return true;
+    for (unsigned i = 0; i < 12; ++i) if (i != slot && *binding_value(i) == APP_READER_KEY_TOUCH) return true;
+    return false;
+}
+bool app_settings_reader_key_action_allowed(unsigned slot, app_reader_key_action_t action) {
+    return slot < 6 && binding_allowed(slot, action);
+}
+bool app_settings_key_binding_allowed(unsigned key, app_key_gesture_t gesture, app_reader_key_action_t action) {
+    return binding_allowed(binding_slot(key, gesture), action);
+}
+bool app_settings_set_key_binding(unsigned key, app_key_gesture_t gesture, app_reader_key_action_t action) {
+    unsigned slot = binding_slot(key, gesture);
+    if (!binding_allowed(slot, action)) return false;
+    uint8_t *value = binding_value(slot);
+    if (*value == action) return true;
+    const char *name = slot < 3 ? s_reader_key_names[slot] : slot == 3 ? NVS_KEY_HOLD_ACTION :
+        slot == 4 ? NVS_KEY_DOUBLE_ACTION : slot == 5 ? NVS_KEY_UP_ACTION : s_extra_names[slot-6];
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, name, action);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err == ESP_OK) *value = action;
+    return err == ESP_OK;
 }
 bool app_settings_set_reader_key_action(unsigned key, app_reader_key_action_t action) {
-    if (key >= 3 || !app_settings_reader_key_action_allowed(key, action)) return false;
-    if (s_reader_keys[key] == action) return true;
-    nvs_handle_t h;
-    if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, s_reader_key_names[key], action);
-    if (err == ESP_OK) err = nvs_commit(h);
-    settings_write_close(h);
-    if (err == ESP_OK) s_reader_keys[key] = action;
-    return err == ESP_OK;
+    return key < 3 && app_settings_set_key_binding(key, APP_KEY_SINGLE, action);
 }
-app_reader_key_action_t app_settings_reader_hold_action(void) { return (app_reader_key_action_t)s_reader_hold_action; }
+app_reader_key_action_t app_settings_reader_hold_action(void) { return s_reader_hold_action; }
 bool app_settings_set_reader_hold_action(app_reader_key_action_t action) {
-    if (!app_settings_reader_key_action_allowed(3, action)) return false;
-    if (s_reader_hold_action == action) return true;
-    nvs_handle_t h;
-    if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_HOLD_ACTION, action);
-    if (err == ESP_OK) err = nvs_commit(h);
-    settings_write_close(h);
-    if (err == ESP_OK) s_reader_hold_action = action;
-    return err == ESP_OK;
+    return app_settings_set_key_binding(1, APP_KEY_HOLD, action);
 }
-app_reader_key_action_t app_settings_reader_double_action(void) { return (app_reader_key_action_t)s_reader_double_action; }
+app_reader_key_action_t app_settings_reader_double_action(void) { return s_reader_double_action; }
 bool app_settings_set_reader_double_action(app_reader_key_action_t action) {
-    if (!app_settings_reader_key_action_allowed(4, action)) return false;
-    if (s_reader_double_action == action) return true;
-    nvs_handle_t h;
-    if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_DOUBLE_ACTION, action);
-    if (err == ESP_OK) err = nvs_commit(h);
-    settings_write_close(h);
-    if (err == ESP_OK) s_reader_double_action = action;
-    return err == ESP_OK;
+    return app_settings_set_key_binding(1, APP_KEY_DOUBLE, action);
 }
-app_reader_key_action_t app_settings_reader_up_action(void) { return (app_reader_key_action_t)s_reader_up_action; }
+app_reader_key_action_t app_settings_reader_up_action(void) { return s_reader_up_action; }
 bool app_settings_set_reader_up_action(app_reader_key_action_t action) {
-    if (!app_settings_reader_key_action_allowed(5, action)) return false;
-    if (s_reader_up_action == action) return true;
-    nvs_handle_t h;
-    if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_UP_ACTION, action);
-    if (err == ESP_OK) err = nvs_commit(h);
-    settings_write_close(h);
-    if (err == ESP_OK) s_reader_up_action = action;
-    return err == ESP_OK;
+    return app_settings_set_key_binding(APP_KEY_UP, APP_KEY_SINGLE, action);
 }
 void app_settings_set_reader_key_preset(unsigned preset) {
     static const uint8_t values[2][3] = {
@@ -1653,7 +1662,7 @@ void app_settings_set_reader_key_preset(unsigned preset) {
     if (preset < 1 || preset > 2) return;
     if (s_reader_touch_disabled && !reader_touch_binding(values[preset - 1],
         preset == 1 ? APP_READER_KEY_HOME : APP_READER_KEY_REFRESH,
-        s_reader_double_action, s_reader_up_action)) return;
+        s_reader_double_action, s_reader_up_action, s_extra_keys)) return;
     nvs_handle_t h;
     esp_err_t err = settings_write_open(&h);
     if (err != ESP_OK) return;
@@ -2371,7 +2380,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // o stores only folder preferences; never import legacy assignments into a folder snapshot.
     // r 追加 v53 阅读标志字节（bit0 音量键反向、bit1 静音横屏提示）。
     // r appends v53 reader flags (bit 0 volume reverse, bit 1 mute landscape notice).
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : 0;
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2566,7 +2575,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETr" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETs" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -2805,6 +2814,12 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         uint8_t reader_flags[2] = {flags, (uint8_t)~flags};
         ok = fwrite(reader_flags, 1, sizeof(reader_flags), file) == sizeof(reader_flags);
     }
+    if (ok && portable_format) {
+        for (unsigned i = 0; i < EXTRA_KEYS && ok; ++i) {
+            uint8_t pair[2] = {s_extra_keys[i], (uint8_t)~s_extra_keys[i]};
+            ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+        }
+    }
     if (ok && portable_format) ok = book_store_prepare_data() == ESP_OK &&
         app_reading_journal_backup_write(file) == ESP_OK &&
         book_folder_backup_write(file, card.identity) == ESP_OK;
@@ -2934,6 +2949,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50}
     };
     static const uint8_t key_defaults[] = {APP_READER_KEY_PREV, APP_READER_KEY_TOOLS, APP_READER_KEY_NEXT};
+    for (unsigned i = 0; i < EXTRA_KEYS; ++i) if (!strcmp(key, s_extra_names[i])) return item->u8 == APP_READER_KEY_NONE;
     for (unsigned i = 0; i < 3; ++i) if (!strcmp(key, s_reader_key_names[i])) return item->u8 == key_defaults[i];
     for (unsigned i = 0; i < 6; ++i) if (!strcmp(key, s_reader_chrome_names[i])) return item->u8 == s_reader_chrome_defaults[i];
     for (size_t i = 0; i < sizeof(defaults)/sizeof(defaults[0]); ++i)
@@ -3176,6 +3192,13 @@ esp_err_t app_settings_backup_restore(void) {
     if (ok && version >= 52) ok = fread(gestures, 1, 2, file) == 2 && gestures[0] < 6 && (gestures[0] ^ gestures[1]) == 255;
     uint8_t reader_flags[2] = {0};
     if (ok && version >= 53) ok = fread(reader_flags, 1, 2, file) == 2 && reader_flags[0] < 4 && (reader_flags[0] ^ reader_flags[1]) == 255;
+    uint8_t extra[EXTRA_KEYS] = EXTRA_DEFAULTS;
+    for (unsigned i = 0; ok && version >= 54 && i < EXTRA_KEYS; ++i) {
+        uint8_t pair[2];
+        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && pair[0] < APP_READER_KEY_COUNT &&
+            pair[0] != APP_READER_KEY_LEGACY_FULLSCREEN && pair[0] != APP_READER_KEY_LEGACY_BACK;
+        if (ok) extra[i] = pair[0];
+    }
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3274,7 +3297,7 @@ esp_err_t app_settings_backup_restore(void) {
 #define PLAN_U8(key, value) restore_add(&plan, key, NULL, (uint8_t)(value))
 #define PLAN_STR(key, value) restore_add(&plan, key, value, 0)
     bool touch_disabled = touch_lock.on && reader_touch_binding(keys.actions, hold.action,
-        double_action.action, up_action.action);
+        double_action.action, up_action.action, extra);
     err = PLAN_U8(NVS_KEY_TOUCH_DISABLED, touch_disabled ? 1 : 0);
 #define BACKUP_SET_U8(key, index) do { if (err == ESP_OK) err = PLAN_U8(key, backup.flags[index]); } while (0)
 #define BACKUP_SET_STR(key, value) do { if (err == ESP_OK) err = PLAN_STR(key, value); } while (0)
@@ -3301,6 +3324,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_CHROME_VISIBLE, visibility.header | (visibility.footer << 1));
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_READER_PROGRESS, progress_bar.on);
     if (err == ESP_OK && version >= 33) err = PLAN_U8("home_regions", regions.value);
+    for (unsigned i = 0; i < EXTRA_KEYS && err == ESP_OK; ++i) err = PLAN_U8(s_extra_names[i], extra[i]);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_UP_ACTION, up_action.action);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_FONTS, book_fonts.on);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_VERTICAL, book_vertical.on);
@@ -3490,6 +3514,7 @@ esp_err_t app_settings_backup_restore(void) {
     s_reader_volume_turn = volume.on != 0;
     s_reader_shake_turn = shake.on != 0;
     s_reader_touch_disabled = touch_disabled;
+    memcpy(s_extra_keys, extra, sizeof(extra));
     s_reader_up_action = up_action.action;
     s_reader_statusbar = f[BK_IMMERSIVE] == 0;
     s_book_title_style = title_style.style;

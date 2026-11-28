@@ -103,7 +103,10 @@ static bool transfer_returns;
 bool app_book_reader_body_visible(void) {return reader_body;}
 bool app_book_reader_keys_active(void) {return reader_body;}
 static int reader_up_presses;
-app_redraw_t app_book_up_key_action(app_ctx_t *ctx) { (void)ctx; ++reader_up_presses; return APP_REDRAW_NONE; }
+static unsigned gestures_seen[4][3];
+app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
+    (void)ctx; ++gestures_seen[key][gesture]; if (key == APP_KEY_UP) ++reader_up_presses; return APP_REDRAW_NONE;
+}
 bool app_book_resume_context(char *p,size_t c) {
     if (!reader_resume_ok || !p || strlen(reader_resume_path) >= c) return false;
     memcpy(p, reader_resume_path, strlen(reader_resume_path) + 1);
@@ -422,6 +425,12 @@ app_reader_key_action_t app_settings_reader_key_action(unsigned key) {return key
 app_reader_key_action_t app_settings_reader_hold_action(void) {return key_hold_action;}
 app_reader_key_action_t app_settings_reader_double_action(void) {return key_double_action;}
 app_reader_key_action_t app_settings_reader_up_action(void) {return up_key_action;}
+static app_reader_key_action_t extras[4][2];
+app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t gesture) {
+    if (gesture == APP_KEY_SINGLE) return key == APP_KEY_UP ? up_key_action : key_actions[key];
+    if (key == UI_KEY_2) return gesture == APP_KEY_DOUBLE ? key_double_action : key_hold_action;
+    return extras[key][gesture-1];
+}
 esp_err_t board_read_up_key(bool* pressed) {*pressed=up_key_steps[step];return ESP_OK;}
 app_shutdown_style_t app_settings_shutdown_style(void) {return light_only_shutdown ? APP_SHUTDOWN_LIGHT : staged_shutdown ? APP_SHUTDOWN_STAGED : APP_SHUTDOWN_FULL;}
 bool ttf_font_path_is_builtin(const char*p) {(void)p;return !font_due&&!saved_sd_font;}
@@ -527,6 +536,8 @@ static void reset(void) {
     for (unsigned i = 0; i < 3; ++i) key_actions[i] = APP_READER_KEY_NONE;
     key_hold_action = key_double_action = up_key_action = APP_READER_KEY_NONE;
     reader_up_presses = 0;
+    memset(gestures_seen,0,sizeof(gestures_seen));
+    for (unsigned k=0;k<4;++k) extras[k][0]=extras[k][1]=APP_READER_KEY_NONE;
     memset(up_key_steps,0,sizeof(up_key_steps));
     main_fast=main_water=false;shelf_exit_arms=0;idle_minutes=0;idle_locks=before_locks=lock_feedback_calls=lock_badges=wake_clean_requests=0;feedback_enabled=false;online_busy=false;
     nav_arms=nav_draws=nav_full_arms=nav_area_draws=0;nav_armed=NULL;
@@ -1470,6 +1481,42 @@ int main(void) {
         up_key_action=APP_READER_KEY_REFRESH;up_key_steps[3]=true;
         for(unsigned i=0;i<7;++i)add(0,0,0,0);
         run();assert(fulls==2-(int)reader&&reader_up_presses==(int)reader);
+    }
+    // 四键逐一验证抬手、双击抑制和长按只执行一次。/ Exercise release, double suppression and one-shot holds on every key.
+    for (unsigned k=0;k<4;++k) for (unsigned g=0;g<3;++g) {
+        reset(); start_book=reader_body=true; time_step=100000;
+        key_double_action=key_hold_action=up_key_action=APP_READER_KEY_REFRESH;
+        extras[k][0]=extras[k][1]=APP_READER_KEY_REFRESH;
+        for (int frame=0;frame<22;++frame) {
+            bool down=frame==2 || (g==APP_KEY_DOUBLE && frame==4) || (g==APP_KEY_HOLD && frame>=2 && frame<=15);
+            if (k==APP_KEY_UP) up_key_steps[frame+1]=down;
+            add(down&&k!=APP_KEY_UP ? k*160+80 : 0,down&&k!=APP_KEY_UP ? 1500 : 0,down&&k!=APP_KEY_UP,0);
+        }
+        run();
+        for (unsigned which=0;which<3;++which) assert(gestures_seen[k][which]==(which==g));
+    }
+    // 换键不构成双击；采样中断后的抬手也不能提交短按或长按。
+    // Taps on distinct keys never pair; an interrupted release commits neither tap nor hold.
+    for (int interrupted=0;interrupted<2;++interrupted) {
+        reset(); start_book=reader_body=true; touch_sampler_test_enable(true); time_step=100000;
+        extras[0][0]=extras[2][0]=APP_READER_KEY_REFRESH;
+        touch_sampler_test_push(100,80,1500,1);
+        touch_sampler_test_push_frame(140,0,0,0,interrupted);
+        touch_sampler_test_push(180,400,1500,1); touch_sampler_test_push(220,0,0,0);
+        for (int i=0;i<9;++i) add(0,0,0,0);
+        run(); touch_sampler_test_enable(false);
+        assert(gestures_seen[0][APP_KEY_SINGLE]==(unsigned)!interrupted && gestures_seen[2][APP_KEY_SINGLE]==1);
+        assert(!gestures_seen[0][APP_KEY_DOUBLE] && !gestures_seen[2][APP_KEY_DOUBLE]);
+    }
+    for (unsigned k=0;k<4;++k) if (k!=UI_KEY_2) for (unsigned g=APP_KEY_DOUBLE;g<=APP_KEY_HOLD;++g) {
+        reset(); first.owns_keys=true; fl_ready=true; time_step=100000;
+        extras[k][g-1]=APP_READER_KEY_FRONTLIGHT;
+        for (int frame=0;frame<20;++frame) {
+            bool down=frame==2 || (g==APP_KEY_DOUBLE && frame==4) || (g==APP_KEY_HOLD && frame>=2 && frame<=14);
+            if (k==APP_KEY_UP) up_key_steps[frame+1]=down;
+            add(down&&k!=APP_KEY_UP?k*160+80:0, down&&k!=APP_KEY_UP?1500:0, down&&k!=APP_KEY_UP,0);
+        }
+        run(); assert(fl_applies==1 && !keys[UI_KEY_1] && !keys[UI_KEY_3]);
     }
     reset();first.holds_pmu=true;time_step=100000;
     up_key_action=APP_READER_KEY_REFRESH;up_key_steps[3]=true;

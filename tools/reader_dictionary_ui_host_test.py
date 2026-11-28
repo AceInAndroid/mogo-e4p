@@ -37,7 +37,6 @@ uint32_t book_layout_generation(void){return generation;}
 static void reader_dictionary_cancel(void){++cancels;pending=false;}
 static bool reader_dictionary_start(book_dictionary_kind_t kind,const char *q){assert(kind==s_dictionary_view.kind&&q&&*q);++queries;pending=true;return true;}
 static bool reader_dictionary_poll(book_dictionary_result_t *r){if(!ready)return false;ready=false;pending=false;r->status=BOOK_DICTIONARY_OK;return true;}
-static void middle_pending_clear(void){}
 static void invalidate_prep(void){}
 static void lock_draw(void){}
 static void unlock_draw(void){}

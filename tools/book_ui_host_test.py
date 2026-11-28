@@ -289,11 +289,6 @@ static int s_toc_jump_percent;
 static void toc_jump_update_preview(void){}
 typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE} reader_panel_t;
 static reader_panel_t s_reader_panel;
-#define READER_MIDDLE_DOUBLE_MS 340
-static bool s_middle_pending;
-static uint8_t s_middle_pending_action;
-static int64_t s_middle_pending_ms;
-static void middle_pending_clear(void) { s_middle_pending = false; }
 static int s_reader_slider=-1;
 static bool s_reader_tools_toggle;
 static int s_reader_preview_px,s_reader_preview_margin[MARGIN_COUNT],s_reader_preview_line,s_reader_preview_para,s_reader_preview_tracking;
@@ -527,9 +522,7 @@ static app_reader_key_action_t test_keys[3]={APP_READER_KEY_PREV,APP_READER_KEY_
 static app_reader_key_action_t test_hold_action=APP_READER_KEY_REFRESH;
 static unsigned touch_toggles;
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;++touch_toggles;return APP_REDRAW_PAGE;}
-static app_reader_key_action_t test_double_action=APP_READER_KEY_NONE;
 static app_reader_key_action_t app_settings_reader_hold_action(void){return test_hold_action;}
-static app_reader_key_action_t app_settings_reader_double_action(void){return test_double_action;}
 static app_reader_key_action_t app_settings_reader_key_action(unsigned key){return test_keys[key];}
 static bool test_frontlight_on,test_frontlight_ready=true;
 static int test_frontlight_applies;
@@ -572,7 +565,7 @@ unit += f'#include "{source.parents[1] / "assets/shelf_notepad_roll.h"}"\n'
 unit += "enum { PAPER_X" + notepad.read_text().split("enum { PAPER_X", 1)[1].split(";", 1)[0] + ";\n"
 unit += function("ui_notepad_row", notepad)
 for name in ("inline_ink_gray", "reader_margin_level", "reader_margin_value", "slider_index", "reader_margin_input", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
-             "pending_find", "pending_reserve", "pending_restore", "pending_discard", "pending_mark_latest", "pending_drop_invalidated", "pending_flush", "reader_page_offset", "save_progress", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "middle_short_press", "middle_pending_tick", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "on_enter", "book_on_exit"):
+             "pending_find", "pending_reserve", "pending_restore", "pending_discard", "pending_mark_latest", "pending_drop_invalidated", "pending_flush", "reader_page_offset", "save_progress", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "on_enter", "book_on_exit"):
     fragment = function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
 unit += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", source.read_text(), re.M).group(0) + "\n"
@@ -649,7 +642,7 @@ static void test_idle_progress(void) {
     touch.touched=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);touch.touched=false;
     ctx.released=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);ctx.released=false;
     ctx.request_return=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);ctx.request_return=false;
-    s_middle_pending=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);s_middle_pending=false;
+    ctx.pressed=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);ctx.pressed=false;
     test_usb_active=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);test_usb_active=false;
     s_reader_panel=READER_PANEL_TOOLS;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);s_reader_panel=READER_PANEL_NONE;
     s_dictionary_view.open=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);s_dictionary_view.open=false;
@@ -1240,23 +1233,7 @@ int main(void) {
     s_reader_panel=READER_PANEL_NONE;
     assert(on_key(&ctx,UI_KEY_3)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_TOOLS);
     assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_FULL && s_reader_panel==READER_PANEL_NONE);
-    // 中键双击：绑定后第一次单击挂起，窗口内第二次触发双击；超时补发单击，长按吃掉挂起。
-    // Middle double press: the first click is held, a second inside the window fires the double,
-    // an expired click is replayed by the tick, and a hold drops the held click.
-    test_keys[1]=APP_READER_KEY_TOOLS;test_double_action=APP_READER_KEY_REFRESH;
-    s_reader_panel=READER_PANEL_NONE;
-    ctx.now_ms=1000;assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_NONE);
-    ctx.now_ms=1200;assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_FULL&&s_reader_panel==READER_PANEL_NONE);
-    ctx.now_ms=2000;s_reader_panel=READER_PANEL_NONE;
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_NONE);
-    ctx.now_ms=2400;assert(middle_pending_tick(&ctx)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_TOOLS);
-    ctx.now_ms=3000;s_reader_panel=READER_PANEL_NONE;
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_NONE);
-    test_hold_action=APP_READER_KEY_HOME;s_reader_return_home=true;test_nav_target=-1;
-    assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_NONE&&test_nav_target==0);
-    assert(middle_pending_tick(&ctx)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_NONE);
-    s_reader_return_home=false;
-    test_double_action=APP_READER_KEY_NONE;test_keys[1]=APP_READER_KEY_TOOLS;
+    // 时间判定由 loop 套件覆盖；页面接收已经判定的动作。/ The loop suite checks timing; the page receives resolved actions.
     // 单动作语义：HOME 跟随来路标志。这里验证按键映射生效，置位标志再回首页。
     // Single-action semantics: HOME follows the origin flag. Set it so the mapping goes home.
     s_reader_return_home=true;test_nav_target=-1;
@@ -1266,15 +1243,13 @@ int main(void) {
     assert(reader_key_action(&ctx,APP_READER_KEY_REFRESH)==APP_REDRAW_FULL);
     // 触摸开关沿真实三键短按、长按和双击入口分发，恢复逻辑由专项回归覆盖。
     // Route touch toggles through real short/hold/double callbacks; dedicated tests cover recovery.
-    s_reader_panel=READER_PANEL_NONE;test_double_action=APP_READER_KEY_NONE;
+    s_reader_panel=READER_PANEL_NONE;
     for(int key=UI_KEY_1;key<=UI_KEY_3;++key){
         test_keys[key-UI_KEY_1]=APP_READER_KEY_TOUCH;
         assert(on_key(&ctx,key)==APP_REDRAW_PAGE);
     }
     test_hold_action=APP_READER_KEY_TOUCH;assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_PAGE);
-    test_double_action=APP_READER_KEY_TOUCH;test_keys[1]=APP_READER_KEY_NONE;ctx.now_ms=10000;
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_NONE);ctx.now_ms+=100;
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&touch_toggles==5);
+    assert(reader_key_action(&ctx,APP_READER_KEY_TOUCH)==APP_REDRAW_PAGE&&touch_toggles==5);
     free(s_shelf);book_shelf_categories_dispose(&s_shelf_categories);book_shelf_categories_dispose(&s_scan_categories);
     while(s_pending)pending_discard(s_pending->path);
     for(int i=0;i<65;i++){char path[340];snprintf(path,sizeof(path),"%s/book%03d.txt",test_roots[0].path,i);unlink(path);}rmdir(test_roots[0].path);

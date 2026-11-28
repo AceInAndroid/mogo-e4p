@@ -352,6 +352,19 @@ app_reader_key_action_t app_settings_reader_tap_action(unsigned cell);
 bool app_settings_reader_tap_action_valid(app_reader_key_action_t action);
 /// 模式与九格一起原子保存；失败不改变当前配置。/ Atomically persist the mode and all nine cells, retaining the current configuration on failure.
 bool app_settings_set_reader_tap_config(app_reader_tap_mode_t mode, const uint8_t actions[APP_READER_TAP_CELLS]);
+typedef enum {
+    APP_KEY_SINGLE, ///< 单击 / Single press
+    APP_KEY_DOUBLE, ///< 双击 / Double press
+    APP_KEY_HOLD,   ///< 长按 / Hold
+    APP_KEY_GESTURES
+} app_key_gesture_t;
+#define APP_KEY_UP 3
+/// 四键按左、中、右、上编号；手势互不覆盖。/ Bind gestures independently on Left, Middle, Right and Up.
+app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t gesture);
+/// 保存成功才更新映射。/ Publish a binding only after a successful commit.
+bool app_settings_set_key_binding(unsigned key, app_key_gesture_t gesture, app_reader_key_action_t action);
+/// 禁触时保留至少一个恢复绑定。/ Keep at least one recovery binding while touch is disabled.
+bool app_settings_key_binding_allowed(unsigned key, app_key_gesture_t gesture, app_reader_key_action_t action);
 /// 三个短按功能，0/1/2对应左/中/右；长按独立配置。/ Short actions indexed left/middle/right, with a separate hold action.
 app_reader_key_action_t app_settings_reader_key_action(unsigned key);
 /// 验证范围，关闭触摸期间不得移除最后一个恢复绑定；3为中键长按，4为中键双击，5为上键单击。

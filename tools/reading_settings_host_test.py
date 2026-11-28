@@ -20,8 +20,8 @@ typedef struct {unsigned chapter,page,offset;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {READER_PANEL_NONE,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TURN_SETTINGS,READER_PANEL_KEY_SETTINGS,READER_PANEL_CHROME_SETTINGS,READER_PANEL_TOOLS};
 static int s_reader_panel, s_turns, invalidates, toggles[4], full_pages = 10, effect;
-static int s_key_scroll,s_chrome_scroll;
-static bool s_key_drag,s_chrome_drag;
+static int s_key_tab=3,s_chrome_scroll;
+static bool s_chrome_drag;
 static char s_chrome_error[64];
 static bool ui_rect_hit(EpdRect r,unsigned x,unsigned y){return x>=(unsigned)r.x&&x<(unsigned)(r.x+r.width)&&y>=(unsigned)r.y&&y<(unsigned)(r.y+r.height);}
 static unsigned app_settings_reader_full_pages(void){return full_pages;}
@@ -52,7 +52,7 @@ int main(void){
     assert(touch.width==612&&keys.y>mode.y&&keys.x==mode.x);
     assert(reading_settings_action(&ctx,touch.x,touch.y)==APP_REDRAW_PAGE&&touch_toggles==1);
     reading_settings_action(&ctx,mode.x,mode.y);assert(s_reader_panel==READER_PANEL_TURN_SETTINGS);
-    reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_key_scroll&&!s_key_drag);
+    reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_key_tab);
     s_reader_settings_group=UI_READER_SETTINGS_PAGE;
     EpdRect chrome=reading_setting_rect(7);s_chrome_scroll=100;s_chrome_drag=true;s_chrome_error[0]='x';
     reading_settings_action(&ctx,chrome.x,chrome.y);
