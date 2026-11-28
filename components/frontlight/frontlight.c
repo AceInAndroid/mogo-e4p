@@ -5,14 +5,15 @@
  * 中文：前光双路 PWM 实现。色温只改变两路权重，亮度是较强一路的目标占空比；
  * 50% 即原厂「冷暖同开」，因此向中间调色温时总输出会上升；各通道受 PWM 满量程
  * 的 15% 上限限制。优先使用 11 位分辨率（失败回退 10 位）以细化低亮度渐变，
- * 开机与唤醒通过定时器异步渐亮，锁屏与关机前同步渐暗至全灭。
+ * 手动开关异步复用开机/唤醒的渐亮和锁屏/关机的渐暗曲线；休眠前仍等到全灭。
  *
  * English: Dual-channel frontlight implementation. CCT only redistributes the two
  * channel weights while brightness is the stronger channel's target duty; 50% is
  * the vendor's "both on" state, so total output rises toward the middle. That duty
  * is then scaled by the output ceiling of 15% of full-scale PWM duty. Prefers
  * 11-bit PWM resolution (falling back to 10-bit) for finer low-level fades,
- * ramping up asynchronously on boot/wake and fading down before sleep/power-off.
+ * sharing the boot/wake and lock/power-off curves with asynchronous manual toggles.
+ * Sleep still waits for darkness.
  *
  * 冻结：不写 EPD 电源、VCOM 或面板时序；只用 LEDC。
  * Frozen: never touch EPD power, VCOM or panel timing; LEDC only.
@@ -130,12 +131,7 @@ static uint32_t scale_duty(uint32_t duty_max, uint8_t brightness, uint32_t weigh
                 FRONTLIGHT_OUTPUT_CEILING_PERCENT + 500000u) / 1000000u;
 }
 
-static void target_duties_locked(uint32_t* warm, uint32_t* cool) {
-    if (!s_frontlight.on || s_frontlight.suspended) {
-        *warm = 0u;
-        *cool = 0u;
-        return;
-    }
+static void lit_duties_locked(uint32_t* warm, uint32_t* cool) {
     uint32_t warm_weight = 0u, cool_weight = 0u;
     cct_weights(s_frontlight.cct, &warm_weight, &cool_weight);
     *warm = scale_duty(s_frontlight.duty_max, s_frontlight.brightness, warm_weight);
@@ -207,7 +203,7 @@ static esp_err_t write_hw_duty_locked(uint32_t warm, uint32_t cool, bool force) 
 static esp_err_t write_output_locked(bool force) {
     if (!s_frontlight.ready) return ESP_ERR_INVALID_STATE;
     uint32_t warm = 0u, cool = 0u;
-    target_duties_locked(&warm, &cool);
+    if (s_frontlight.on && !s_frontlight.suspended) lit_duties_locked(&warm, &cool);
     return write_hw_duty_locked(warm, cool, force);
 }
 
@@ -232,17 +228,23 @@ static void on_fade_timer(void* arg) {
         unlock_state();
         return;
     }
-    const uint32_t scale = frontlight_fade_curve_q15(elapsed_us, s_frontlight.fade_duration_us, true);
-    const uint32_t warm = frontlight_fade_eval(s_frontlight.fade_from_warm, s_frontlight.fade_to_warm, scale, true);
-    const uint32_t cool = frontlight_fade_eval(s_frontlight.fade_from_cool, s_frontlight.fade_to_cool, scale, true);
+    const bool rising = s_frontlight.fade_to_warm != 0u || s_frontlight.fade_to_cool != 0u;
+    const uint32_t scale = frontlight_fade_curve_q15(elapsed_us, s_frontlight.fade_duration_us, rising);
+    const uint32_t warm = frontlight_fade_eval(s_frontlight.fade_from_warm, s_frontlight.fade_to_warm, scale, rising);
+    const uint32_t cool = frontlight_fade_eval(s_frontlight.fade_from_cool, s_frontlight.fade_to_cool, scale, rising);
     (void)write_hw_duty_locked(warm, cool, false);
     unlock_state();
 }
 
-static esp_err_t start_fade_in_locked(uint32_t target_warm, uint32_t target_cool) {
+static esp_err_t start_fade_locked(void) {
     stop_fade_locked();
-    if (target_warm == 0u && target_cool == 0u) {
-        return write_hw_duty_locked(0u, 0u, false);
+    uint32_t target_warm, target_cool;
+    lit_duties_locked(&target_warm, &target_cool);
+    uint32_t duration_ms = FRONTLIGHT_FADE_IN_MS;
+    if (!s_frontlight.on) {
+        duration_ms = frontlight_fade_out_duration_ms(s_frontlight.cur_warm, s_frontlight.cur_cool,
+                                                      target_warm, target_cool);
+        target_warm = target_cool = 0u;
     }
     if (s_frontlight.cur_warm == target_warm && s_frontlight.cur_cool == target_cool) {
         return ESP_OK;
@@ -255,7 +257,7 @@ static esp_err_t start_fade_in_locked(uint32_t target_warm, uint32_t target_cool
     s_frontlight.fade_to_warm = target_warm;
     s_frontlight.fade_to_cool = target_cool;
     s_frontlight.fade_start_us = esp_timer_get_time();
-    s_frontlight.fade_duration_us = (int64_t)FRONTLIGHT_FADE_IN_MS * 1000LL;
+    s_frontlight.fade_duration_us = (int64_t)duration_ms * 1000LL;
     s_frontlight.fade_active = true;
     ++s_frontlight.fade_gen;
     esp_err_t err = esp_timer_start_periodic(s_timer, (uint64_t)FRONTLIGHT_FADE_TICK_MS * 1000ULL);
@@ -388,83 +390,55 @@ bool frontlight_ready(void) {
     return ready;
 }
 
+// 开关从当前 PWM 渐变，调光跟手；重复提交和熄灯时预设档位都不打断渐变。
+// Ramp switches from live duty; sliders track immediately. Replays and edits while off leave the ramp alone.
+static esp_err_t apply_locked(bool on, uint8_t brightness, uint8_t cct, bool fade_levels) {
+    brightness = clamp_u8(brightness, FRONTLIGHT_BRIGHTNESS_MIN, FRONTLIGHT_BRIGHTNESS_MAX);
+    cct = clamp_u8(cct, FRONTLIGHT_CCT_WARM, FRONTLIGHT_CCT_COOL);
+    const bool switched = s_frontlight.on != on;
+    const bool levels_changed = brightness != s_frontlight.brightness || cct != s_frontlight.cct;
+    s_frontlight.on = on;
+    s_frontlight.brightness = brightness;
+    s_frontlight.cct = cct;
+    if (!s_frontlight.ready) return ESP_ERR_NOT_SUPPORTED;
+    if (s_frontlight.suspended) return ESP_OK;
+    if (!switched && s_frontlight.fade_active && (!on || !levels_changed)) return ESP_OK;
+    if (switched || (on && fade_levels)) return start_fade_locked();
+    stop_fade_locked();
+    return write_output_locked(false);
+}
+
 esp_err_t frontlight_apply(bool on, uint8_t brightness, uint8_t cct) {
     lock_state();
-    s_frontlight.on = on;
-    s_frontlight.brightness = clamp_u8(brightness, FRONTLIGHT_BRIGHTNESS_MIN,
-                                       FRONTLIGHT_BRIGHTNESS_MAX);
-    s_frontlight.cct = clamp_u8(cct, FRONTLIGHT_CCT_WARM, FRONTLIGHT_CCT_COOL);
-    stop_fade_locked();
-    if (!s_frontlight.ready) {
-        unlock_state();
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    const esp_err_t err = write_output_locked(false);
+    const esp_err_t err = apply_locked(on, brightness, cct, false);
     unlock_state();
     return err;
 }
 
 esp_err_t frontlight_apply_fade(bool on, uint8_t brightness, uint8_t cct) {
     lock_state();
-    s_frontlight.on = on;
-    s_frontlight.brightness = clamp_u8(brightness, FRONTLIGHT_BRIGHTNESS_MIN,
-                                       FRONTLIGHT_BRIGHTNESS_MAX);
-    s_frontlight.cct = clamp_u8(cct, FRONTLIGHT_CCT_WARM, FRONTLIGHT_CCT_COOL);
-    if (!s_frontlight.ready) {
-        stop_fade_locked();
-        unlock_state();
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    if (s_frontlight.suspended || !s_frontlight.on) {
-        stop_fade_locked();
-        const esp_err_t err = write_output_locked(false);
-        unlock_state();
-        return err;
-    }
-    uint32_t target_warm = 0u, target_cool = 0u;
-    target_duties_locked(&target_warm, &target_cool);
-    const esp_err_t err = start_fade_in_locked(target_warm, target_cool);
+    const esp_err_t err = apply_locked(on, brightness, cct, true);
     unlock_state();
     return err;
 }
 
 esp_err_t frontlight_set_on(bool on) {
     lock_state();
-    if (s_frontlight.on == on && !s_frontlight.fade_active) {
-        unlock_state();
-        return ESP_OK;
-    }
-    s_frontlight.on = on;
-    stop_fade_locked();
-    const esp_err_t err = s_frontlight.ready ? write_output_locked(false) : ESP_ERR_NOT_SUPPORTED;
+    const esp_err_t err = apply_locked(on, s_frontlight.brightness, s_frontlight.cct, false);
     unlock_state();
     return err;
 }
 
 esp_err_t frontlight_set_brightness(uint8_t percent) {
-    percent = clamp_u8(percent, FRONTLIGHT_BRIGHTNESS_MIN, FRONTLIGHT_BRIGHTNESS_MAX);
     lock_state();
-    if (s_frontlight.brightness == percent && !s_frontlight.fade_active) {
-        unlock_state();
-        return ESP_OK;
-    }
-    s_frontlight.brightness = percent;
-    stop_fade_locked();
-    const esp_err_t err = s_frontlight.ready ? write_output_locked(false) : ESP_ERR_NOT_SUPPORTED;
+    const esp_err_t err = apply_locked(s_frontlight.on, percent, s_frontlight.cct, false);
     unlock_state();
     return err;
 }
 
 esp_err_t frontlight_set_cct(uint8_t percent) {
-    percent = clamp_u8(percent, FRONTLIGHT_CCT_WARM, FRONTLIGHT_CCT_COOL);
     lock_state();
-    if (s_frontlight.cct == percent && !s_frontlight.fade_active) {
-        unlock_state();
-        return ESP_OK;
-    }
-    s_frontlight.cct = percent;
-    stop_fade_locked();
-    const esp_err_t err = s_frontlight.ready ? write_output_locked(false) : ESP_ERR_NOT_SUPPORTED;
+    const esp_err_t err = apply_locked(s_frontlight.on, s_frontlight.brightness, percent, false);
     unlock_state();
     return err;
 }
@@ -498,7 +472,7 @@ void frontlight_suspend(void) {
     }
     stop_fade_locked();
     uint32_t target_warm = 0u, target_cool = 0u;
-    target_duties_locked(&target_warm, &target_cool);
+    lit_duties_locked(&target_warm, &target_cool);
     s_frontlight.suspended_on = s_frontlight.on;
     s_frontlight.suspended = true;
     const uint32_t start_warm = s_frontlight.cur_warm;
@@ -551,8 +525,6 @@ void frontlight_resume(void) {
         unlock_state();
         return;
     }
-    uint32_t target_warm = 0u, target_cool = 0u;
-    target_duties_locked(&target_warm, &target_cool);
-    (void)start_fade_in_locked(target_warm, target_cool);
+    (void)start_fade_locked();
     unlock_state();
 }

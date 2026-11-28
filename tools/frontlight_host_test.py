@@ -339,7 +339,8 @@ int main(void) {
     assert(frontlight_init(6, 7) == ESP_OK && frontlight_ready());
     assert(s_configured_bits == 11u && s_configured_freq == 20000u);
     assert(live_warm() == 0 && live_cool() == 0);
-    assert(frontlight_apply(true, 100, 50) == ESP_OK);
+    assert(frontlight_apply(true, 100, 50) == ESP_OK && live_warm() == 0u && s_mock_timer.running);
+    step_fade_timer_ms(480u);
     assert(live_warm() == 307u && live_cool() == 307u);
     assert(frontlight_apply(true, 0, 0) == ESP_OK && frontlight_brightness() == 1u);
     assert(live_warm() == 3u && live_cool() == 0u);
@@ -354,7 +355,8 @@ int main(void) {
     s_fail_11bit = true;
     assert(frontlight_init(6, 7) == ESP_OK && frontlight_ready());
     assert(s_configured_bits == 10u && s_configured_freq == 20000u);
-    assert(frontlight_apply(true, 100, 50) == ESP_OK);
+    assert(frontlight_apply(true, 100, 50) == ESP_OK && live_warm() == 0u && s_mock_timer.running);
+    step_fade_timer_ms(480u);
     assert(live_warm() == 153u && live_cool() == 153u);
     frontlight_deinit();
 
@@ -392,6 +394,7 @@ int main(void) {
     s_trace_len = 0;
     s_delay_calls = 0;
     s_delay_ms = 0;
+    const int64_t lock_start = s_now_us;
     frontlight_suspend();
     assert(s_delay_ms == 400u && s_delay_calls == 40u);
     assert(live_warm() == 0u && live_cool() == 0u && frontlight_on());
@@ -402,6 +405,10 @@ int main(void) {
         const int diff = (int)s_trace[i].cool * 2 - (int)s_trace[i].warm;
         assert(diff >= -2 && diff <= 2);
     }
+    trace_point_t lock_curve[64];
+    const unsigned lock_points = s_trace_len;
+    assert(lock_points <= 64);
+    memcpy(lock_curve, s_trace, lock_points * sizeof(*lock_curve));
     // 休眠期间改亮度/开关仍保持物理 0 输出。
     // Duty stays physically zero on writes while suspended.
     assert(frontlight_set_brightness(80) == ESP_OK && live_warm() == 0 && live_cool() == 0);
@@ -419,7 +426,20 @@ int main(void) {
     step_fade_timer_ms(480u);
     assert(!s_mock_timer.running && live_warm() == 123u && live_cool() == 61u);
 
-    assert(frontlight_set_on(false) == ESP_OK && live_warm() == 0 && live_cool() == 0);
+    // 手动关灯不阻塞，色温和每个 PWM 采样与锁屏相同；重复提交不重启计时。
+    // Manual off does not block and reproduces every lock PWM sample; repeated submissions do not restart it.
+    const int64_t off_start = s_now_us;
+    s_trace_len = 0;
+    assert(frontlight_apply(false, 40, 25) == ESP_OK && !frontlight_on() && s_now_us == off_start);
+    assert(s_mock_timer.running && live_warm() == 123u && live_cool() == 61u);
+    step_fade_timer_ms(200u);
+    assert(frontlight_set_on(false) == ESP_OK && s_mock_timer.running);
+    step_fade_timer_ms(200u);
+    assert(!s_mock_timer.running && live_warm() == 0 && live_cool() == 0 && s_trace_len == lock_points);
+    for (unsigned i = 0; i < lock_points; ++i) {
+        assert(s_trace[i].time_us - off_start == lock_curve[i].time_us - lock_start);
+        assert(s_trace[i].warm == lock_curve[i].warm && s_trace[i].cool == lock_curve[i].cool);
+    }
     s_delay_calls = 0;
     frontlight_suspend();
     assert(s_delay_calls == 0 && live_warm() == 0 && live_cool() == 0);
@@ -451,33 +471,58 @@ int main(void) {
     frontlight_suspend();
     assert(s_delay_ms == 120u && live_warm() == 0u && live_cool() == 0u);
 
-    // 5c. 渐亮途中收到即时控制（含相同逻辑值）必须取消渐变、立即到位，且迟到定时器回调无效果。
-    // 5c. Immediate setters during fade-in (including unchanged logical values) cancel fade and ignore late timer callbacks.
+    // 5c. 实际调节打断渐亮，重复提交保持渐变；迟到的回调不能覆盖新值。
+    // 5c. Level edits interrupt a fade-in; repeated values leave it running and stale callbacks cannot override edits.
     frontlight_resume();
     step_fade_timer_ms(120u);
     assert(s_mock_timer.running && live_warm() < 307u);
     esp_timer_cb_t stale_cb = s_mock_timer.cb;
     void *stale_arg = s_mock_timer.arg;
-    assert(frontlight_set_brightness(100) == ESP_OK);
-    assert(!s_mock_timer.running && live_warm() == 307u && live_cool() == 307u);
+    assert(frontlight_set_brightness(90) == ESP_OK);
+    assert(!s_mock_timer.running && live_warm() == 276u && live_cool() == 276u);
     s_now_us += 10000LL;
     stale_cb(stale_arg);
-    assert(live_warm() == 307u && live_cool() == 307u);
+    assert(live_warm() == 276u && live_cool() == 276u);
 
     assert(frontlight_apply_fade(true, 60, 0) == ESP_OK);
     step_fade_timer_ms(100u);
     assert(s_mock_timer.running && live_warm() > 184u && live_warm() < 307u);
-    assert(frontlight_set_on(true) == ESP_OK && !s_mock_timer.running && live_warm() == 184u && live_cool() == 0u);
+    assert(frontlight_set_on(true) == ESP_OK && s_mock_timer.running);
+    step_fade_timer_ms(380u);
+    assert(!s_mock_timer.running && live_warm() == 184u && live_cool() == 0u);
 
     assert(frontlight_apply_fade(true, 60, 100) == ESP_OK);
     step_fade_timer_ms(100u);
     assert(s_mock_timer.running && live_cool() < 184u);
-    assert(frontlight_set_cct(100) == ESP_OK && !s_mock_timer.running && live_cool() == 184u);
+    assert(frontlight_set_cct(80) == ESP_OK && !s_mock_timer.running && live_cool() == 184u && live_warm() == 74u);
 
     assert(frontlight_apply_fade(true, 40, 50) == ESP_OK);
     step_fade_timer_ms(100u);
     assert(s_mock_timer.running && live_warm() < 123u);
-    assert(frontlight_apply(true, 40, 50) == ESP_OK && !s_mock_timer.running && live_warm() == 123u);
+    assert(frontlight_apply(true, 40, 50) == ESP_OK && s_mock_timer.running);
+    step_fade_timer_ms(380u);
+    assert(!s_mock_timer.running && live_warm() == 123u);
+
+    // 连续反向以实际输出为起点；渐暗途中锁屏等待全灭，解锁也不会误亮。
+    // Reverse from live duty; locking mid-dim waits for darkness and cannot relight on wake.
+    assert(frontlight_set_on(false) == ESP_OK);
+    step_fade_timer_ms(230u);
+    const uint32_t partial = live_warm();
+    assert(partial > 0u && partial < 123u);
+    assert(frontlight_apply(false, 80, 50) == ESP_OK && live_warm() == partial && s_mock_timer.running);
+    assert(frontlight_apply(true, 80, 50) == ESP_OK && live_warm() == partial);
+    step_fade_timer_ms(200u);
+    const uint32_t brighter = live_warm();
+    assert(brighter > partial && brighter < 246u);
+    assert(frontlight_apply(false, 80, 50) == ESP_OK && live_warm() == brighter);
+    step_fade_timer_ms(40u);
+    assert(live_warm() > 0u && live_warm() < brighter);
+    s_delay_ms = 0;
+    frontlight_suspend();
+    assert(s_delay_ms >= 120u && s_delay_ms < 400u && !s_mock_timer.running && !live_warm() && !live_cool());
+    stale_cb(stale_arg);
+    frontlight_resume();
+    assert(!frontlight_on() && !s_mock_timer.running && !live_warm() && !live_cool());
 
     // 5d. 渐亮途中调用 frontlight_deinit() 安全释放定时器和引脚。
     // 5d. frontlight_deinit() during an active fade cleanly stops/deletes timer and clears hardware.
@@ -503,10 +548,11 @@ int main(void) {
     s_fail_timer_start = true;
     assert(frontlight_apply_fade(true, 40, 50) == ESP_OK);
     assert(!s_mock_timer.running && live_warm() == 123u && live_cool() == 123u);
+    assert(frontlight_set_on(false) == ESP_OK && !s_mock_timer.running && !live_warm() && !live_cool());
     frontlight_deinit();
 
     assert(s_mutex_depth == 0);
-    puts("PASS: 11/10-bit init fallback, perceptual boot/wake fade-in, synchronous lock/off fade-out, mid-fade interrupts, timer fallbacks and mutex invariants");
+    puts("PASS: 11/10-bit init fallback, perceptual boot/wake/manual fades, matching manual and lock duty traces, rapid reversals, timer fallbacks and mutex invariants");
     return 0;
 }
 """
