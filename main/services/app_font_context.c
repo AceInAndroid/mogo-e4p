@@ -69,7 +69,8 @@ static const char* system_path(char fallback[TTF_FONT_PATH_MAX]) {
     return transient ? live_face() : TTF_FONT_BUILTIN;
 }
 
-static bool activate(const char* path) {
+static bool activate_face(const char* path, bool lock_stream, bool *stashed_out) {
+    if (stashed_out) *stashed_out = false;
     // 已装载同路径就不再碰卡：周期性重试每次 stat 都是一次 SD 读，读错的那个周期
     // 会把阅读页静默换成内建字体。字体未装载或要换目标时才做校验。
     // Skip the card when the same face is already loaded: every periodic retry does a stat,
@@ -115,7 +116,10 @@ static bool activate(const char* path) {
     if (ttf_font_ready() && !strcmp(ttf_font_path(), path)) return false;
     char before[TTF_FONT_PATH_MAX];
     snprintf(before, sizeof(before), "%s", ttf_font_path());
-    if (ttf_font_open(path) == ESP_OK) {
+    esp_err_t open_err = lock_stream
+        ? ttf_font_push_stream(path, stashed_out)
+        : ttf_font_open(path);
+    if (open_err == ESP_OK) {
         if (!ttf_font_path_is_builtin(path)) s_rejected[0] = 0;
         return true;
     }
@@ -138,6 +142,10 @@ static bool activate(const char* path) {
     }
     if (ttf_font_ready()) return strcmp(before, ttf_font_path()) != 0;
     return ttf_font_open_builtin() == ESP_OK;
+}
+
+static bool activate(const char* path) {
+    return activate_face(path, false, NULL);
 }
 
 bool app_font_activate_system(void) {
@@ -184,14 +192,29 @@ void app_font_begin_lock(app_lock_font_t *saved) {
     if (!saved) return;
     snprintf(saved->path, sizeof(saved->path), "%s", ttf_font_path());
     saved->reading = s_reading;
-    app_font_activate_system();
+    saved->stashed = false;
+    // 锁屏流式借用系统字体并暂存阅读 0 号槽，避免卸载字形缓存与整表读 5 MiB。
+    // Borrow a stream-only system face and stash slot 0 so lock avoids cache wipes and 5 MiB maps.
+    s_reading = false;
+    ttf_set_stroke_adjust_fine_scoped(0);
+    ttf_set_antialias(true);
+    const char *chosen = app_settings_system_font_path();
+    char fallback[TTF_FONT_PATH_MAX];
+    const char *path = system_path(fallback);
+    bool changed = activate_face(path, true, &saved->stashed);
+    ui_text_set_system_font(!pico_boot_recovery() && chosen[0] && ttf_font_ready() &&
+                           !strcmp(chosen, ttf_font_path()) && !ttf_font_is_builtin());
+    ui_text_set_system_scale(true);
+    ui_nav_status_font_context(false, changed);
 }
 
 void app_font_end_lock(const app_lock_font_t *saved) {
     if (!saved) return;
-    (void)activate(saved->path);
+    if (!(saved->stashed && ttf_font_pop_stashed())) {
+        (void)activate(saved->path);
+    }
     s_reading = saved->reading;
-    ttf_set_stroke_adjust_fine(s_reading ? app_settings_book_weight_fine() : 0);
+    ttf_set_stroke_adjust_fine_scoped(s_reading ? app_settings_book_weight_fine() : 0);
     ttf_set_antialias(!s_reading || app_settings_book_antialias());
     const char *chosen = app_settings_system_font_path();
     ui_text_set_system_font(!s_reading && !pico_boot_recovery() && chosen[0] &&

@@ -4524,7 +4524,7 @@ static void flush_ticket_stats(void) {
         s_stats_pending_turns = 0;
     }
 }
-static void track_ticket_stats(app_ctx_t* ctx) {
+static void track_ticket_stats_impl(app_ctx_t* ctx, bool allow_flush) {
     if (s_view != READING || !s_text) { s_stats_last_ms = ctx->now_ms; return; }
     if (s_stats_last_ms > 0 && ctx->now_ms >= s_stats_last_ms &&
         ctx->now_ms - s_stats_last_ms <= 5000 &&
@@ -4534,9 +4534,12 @@ static void track_ticket_stats(app_ctx_t* ctx) {
         s_session_read_ms += elapsed;
         app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
             s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,elapsed,0);
-    } else (void)app_reading_journal_poll();
+    } else if (allow_flush) (void)app_reading_journal_poll();
     s_stats_last_ms = ctx->now_ms;
-    if (s_stats_pending_ms >= 30000) flush_ticket_stats();
+    if (allow_flush && s_stats_pending_ms >= 30000) flush_ticket_stats();
+}
+static void track_ticket_stats(app_ctx_t* ctx) {
+    track_ticket_stats_impl(ctx, true);
 }
 static void reader_bind_chapter(void) {
     const html_text_t *content = reader_session_content(&s_reader_session);
@@ -4554,6 +4557,7 @@ static void reader_bind_chapter(void) {
 }
 static void free_book(void) {
     const bool had_book = s_reader_session.book.path[0] != 0;
+    book_ticket_set_live(NULL);
     dictionary_cancel();
     (void)book_excerpt_flush(s_reader_session.book.path);
     book_excerpt_reset(); s_excerpt_forward = false;
@@ -6052,7 +6056,7 @@ static const reader_reflow_t *reader_reflow_context(void) {
 
 // 方向与布局一起提交：先交还预绘，按同一文字偏移重建；失败回滚，双失败沿用关书回退。
 // Commit orientation with layout: join prefetch, rebuild around the same text offset, roll back failures and close on a double failure.
-static bool reader_orientation_apply(display_orientation_t next) {
+static bool reader_orientation_apply_opts(display_orientation_t next, bool save_after) {
     const display_orientation_t previous = display_orientation_get();
     if (previous == next) return false;
     size_t offset = s_text ? reader_page_offset(s_reader_session.position.page) : 0;
@@ -6081,7 +6085,10 @@ static bool reader_orientation_apply(display_orientation_t next) {
     if (!restored) { free_book(); s_view = SHELF; }
     else {
         release_page_images();
-        if (ok && s_text) { prepare_inline_image(); save_progress(); }
+        if (ok && s_text) {
+            prepare_inline_image();
+            if (save_after) save_progress();
+        }
     }
     s_reader_chrome_fp_valid = false;
     s_reader_footer_pending = s_reader_image_refresh_pending = false;
@@ -6103,6 +6110,9 @@ static bool reader_orientation_apply(display_orientation_t next) {
         }
     }
     return ok || !restored;
+}
+static bool reader_orientation_apply(display_orientation_t next) {
+    return reader_orientation_apply_opts(next, true);
 }
 
 static app_redraw_t reader_landscape_notice_dismiss(app_ctx_t *ctx, bool confirm) {
@@ -6267,8 +6277,8 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx, int dir) {
     return APP_REDRAW_PAGE;
 }
 
-static bool reader_orientation_portrait(void) {
-    bool changed = reader_orientation_apply(DISPLAY_ORIENTATION_PORTRAIT);
+static bool reader_orientation_portrait_opts(bool save_after) {
+    bool changed = reader_orientation_apply_opts(DISPLAY_ORIENTATION_PORTRAIT, save_after);
     // 系统几何必须是竖屏；若竖屏重排无法恢复，按既有关书路径清理。
     // System geometry must be portrait; close through the existing cleanup if portrait reflow cannot be restored.
     if (display_orientation_get() != DISPLAY_ORIENTATION_PORTRAIT) {
@@ -6276,6 +6286,9 @@ static bool reader_orientation_portrait(void) {
         return true;
     }
     return changed;
+}
+static bool reader_orientation_portrait(void) {
+    return reader_orientation_portrait_opts(true);
 }
 static bool reader_orientation_sync(void) {
     if (s_view != READING || (s_reader_panel != READER_PANEL_NONE && s_reader_panel != READER_PANEL_TOOLS))
@@ -6298,14 +6311,17 @@ static void on_rotation_toggle(app_ctx_t *ctx) {
     reader_orientation_cancel(&s_orientation);
     s_shake_gate = (book_shake_gate_t){0};
 }
-static bool on_system_overlay(app_ctx_t *ctx) {
+static bool on_system_overlay_opts(app_ctx_t *ctx, bool save_after) {
     reader_orientation_cancel(&s_orientation);
-    bool changed = reader_orientation_portrait();
+    bool changed = reader_orientation_portrait_opts(save_after);
     if (changed) {
         if (s_text) (void)ui_reader_background_prepare(app_settings_book_background_path());
         render(ctx, ctx->fb);
     }
     return changed;
+}
+static bool on_system_overlay(app_ctx_t *ctx) {
+    return on_system_overlay_opts(ctx, true);
 }
 
 static app_redraw_t apply_reader_layout(app_ctx_t* ctx, int next_px,
@@ -8033,6 +8049,7 @@ static void book_on_exit(app_ctx_t* ctx) {
 // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
 // Stop old-card handles and font preparation before the loop switches to the builtin font.
 static void book_on_media_lost(app_ctx_t* ctx) {
+    book_ticket_set_live(NULL);
     s_open_error[0] = 0;
     cancel_auto_resume();
     book_excerpt_reset(); s_excerpt_forward = false;
@@ -9295,20 +9312,47 @@ static void before_lock(app_ctx_t* ctx) {
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
-    track_ticket_stats(ctx);
-    save_progress();
+    track_ticket_stats_impl(ctx, false);
     // 锁屏前丢弃分行预绘，后续只按当前字体重建。/ Discard idle prefetch before lock; rebuild only with the current face.
     lock_draw();
     invalidate_prep();
     unlock_draw();
-    // 票根和封面壁纸以当前正在阅读的书为准，不依赖书架最近项是否已同步。
-    // Ticket and cover wallpaper follow the current book without waiting for the shelf to sync.
-    if (s_text && s_reader_session.book.path[0]) book_progress_set_last_path(s_reader_session.book.path);
-    flush_ticket_stats();
-    (void)app_reading_journal_flush();
     s_stats_last_ms = 0;
     reader_orientation_cancel(&s_orientation);
-    on_system_overlay(ctx);
+    on_system_overlay_opts(ctx, false);
+    // 出图前仅发布内存快照供票根和封面壁纸读取；慢速落盘推迟到锁屏推屏后由 lock_persist 提交。
+    // Publish an in-memory snapshot for ticket/cover lock art; defer slow storage writes to lock_persist after presentation.
+    if (s_text && s_reader_session.book.path[0] && book_layout_page_count()) {
+        book_ticket_live_t live = {
+            .active = true,
+            .file_size = s_reader_session.book.file_size,
+            .chapter = (uint16_t)s_reader_session.position.chapter,
+            .pct = (uint8_t)percent(s_reader_session.position.page),
+            .pending_seconds = s_stats_pending_ms / 1000,
+            .pending_turns = s_stats_pending_turns,
+        };
+        copy_text(live.path, sizeof(live.path), s_reader_session.book.path);
+        book_ticket_set_live(&live);
+    } else {
+        book_ticket_set_live(NULL);
+    }
+}
+static void lock_persist(app_ctx_t* ctx) {
+    (void)ctx;
+    save_progress();
+    // 票根和封面壁纸以当前正在阅读的书为准，不依赖书架最近项是否已同步。
+    // Ticket and cover wallpaper follow the current book without waiting for the shelf to sync.
+    if (s_text && s_reader_session.book.path[0]) {
+        if (book_progress_set_last_path(s_reader_session.book.path) == ESP_OK) {
+            pending_progress_t* pending = pending_find(s_reader_session.book.path);
+            if (pending && !pending->dirty && pending->progress_saved) {
+                pending->persisted_revision = book_progress_revision();
+            }
+        }
+    }
+    flush_ticket_stats();
+    (void)app_reading_journal_flush();
+    book_ticket_set_live(NULL);
 }
 static display_rect_t area_hint(app_ctx_t* ctx) { (void)ctx; return display_rect_from_epd(s_area); }
 static bool main_page_visible(app_ctx_t* ctx) {
@@ -9398,7 +9442,7 @@ const app_desc_t app_book = {
     .on_rotation_toggle = on_rotation_toggle, .on_system_overlay = on_system_overlay,
     .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
     .on_media_lost = book_on_media_lost, .on_media_ready = book_on_media_ready,
-    .on_before_lock = before_lock, .on_main_key = shelf_main_key,
+    .on_before_lock = before_lock, .on_lock_persist = lock_persist, .on_main_key = shelf_main_key,
     .on_deferred_press = cancel_auto_resume, .gesture_long_drag = dictionary_long_drag,
     .gesture_capture_drag = book_gesture_capture_drag,
     .share_top_edge_tap = share_top_edge_tap,

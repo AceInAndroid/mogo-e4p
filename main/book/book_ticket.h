@@ -7,8 +7,28 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+
+/// 锁屏延迟落盘期间的当前阅读内存快照；仅供票根与书籍封面壁纸只读合并未落盘增量。
+/// Read-only in-memory reader snapshot for deferred lock persistence; tickets and cover locks merge unsaved deltas without pre-present flash writes.
+typedef struct {
+    bool active;              ///< 是否存在有效内存快照 / Whether an active live snapshot is present
+    char path[288];           ///< 当前在读书籍路径 / Active book path
+    uint32_t file_size;       ///< 文件字节数，用于校验快照匹配 / File size in bytes for snapshot validation
+    uint16_t chapter;         ///< 当前章节索引 / Active chapter index
+    uint8_t pct;              ///< 当前阅读百分比 / Active progress percentage
+    uint32_t pending_seconds; ///< 尚未写入 NVS 的累计秒数 / Unflushed reading seconds
+    uint32_t pending_turns;   ///< 尚未写入 NVS 的翻页数 / Unflushed page turns
+} book_ticket_live_t;
+
+/// 设置或清空锁屏前内存阅读快照（传 NULL 或非活跃时清空）。
+/// Publish or clear the pre-lock in-memory reader snapshot (clears on NULL or inactive).
+void book_ticket_set_live(const book_ticket_live_t *live);
+/// 读取当前活跃快照中的书籍路径；无活跃快照时清空 out 并返回 false。
+/// Copy the active live snapshot book path; clears out and returns false when inactive.
+bool book_ticket_live_path(char *out, size_t cap);
 
 esp_err_t book_ticket_record(uint32_t seconds, uint32_t turns);
 /// 近 30 天（最早到今天）的实测阅读秒数；时钟无效时返回 false 且清零。

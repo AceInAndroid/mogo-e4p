@@ -230,7 +230,13 @@ ticket_art=r'''
 #define BYTES (684u*1216u/2u)
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {uint32_t day;uint64_t total_seconds,today_seconds;uint32_t total_turns,today_turns;} ticket_stats_t;
-typedef struct {uint32_t chapter,pct;} book_progress_t;
+typedef struct {uint32_t file_size;uint16_t chapter;uint8_t pct;} book_progress_t;
+typedef struct {bool active;char path[288];uint32_t file_size;uint16_t chapter;uint8_t pct;uint32_t pending_seconds;uint32_t pending_turns;} book_ticket_live_t;
+static book_ticket_live_t s_live;
+static char last_stat_line[128],last_today_line[128],last_total_line[128];
+static unsigned progress_loads;
+static uint32_t mock_day;
+static ticket_stats_t mock_stats;
 enum {APP_TICKET_BACKGROUND_TRANSPARENT,APP_TICKET_BACKGROUND_COVER};
 static unsigned ticket_background;
 static unsigned app_settings_ticket_background(void){return ticket_background;}
@@ -249,7 +255,12 @@ static int ui_text_fixed_width_px(int px,const char *text){return (int)strlen(te
 static int ui_text_title_fit(const char *text,int px,int width,const char *face){(void)text;(void)width;(void)face;return px;}
 static void ui_text(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){(void)fb;(void)x;(void)y;(void)px;(void)align;(void)inverse;assert(text&&*text);++text_draws;}
 static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){ui_text(fb,x,y,px,text,align,inverse);}
-static void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){ui_text(fb,x,y,px,text,align,inverse);}
+static void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){
+ if(y==802)snprintf(last_stat_line,sizeof(last_stat_line),"%s",text);
+ else if(y==914)snprintf(last_today_line,sizeof(last_today_line),"%s",text);
+ else if(y==969)snprintf(last_total_line,sizeof(last_total_line),"%s",text);
+ ui_text(fb,x,y,px,text,align,inverse);
+}
 static void ui_text_title_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *face,int align){(void)face;ui_text(fb,x,y,px,text,align,false);}
 static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,int align,bool inverse){assert(box.x==82&&box.y>1050&&box.x+box.width<=602&&box.y+box.height<1140);ui_text(fb,box.x,box.y,px,text,align,inverse);}
 static void *heap_caps_malloc(size_t n,unsigned caps){assert(caps==3&&n==BOOK_COVER_W*BOOK_COVER_H);if(!alloc_ok)return NULL;void *p=malloc(n);assert(p);live+=n;return p;}
@@ -259,19 +270,19 @@ static bool book_cover_load_gray(const char *path,const char *title,const char *
 static bool book_cover_load_list_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending,unsigned *width,unsigned *height){(void)path;(void)title;(void)author;assert(!decode&&!pending&&width&&height);if(!list_cover_ok)return false;*width=list_cover_width;*height=list_cover_height;memset(gray,UI_GRAY_WHITE,BOOK_COVER_W*BOOK_COVER_H);for(unsigned y=0;y<*height;++y)for(unsigned x=0;x<*width;++x)gray[y*(*width)+x]=(uint8_t)((x+y)%200);return true;}
 static uint8_t app_settings_system_contrast(void){return 100;}
 static bool book_progress_last_path(char *path,size_t size){snprintf(path,size,"/missing.epub");return history;}
-static bool book_excerpt_load(const char *path,char out[BOOK_EXCERPT_CAP]){assert(!strcmp(path,"/missing.epub"));snprintf(out,BOOK_EXCERPT_CAP,"A sentence from the recent book.");return true;}
-static bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;(void)size;*out=(book_progress_t){.chapter=4,.pct=42};return true;}
+static bool book_excerpt_load(const char *path,char out[BOOK_EXCERPT_CAP]){assert(path&&*path);snprintf(out,BOOK_EXCERPT_CAP,"A sentence from the recent book.");return true;}
+static bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;(void)size;++progress_loads;*out=(book_progress_t){.chapter=4,.pct=42};return true;}
 static bool book_title_from_path(const char *path,char *title,size_t size){(void)path;snprintf(title,size,"Test title");return true;}
 static bool book_metadata_supported(const char *path){(void)path;return true;}
 static bool book_metadata_cached(const char *path,char *title,size_t title_size,char *author,size_t author_size){(void)path;snprintf(title,title_size,"Title");snprintf(author,author_size,"Author");return true;}
-static void stats_load(ticket_stats_t *stats){*stats=(ticket_stats_t){0};}
-static uint32_t local_day(void){return 0;}
+static void stats_load(ticket_stats_t *stats){*stats=mock_stats;}
+static uint32_t local_day(void){return mock_day;}
 '''
 ticket_path=ROOT/'main/book/book_ticket.c'
 ticket_art += '#include "' + str(ROOT/'main/image/image_decode.h') + '"\n'
 ticket_art += '#include "' + str(ROOT/'main/ui/ui_image_dither.h') + '"\n'
 ticket_art+=function('ui_image_dither_gray',ROOT/'main/ui/ui_image_dither.c')+'\n'
-for name in ('text_fit','cover_load_list_cache','cover_load','cover_background_draw','notch_depth','ticket_paper_draw','ticket_shadow_draw','cover_draw','ticket_stat','ticket_heading','book_ticket_preview','book_ticket_draw'):
+for name in ('text_fit','cover_load_list_cache','cover_load','cover_background_draw','notch_depth','ticket_paper_draw','ticket_shadow_draw','cover_draw','ticket_stat','ticket_heading','book_ticket_set_live','book_ticket_live_path','book_ticket_preview','book_ticket_draw'):
  ticket_art+=function(name,ticket_path)+'\n'
 ticket_art+=r'''
 int main(void){
@@ -305,7 +316,22 @@ int main(void){
   history=false;memcpy(frame,original,BYTES);unsigned before=cover_loads;
   assert(!book_ticket_draw(frame,false)&&!memcmp(frame,original,BYTES)&&cover_loads==before&&!live);
  }
- puts("PASS: real ticket selects transparent surroundings or full-cover pixels over 16 patterned backgrounds in both portrait packings; paper, inset cover, shadow, text, cache failure/OOM and no-history fallback");
+ // 实时阅读快照：未写 NVS/进度桶前仍优先使用最新章节、百分比与待提交时长/翻页（含跨日清零）。
+ // Live reader snapshot: displays unsaved chapter/pct and merges pending seconds/turns (including day rollover) without reading progress flash.
+ FILE *live_file=fopen("live-book.epub","wb");assert(live_file);assert(fwrite("1234567890",1,10,live_file)==10&&!fclose(live_file));
+ history=false;cover_ok=false;list_cover_ok=false;ticket_background=0;mock_day=20100;
+ mock_stats=(ticket_stats_t){.day=20099,.total_seconds=3600,.today_seconds=1800,.total_turns=10,.today_turns=4};
+ book_ticket_live_t snap={.active=true,.file_size=10,.chapter=8,.pct=77,.pending_seconds=125,.pending_turns=3};
+ strcpy(snap.path,"live-book.epub");
+ book_ticket_set_live(&snap);
+ unsigned loads_before=progress_loads;
+ assert(book_ticket_draw(frame,true)&&progress_loads==loads_before);
+ assert(strstr(last_stat_line,"77%")&&strstr(last_stat_line,"9"));
+ assert(strstr(last_today_line,"2")&&strstr(last_today_line,"3"));
+ assert(strstr(last_total_line,"1")&&strstr(last_total_line,"2")&&strstr(last_total_line,"13"));
+ book_ticket_set_live(NULL);
+ assert(!book_ticket_draw(frame,false));
+ puts("PASS: real ticket selects transparent surroundings or full-cover pixels over 16 patterned backgrounds in both portrait packings; paper, inset cover, shadow, text, cache failure/OOM, live snapshot merge and no-history fallback");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory:

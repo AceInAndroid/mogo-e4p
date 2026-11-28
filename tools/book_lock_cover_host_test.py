@@ -21,11 +21,12 @@ def unit(book):
 #include "ui_image_dither.h"
 #define MM_OWNER_FILE_JOB 1
 #define MM_POOL_PSRAM 1
-static bool have_book=true, readable_cover=true, embedded=true, use_cache=false, replace_book=false, renamed=false, oom=false;
+static bool have_book=true, live_book=false, readable_cover=true, embedded=true, use_cache=false, replace_book=false, renamed=false, oom=false;
 static unsigned bitmaps, reads, auto_draws, cache_reads, metadata_reads;
 static const char *sample_title="山和海之间";
 static const char *sample_author="林青";
 static unsigned app_settings_system_contrast(void){return 100;}
+static bool book_ticket_live_path(char *out,size_t cap){if(!live_book){if(out&&cap)out[0]=0;return false;}snprintf(out,cap,"%s",FIXTURE_PATH);return true;}
 static bool book_progress_last_path(char *out,size_t cap){snprintf(out,cap,"%s",FIXTURE_PATH);return have_book;}
 static bool book_metadata_supported(const char *p){assert(!strcmp(p,FIXTURE_PATH));return embedded;}
 static esp_err_t book_metadata_read(const char *p,char *t,size_t n,char *a,size_t m){
@@ -121,8 +122,11 @@ int main(int argc,char **argv){
     assert(argc==2);
     uint8_t *fb=malloc(FACE_W*FACE_H/2);assert(fb);memset(fb,0x12,FACE_W*FACE_H/2);
     uint8_t *preview=malloc(BOOK_LOCK_PREVIEW_BYTES);assert(preview);memset(preview,0x12,BOOK_LOCK_PREVIEW_BYTES);
-    have_book=false;
+    have_book=false;live_book=false;
     assert(!book_lock_cover_draw(fb,false)&&!book_lock_cover_preview(preview,false)&&!reads&&!bitmaps&&fb[0]==0x12&&preview[0]==0x12);
+    live_book=true;
+    assert(book_lock_cover_draw(fb,false)&&reads==1&&!bitmaps);
+    live_book=false;reads=0;
     have_book=true;
     assert(book_lock_cover_draw(fb,false)&&reads==1&&!metadata_reads&&!auto_draws&&!cache_reads&&!bitmaps);
     const EpdRect rect=cover_rect(560,922);

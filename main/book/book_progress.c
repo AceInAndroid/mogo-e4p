@@ -467,9 +467,17 @@ esp_err_t book_progress_set_last_path(const char* path) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return warn_error(err);
+    char current[PATH_CAP];
+    size_t len = sizeof(current);
+    // 路径未变时跳过 NVS 写入与版本号递增，避免锁屏后误标脏触发重复写盘。
+    // Skip NVS writes and revision bumps when the last path is unchanged to avoid redundant flushes.
+    if (nvs_get_str(h, "last", current, &len) == ESP_OK && strcmp(current, path) == 0) {
+        nvs_close(h);
+        return ESP_OK;
+    }
     err = nvs_set_str(h, "last", path);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
-    book_progress_notify_changed();
+    if (err == ESP_OK) book_progress_notify_changed();
     return warn_error(err);
 }

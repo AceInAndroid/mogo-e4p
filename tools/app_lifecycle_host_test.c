@@ -15,7 +15,7 @@ static int tab, save_error, ble_error;
 static bool images_ok;
 static bool prefetch_ready;
 static bool reader, fullscreen, ota, cover_ok, avatar_ok, transfer_ok;
-static bool page_flushed;
+static bool page_flushed, page_persisted;
 static pico_resume_t saved;
 static app_ctx_t *expected_ctx;
 
@@ -26,7 +26,7 @@ static void event(char value) {
 static void expect(const char *value) { assert(!strcmp(events, value)); }
 static void reset(void) {
     used = 0; events[0] = 0; save_error = ble_error = 0;
-    ota = page_flushed = reader = fullscreen = false;
+    ota = page_flushed = page_persisted = reader = fullscreen = false;
     images_ok = cover_ok = avatar_ok = transfer_ok = true;
     prefetch_ready = true;
     memset(&saved, 0xa5, sizeof(saved));
@@ -34,9 +34,13 @@ static void reset(void) {
 static void page_before_lock(app_ctx_t *ctx) {
     assert(ctx == expected_ctx); event('P'); page_flushed = true;
 }
+static void page_lock_persist(app_ctx_t *ctx) {
+    assert(ctx == expected_ctx); event('D'); page_persisted = true;
+}
 int app_index_of(const app_desc_t *current) {
     assert(current); event('I');
     if (current->on_before_lock) assert(page_flushed);
+    if (current->on_lock_persist) assert(page_persisted);
     return tab;
 }
 bool app_book_resume_context(char *path, size_t capacity) {
@@ -73,13 +77,15 @@ int main(void) {
     // 所有页面索引、阅读/全屏、保存失败和可选回调保持原选择及先保存页面的顺序。
     // Preserve selection and page-before-checkpoint order across indices, reader/bar settings, save failure and optional callbacks.
     for (int index = -2; index <= 5; ++index)
-    for (unsigned bits = 0; bits < 16; ++bits) {
+    for (unsigned bits = 0; bits < 32; ++bits) {
         reset(); tab = index; reader = bits & 1; fullscreen = bits & 2;
         page.on_before_lock = bits & 4 ? page_before_lock : NULL;
         save_error = bits & 8 ? ESP_FAIL : ESP_OK;
+        page.on_lock_persist = bits & 16 ? page_lock_persist : NULL;
         app_lifecycle_checkpoint(&ctx, &page);
-        char expected[8] = "";
+        char expected[12] = "";
         if (page.on_before_lock) strcat(expected, "P");
+        if (page.on_lock_persist) strcat(expected, "D");
         strcat(expected, "I"); if (tab == 1) strcat(expected, "R"); strcat(expected, "S");
         expect(expected);
         assert(saved.tab == (index >= 0 && index < 4 ? index : 0));
@@ -88,6 +94,23 @@ int main(void) {
         if (saved.reader) assert(!strcmp(saved.path, "/sdcard/books/阅读.epub"));
         else assert(!saved.path[0]);
     }
+    // 两阶段锁屏：begin 仅跑轻量 on_before_lock，commit 幂等执行持久化与恢复点，cancel 取消待提交。
+    // Two-phase lock: begin runs only on_before_lock; commit idempotently runs on_lock_persist + resume; cancel clears pending state.
+    reset(); tab = 1; reader = true;
+    page.on_before_lock = page_before_lock;
+    page.on_lock_persist = page_lock_persist;
+    app_lifecycle_begin_lock(&ctx, &page);
+    expect("P"); assert(page_flushed && !page_persisted);
+    app_lifecycle_commit_lock();
+    expect("PDIRS"); assert(saved.reader && !strcmp(saved.path, "/sdcard/books/阅读.epub"));
+    app_lifecycle_commit_lock();
+    expect("PDIRS");
+    reset(); tab = 1; reader = true;
+    app_lifecycle_begin_lock(&ctx, &page);
+    expect("P");
+    app_lifecycle_cancel_lock();
+    app_lifecycle_commit_lock();
+    expect("P");
     // 穷举每个失败点；后续服务不能抢先运行。关机蓝牙失败仍按原尽力停止语义通过。
     // Enumerate every failure point; later services cannot run early. Power-off retains best-effort Bluetooth-stop admission.
     for (unsigned bits = 0; bits < 32; ++bits) {

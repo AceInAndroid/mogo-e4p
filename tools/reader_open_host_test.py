@@ -185,6 +185,7 @@ void book_layout_set_chapter_lead(size_t skip,unsigned height){(void)skip;(void)
 void book_layout_set_chapter_lead_width(unsigned width){(void)width;}
 bool book_layout_build_blocks(const char *t,size_t len,const blk_t *b,size_t n,EpdRect r,int px){(void)t;(void)len;(void)b;(void)n;(void)r;(void)px;return true;}
 void html_text_free(html_text_t *t){free(t->utf8);*t=(html_text_t){0};}
+static void book_ticket_set_live(const void *live){(void)live;}
 static void flush_ticket_stats(void){event('F');}
 static bool app_reading_journal_flush(void){return true;}
 static unsigned journal_records;

@@ -19,14 +19,45 @@
 #include "usb_storage.h"
 #include "ui_font.h"
 
-void app_lifecycle_checkpoint(app_ctx_t *ctx, const app_desc_t *current) {
-    if (current->on_before_lock) current->on_before_lock(ctx);
+static app_ctx_t *s_pending_lock_ctx;
+static const app_desc_t *s_pending_lock_app;
+
+static void save_resume_checkpoint(const app_desc_t *current) {
     int tab = app_index_of(current);
     pico_resume_t resume = {.tab = tab >= 0 && tab < 4 ? (uint8_t)tab : 0};
     if (tab == 1 && app_book_resume_context(resume.path, sizeof(resume.path))) {
         resume.reader = 1;
     }
     (void)pico_boot_save_resume(&resume);
+}
+
+void app_lifecycle_checkpoint(app_ctx_t *ctx, const app_desc_t *current) {
+    s_pending_lock_ctx = NULL;
+    s_pending_lock_app = NULL;
+    if (current->on_before_lock) current->on_before_lock(ctx);
+    if (current->on_lock_persist) current->on_lock_persist(ctx);
+    save_resume_checkpoint(current);
+}
+
+void app_lifecycle_begin_lock(app_ctx_t *ctx, const app_desc_t *current) {
+    s_pending_lock_ctx = ctx;
+    s_pending_lock_app = current;
+    if (current && current->on_before_lock) current->on_before_lock(ctx);
+}
+
+void app_lifecycle_commit_lock(void) {
+    app_ctx_t *ctx = s_pending_lock_ctx;
+    const app_desc_t *current = s_pending_lock_app;
+    if (!current) return;
+    s_pending_lock_ctx = NULL;
+    s_pending_lock_app = NULL;
+    if (current->on_lock_persist) current->on_lock_persist(ctx);
+    save_resume_checkpoint(current);
+}
+
+void app_lifecycle_cancel_lock(void) {
+    s_pending_lock_ctx = NULL;
+    s_pending_lock_app = NULL;
 }
 
 bool app_lifecycle_pause_for_lock(void) {

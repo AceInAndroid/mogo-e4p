@@ -787,6 +787,8 @@ void enter_lock_and_sleep(
     // wait on a background sync.
     bool radio_paused = app_lifecycle_pause_for_lock();
     if (!radio_paused) {
+        app_lifecycle_cancel_lock();
+        book_ticket_set_live(NULL);
         pico_boot_clear_resume();
         ESP_LOGW(TAG, "lock postponed while transfer is busy");
         return;
@@ -803,6 +805,7 @@ void enter_lock_and_sleep(
         if (app_shutdown_present(hl)) {
             app_lock_wait_key_idle(800);
             epd_poweroff();
+            app_lifecycle_commit_lock();
             (void)app_enter_host_sleep(APP_SLEEP_OFF);
         }
         epd_hl_set_all_white(hl);
@@ -874,6 +877,9 @@ void enter_lock_and_sleep(
     // Immediate power-off already presented independent art; only light sleep or protected failure recovery reaches this point.
     ESP_LOGI(TAG, "lock LIGHT");
     epd_poweroff();
+    // 面板下电后再提交页面持久化与启动恢复点，既把同步写盘移出出图热路径，也保证进浅睡/密码前完整落盘。
+    // Commit deferred page persistence and resume state after panel power-off so writes stay off the present hot path yet finish before sleep or PIN.
+    app_lifecycle_commit_lock();
     if (lock_pin_enabled()) {
         lock_screen_authenticate(hl, touch, acc, false);
     } else {

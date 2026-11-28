@@ -9,6 +9,15 @@
 /// 页面先保存并收齐阅读借用，再按原格式保存主页面或阅读恢复点；保留原写入失败处理。
 /// Let the page save and join reader borrows before saving the original tab/reader checkpoint; retain existing write-failure handling.
 void app_lifecycle_checkpoint(app_ctx_t *ctx, const app_desc_t *current);
+/// 两阶段锁屏前置准备：立即调用 on_before_lock 并登记待提交检查点，推迟慢速落盘至出图并下电之后。
+/// Begin two-phase lock: run on_before_lock now and arm deferred persistence until after lock presentation and panel power-off.
+void app_lifecycle_begin_lock(app_ctx_t *ctx, const app_desc_t *current);
+/// 幂等提交待保存锁屏持久化（on_lock_persist 与恢复点）；应在屏幕下电后、进入浅睡/密码/断电前调用。
+/// Idempotently commit pending lock persistence (on_lock_persist and resume checkpoint) after panel power-off and before sleep/PIN/power-off.
+void app_lifecycle_commit_lock(void);
+/// 取消尚未提交的锁屏检查点（例如传书繁忙推迟锁屏时）。
+/// Cancel a pending deferred lock checkpoint (for example when an active transfer postpones locking).
+void app_lifecycle_cancel_lock(void);
 /// 先取消后台对时，再暂停传输；失败由调用方保留原页及处理恢复点。
 /// Cancel background time sync before pausing transfers; callers retain the page and handle checkpoints on failure.
 bool app_lifecycle_pause_for_lock(void);

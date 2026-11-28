@@ -159,8 +159,12 @@ struct app_desc_s {
     /// TF 首次挂载或显式重新挂载后，页面按需更新目录与封面缓存。
     /// Refresh page-owned listings or cover caches after a first or explicit TF mount.
     void (*on_media_ready)(app_ctx_t* ctx);
-    /// 锁屏前保存页面的阅读状态。/ Persist page state before lock rendering.
+    /// 锁屏前轻量收尾（取消弹层/预绘/方向与内存统计）；不含慢速持久写盘时由 on_lock_persist 延后至推屏后、进睡前提交。
+    /// Lightweight pre-lock preparation (cancel overlays/prefetch/orientation and capture stats); slow durable writes move to on_lock_persist after presentation and before sleep.
     void (*on_before_lock)(app_ctx_t* ctx);
+    /// 可选：锁屏出图完成并断电后、进入浅睡/密码/关机前提交页面持久化状态。
+    /// Optional: commit durable page state after lock presentation/panel power-off and before sleep, PIN or power-off.
+    void (*on_lock_persist)(app_ctx_t* ctx);
     /// 可选：消费电源键短按；返回 NONE 时沿用锁屏，DONE 表示已消费但无需刷新。
     /// Optional: consume a short power press; NONE keeps locking, DONE consumes without redraw.
     app_redraw_t (*on_power_short)(app_ctx_t* ctx);

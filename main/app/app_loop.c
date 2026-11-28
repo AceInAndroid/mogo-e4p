@@ -551,20 +551,21 @@ static bool lock_light_only(void) {
     return app_settings_shutdown_style() >= APP_SHUTDOWN_LIGHT;
 }
 
-static void prepare_lock(app_ctx_t *ctx, const app_desc_t *current, bool feedback) {
+static void prepare_lock(app_ctx_t *ctx, const app_desc_t *current, bool feedback, bool defer_persist) {
     const int64_t lock_prepare_start = esp_timer_get_time();
     // 浅睡期间定时器不再走完，锁屏前必须同步关断马达。
     // / Timers do not finish in light sleep, so cut the motor before the lock face.
     haptics_stop();
     if (feedback && lock_light_only()) app_lock_feedback(ctx->hl);
-    app_lifecycle_checkpoint(ctx, current);
-    // 锁屏前落盘（阅读进度/票根统计/恢复点）在画面之前，单独计时。
-    // Pre-lock persistence (progress, ticket stats, resume point) runs before the lock art; time it separately.
+    if (defer_persist) app_lifecycle_begin_lock(ctx, current);
+    else app_lifecycle_checkpoint(ctx, current);
+    // 锁屏前落盘（阅读进度/票根统计/恢复点）或两阶段前置准备在画面之前，单独计时。
+    // Pre-lock persistence or two-phase lock prep runs before the lock art; time it separately.
     ESP_LOGI(TAG, "lock prepare feedback=%d total=%lldms", (int)feedback,
              (long long)((esp_timer_get_time() - lock_prepare_start) / 1000));
 }
 static void run_power_action(app_ctx_t *ctx, const app_desc_t *current, bool restart) {
-    prepare_lock(ctx, current, false);
+    prepare_lock(ctx, current, false, false);
     if (!cloudzao_quiesce(2000)) {
         app_present(ctx, current, APP_REDRAW_PAGE);
         return;
@@ -1164,7 +1165,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         ((app_book_reader_body_visible() && app_settings_reader_power_turn()) ||
                          (current->screen_touch_disabled && current->screen_touch_disabled(&ctx)));
                     if (reader_power_lock) {
-                        prepare_lock(&ctx, current, true);
+                        prepare_lock(&ctx, current, true, true);
                         main_lock_boundary();
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
                         discard_lock_input(&ctx, &latest, &was_touched);
@@ -1209,7 +1210,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         present_page(&ctx, current, &gesture, power_redraw);
                         ctx.consumed = true;
                     } else {
-                        prepare_lock(&ctx, current, true);
+                        prepare_lock(&ctx, current, true, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
@@ -1348,7 +1349,7 @@ void app_loop_run(const app_loop_config_t* config) {
             app_input_cancel_gesture(&ctx, current, &gesture);
             if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
             menu_pressed = UI_MENU_HIT_NONE;
-            prepare_lock(&ctx, current, false);
+            prepare_lock(&ctx, current, false, true);
             extern const app_desc_t app_book;
             main_lock_boundary();
             enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,

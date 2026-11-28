@@ -296,14 +296,46 @@ static void ticket_heading(uint8_t *fb,int top,int height,int px,char *text) {
     px=ui_text_title_fit(text,px,520,text);
     ui_text_title_vc(fb,82,top+height/2,px,text,text,EPD_DRAW_ALIGN_LEFT);
 }
+static book_ticket_live_t s_live;
+
+void book_ticket_set_live(const book_ticket_live_t *live) {
+    if (!live || !live->active || !live->path[0]) {
+        memset(&s_live, 0, sizeof(s_live));
+        return;
+    }
+    s_live = *live;
+    s_live.path[sizeof(s_live.path) - 1] = '\0';
+}
+
+bool book_ticket_live_path(char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!s_live.active || !s_live.path[0]) return false;
+    size_t len = strlen(s_live.path);
+    if (len >= cap) return false;
+    memcpy(out, s_live.path, len + 1);
+    return true;
+}
+
 bool book_ticket_preview(uint8_t *fb, bool cover_background) {
     char path[288];
-    if (!book_progress_last_path(path, sizeof(path))) return false;
+    const bool use_live_path = book_ticket_live_path(path, sizeof(path));
+    if (!use_live_path && !book_progress_last_path(path, sizeof(path))) return false;
     struct stat st;
     bool file_valid = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
                       (uint64_t)st.st_size <= UINT32_MAX;
     book_progress_t progress = {0};
-    bool progress_valid = file_valid && book_progress_load(path, st.st_size, &progress);
+    bool progress_valid = false;
+    // 延迟落盘窗口内直接复用阅读内存快照，避免出图前先读写内部 Flash 进度桶。
+    // Reuse the live reader snapshot during deferred lock persistence to avoid pre-present flash reads/writes.
+    if (use_live_path && file_valid && (uint32_t)st.st_size == s_live.file_size) {
+        progress.file_size = s_live.file_size;
+        progress.chapter = s_live.chapter;
+        progress.pct = s_live.pct;
+        progress_valid = true;
+    } else if (file_valid) {
+        progress_valid = book_progress_load(path, st.st_size, &progress);
+    }
     char title[256] = {0}, author[128] = {0};
     if (!book_title_from_path(path, title, sizeof(title))) snprintf(title, sizeof(title), ui_tr("未命名"));
     if (book_metadata_supported(path)) {
@@ -312,6 +344,19 @@ bool book_ticket_preview(uint8_t *fb, bool cover_background) {
     }
     ticket_stats_t stats; stats_load(&stats);
     uint32_t day = local_day();
+    if (s_live.active && (s_live.pending_seconds || s_live.pending_turns)) {
+        if (day && stats.day != day) {
+            stats.day = day;
+            stats.today_seconds = 0;
+            stats.today_turns = 0;
+        }
+        stats.total_seconds += s_live.pending_seconds;
+        stats.total_turns += s_live.pending_turns;
+        if (day) {
+            stats.today_seconds += s_live.pending_seconds;
+            stats.today_turns += s_live.pending_turns;
+        }
+    }
     uint8_t *gray = cover_load(path, title, author);
     if (cover_background)
         cover_background_draw(fb, gray);

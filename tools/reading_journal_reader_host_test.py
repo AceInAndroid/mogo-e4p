@@ -25,10 +25,22 @@ static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
 static const char *s_text="text";
 static int64_t s_stats_last_ms,s_stats_activity_ms;
 static uint32_t s_stats_pending_ms,s_session_read_ms,s_stats_pending_turns;
-static struct {struct {char path[128],title[128];uint32_t file_size;}book;struct {unsigned chapter;}position;}s_reader_session={.book={"/book.epub","Book",500},.position={3}};
+static struct {struct {char path[128],title[128];uint32_t file_size;}book;struct {unsigned chapter,page;}position;}s_reader_session={.book={"/book.epub","Book",500},.position={3,2}};
 static uint32_t journal_ms,ticket_seconds,ticket_turns;
-static unsigned records,polls,flushes,latest;
+static unsigned records,polls,flushes,latest,saves,overlay_calls,live_sets;
+static bool overlay_saved_after;
 static bool ticket_ok=true;
+typedef struct {bool active;char path[288];uint32_t file_size;uint16_t chapter;uint8_t pct;uint32_t pending_seconds;uint32_t pending_turns;} book_ticket_live_t;
+static book_ticket_live_t live_snapshot;
+static void book_ticket_set_live(const book_ticket_live_t *live){++live_sets;if(!live)memset(&live_snapshot,0,sizeof(live_snapshot));else live_snapshot=*live;}
+static size_t book_layout_page_count(void){return 10;}
+static int percent(size_t page){return (int)(page*10+25);}
+static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s",src);}
+typedef struct {bool dirty,progress_saved;uint32_t persisted_revision;} pending_progress_t;
+static pending_progress_t mock_pending={.dirty=false,.progress_saved=true,.persisted_revision=1};
+static uint32_t mock_revision=1;
+static pending_progress_t *pending_find(const char *path){(void)path;return &mock_pending;}
+static uint32_t book_progress_revision(void){return mock_revision;}
 static int book_ticket_record(uint32_t seconds,uint32_t turns){if(!ticket_ok)return 1;ticket_seconds+=seconds;ticket_turns+=turns;return 0;}
 static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns){
     assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==3&&!turns);journal_ms+=ms;++records;
@@ -57,12 +69,12 @@ static void invalidate_prep(void){}
 static void dictionary_cancel(void){}
 static int s_orientation;
 static void reader_orientation_cancel(int *state){(void)state;}
-static bool on_system_overlay(app_ctx_t *ctx){(void)ctx;return false;}
+static bool on_system_overlay_opts(app_ctx_t *ctx,bool save_after){(void)ctx;++overlay_calls;overlay_saved_after=save_after;return false;}
 static void unlock_draw(void){}
-static void save_progress(void){}
-static void book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;}
+static void save_progress(void){++saves;mock_pending.dirty=false;mock_pending.progress_saved=true;mock_pending.persisted_revision=mock_revision;}
+static int book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;++mock_revision;return ESP_OK;}
 '''
-unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats", "before_lock"))
+unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
 unit += r'''
 int main(void){
     app_ctx_t ctx={.now_ms=2000};s_stats_last_ms=s_stats_activity_ms=1000;
@@ -80,21 +92,32 @@ int main(void){
     ctx.now_ms-=500;track_ticket_stats(&ctx);assert(journal_ms==3000);
     s_view=SHELF;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==3000);
     s_view=READING;s_text=NULL;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==3000);
-    s_text="text";s_stats_activity_ms=ctx.now_ms;ctx.now_ms+=1000;
-    before_lock(&ctx);assert(journal_ms==4000&&flushes==1&&latest==1&&!s_stats_last_ms);
+    s_text="text";s_stats_activity_ms=ctx.now_ms;ctx.now_ms+=1000;s_stats_pending_turns=5;
+    // 出图前 before_lock 仅结算内存并发布实时快照，不触发任何写盘或手账轮询；lock_persist 统一提交并同步版本。
+    // Pre-present before_lock settles memory and publishes the live snapshot with zero writes/polls; lock_persist commits and syncs revision.
+    unsigned polls_before=polls;
+    before_lock(&ctx);
+    assert(journal_ms==4000&&!saves&&!flushes&&!latest&&polls==polls_before&&!ticket_seconds&&!s_stats_last_ms);
+    assert(overlay_calls==1&&!overlay_saved_after);
+    assert(live_snapshot.active&&!strcmp(live_snapshot.path,"/book.epub")&&live_snapshot.file_size==500);
+    assert(live_snapshot.chapter==3&&live_snapshot.pct==45&&live_snapshot.pending_seconds==4&&live_snapshot.pending_turns==5);
+    lock_persist(&ctx);
+    assert(saves==1&&flushes==1&&latest==1&&ticket_seconds==4&&ticket_turns==5&&!live_snapshot.active);
+    assert(mock_pending.persisted_revision==mock_revision);
     ctx.now_ms+=100000;track_ticket_stats(&ctx);assert(journal_ms==4000);
     ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==5000);
-    s_stats_pending_ms=29999;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(ticket_seconds>=30&&s_stats_pending_ms==999);
+    s_stats_pending_ms=29999;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(ticket_seconds>=34&&s_stats_pending_ms==999);
     ticket_ok=false;s_stats_pending_ms=30000;s_stats_pending_turns=2;flush_ticket_stats();assert(s_stats_pending_ms==30000&&s_stats_pending_turns==2);
-    ticket_ok=true;flush_ticket_stats();assert(!s_stats_pending_ms&&!s_stats_pending_turns&&ticket_turns==2);
+    ticket_ok=true;flush_ticket_stats();assert(!s_stats_pending_ms&&!s_stats_pending_turns&&ticket_turns==7);
     uint32_t before_category=journal_ms;
-    s_view=CATEGORIES;s_text=NULL;before_lock(&ctx);assert(category_suspends==1&&journal_ms==before_category&&flushes==2);
+    s_view=CATEGORIES;s_text=NULL;before_lock(&ctx);assert(category_suspends==1&&journal_ms==before_category&&flushes==1&&!live_snapshot.active);
+    lock_persist(&ctx);assert(flushes==2);
     assert(s_view==SHELF&&keyboard_ends==1&&category_resets==1&&selections_cleared==1&&shelf_sorts==1&&shelf_restores==1);
     s_view=SEARCH;s_search_parent=CATEGORIES;before_lock(&ctx);
     assert(s_view==SHELF&&category_suspends==2&&keyboard_ends==2&&category_resets==2);
     s_view=SHELF;s_shelf_selecting=true;before_lock(&ctx);
     assert(!s_shelf_selecting&&s_view==SHELF&&category_suspends==3&&selections_cleared==3&&shelf_restores==3);
-    puts("PASS: actual reader timing excludes panels/shelf/unloaded/sleep/backward/gapped/idle intervals; idle polls, lock tail and ticket retries stay coherent");
+    puts("PASS: actual reader timing excludes panels/shelf/unloaded/sleep/backward/gapped/idle intervals; before_lock is write-free with live snapshot and lock_persist commits cleanly");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="journal-reader-") as directory:

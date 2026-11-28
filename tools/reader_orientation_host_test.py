@@ -186,14 +186,17 @@ static void pending_discard(const char *path){(void)path;}
 typedef struct {int unused;}reader_dims_ctx_t;
 static reader_dims_ctx_t s_reader_dims_ctx;
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
+static void book_ticket_set_live(const void *live){(void)live;}
 static void app_font_activate_system(void){}
 '''
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
 for name in ("reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_page_offset",
-             "free_book", "reader_reflow_build", "reader_orientation_apply", "reader_landscape_notice_dismiss",
-             "reader_landscape_notice_gesture", "reader_orientation_portrait",
-             "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled", "on_rotation_toggle", "on_system_overlay"):
+             "free_book", "reader_reflow_build", "reader_orientation_apply_opts", "reader_orientation_apply",
+             "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
+             "reader_orientation_portrait_opts", "reader_orientation_portrait",
+             "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled",
+             "on_rotation_toggle", "on_system_overlay_opts", "on_system_overlay"):
     layout += function(name, BOOK) + "\n"
 layout += r'''
 static char text[24001];
@@ -220,7 +223,7 @@ int main(void){
    assert(!locks&&reader_page_offset(s_reader_session.position.page)==anchor);
    size_t page=s_reader_session.position.page;assert(book_layout_page_start_offset(page)<=anchor&&book_layout_page_start_offset(page+1)>anchor);
    in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());if(!full)in_screen(progress_rect());in_screen(reader_tools_area());
-   if(next){int before=rendered;on_system_overlay(&ctx);assert(direction==0&&rendered==before+1&&s_orientation.locked==next&&s_orientation.automatic&&!s_landscape_notice_open);
+   if(next){int before=rendered,saves_before=saves;on_system_overlay_opts(&ctx,false);assert(direction==0&&rendered==before+1&&saves==saves_before&&s_orientation.locked==next&&s_orientation.automatic&&!s_landscape_notice_open);
     assert(reader_orientation_sync()&&direction==next&&reader_page_offset(s_reader_session.position.page)==anchor);
     assert(!s_landscape_notice_open&&!s_reader_notice[0]);}
   }

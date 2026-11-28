@@ -11,6 +11,7 @@
 typedef struct {
     char path[TTF_FONT_PATH_MAX];
     bool reading;
+    bool stashed; ///< 是否暂存了锁屏前 0 号槽 / Whether slot 0 was stashed for zero-cost restore
 } app_lock_font_t;
 /// 票根与书架拼贴暂用系统字体；先收齐字体预渲染，解锁后恢复原字体上下文。
 /// Temporarily use the system face for tickets and library collages; join page preparation first and restore the context after waking.

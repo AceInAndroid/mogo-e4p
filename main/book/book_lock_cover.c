@@ -6,6 +6,7 @@
 #include "book_cover_auto.h"
 #include "book_metadata.h"
 #include "book_progress.h"
+#include "book_ticket.h"
 #include "book_title.h"
 #include "esp_heap_caps.h"
 #include "memory_manager.h"
@@ -57,7 +58,8 @@ static uint8_t *read_embedded(const char *path, unsigned *w, unsigned *h, unsign
 static uint8_t *load_cover(unsigned *w, unsigned *h, unsigned max_w, unsigned max_h) {
     char path[288];
     struct stat st;
-    if (!book_progress_last_path(path, sizeof(path)) || stat(path, &st) || !S_ISREG(st.st_mode)) return NULL;
+    if ((!book_ticket_live_path(path, sizeof(path)) && !book_progress_last_path(path, sizeof(path))) ||
+        stat(path, &st) || !S_ISREG(st.st_mode)) return NULL;
     const bool embedded = book_metadata_supported(path);
     uint8_t *gray = embedded ? read_embedded(path, w, h, max_w, max_h) : NULL;
     if (!gray) {

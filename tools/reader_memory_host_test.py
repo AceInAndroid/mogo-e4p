@@ -35,6 +35,8 @@ typedef struct {
  bool f_ready,f_data_borrowed;
 } ttf_slot_t;
 static ttf_slot_t s_slots[TTF_FONT_SLOTS];
+static ttf_slot_t s_stashed_slot;
+static bool s_stashed_valid;
 static void *work,*s_catalog,*s_pages,*s_line,*s_images,*s_page_img_start,*s_next_fb,*s_gray;
 static struct {void *glyphs;}s_glyph_maps[2];
 static void *s_prep_task;
@@ -82,9 +84,11 @@ static void reader_perf_memory_test(const char *event,const reader_memory_stats_
 '''
 UNIT=UNIT.replace('SHELF_CONTEXT_DECLARATIONS',declarations())+implementation()
 for path, name in [
+    ('main/font/ttf_font.c', 'visit_slot_allocations'),
     ('main/font/ttf_font.c', 'ttf_font_visit_allocations'),
     ('main/book/book_layout.c', 'book_layout_visit_allocations'),
     ('main/ui/ui_reader_background.c', 'ui_reader_background_visit_allocations'),
+    ('main/font/ttf_font.c', 'slot_memory_stats'),
     ('main/font/ttf_font.c', 'ttf_font_memory_stats'),
     ('main/book/book_layout.c', 'book_layout_memory_stats'),
     ('main/book/reader_prefetch.c', 'reader_prefetch_memory_stats'),
@@ -123,6 +127,7 @@ int main(void){
  s_slots[1].f_source=(ttf_font_source_t){.f_mem=borrowed};
  s_slots[1].f_font_data=borrowed;s_slots[1].f_data_borrowed=true;s_slots[1].f_ready=true;
  s_slots[2].f_font_data=own(102);
+ s_stashed_valid=true;s_stashed_slot.f_ready=true;s_stashed_slot.f_font_data=own(106);
  s_slots[0].f_source.f_glyf_ram=own(103);s_slots[0].f_source.f_gvar_ram=own(104);
  s_slots[0].f_file_loca=own(105);s_slots[0].f_gvar_glyph_off=own(108);
  s_slots[0].f_blocks.f_io_data=own(109);s_slots[0].f_blocks.f_io_run_buf=own(110);
@@ -139,8 +144,8 @@ int main(void){
  s_page_images=own(2*sizeof(*s_page_images));s_page_image_count=2;s_page_images[0].gray=own(128);
  s_shelf=own(129);s_guard_cache=own(130);s_editor_cover=own(131);s_covers[0].gray=own(132);s_covers[1].fast_bits=own(133);
  ready=false;unsigned before_queries=queries;reader_memory_snapshot("test");assert(queries==before_queries&&logs==1&&source_snapshots==1&&source_logs==1);ready=true;
- reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==522);
- assert(captured.font_glyphs==2*sizeof(*a)+111&&captured.font_slots==2);
+ reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==628);
+ assert(captured.font_glyphs==2*sizeof(*a)+111&&captured.font_slots==3);
  assert(captured.layout==462+2*32768&&captured.prefetch==118&&captured.background==119);
  assert(captured.prefetch_worker==1&&captured.prefetch_stack_free==1234);
  reader_memory_stats_t old=captured;reader_memory_snapshot("test");assert(!memcmp(&old,&captured,sizeof(old)));
@@ -155,7 +160,7 @@ int main(void){
  // 清空模拟拥有者后重复读零，分配查询不得触碰旧指针。
  // Clearing simulated owners allows repeated zero snapshots without querying stale pointers.
  for(unsigned i=0;i<64;++i)if(allocated[i].pointer){free(allocated[i].pointer);allocated[i].pointer=NULL;}
- memset(s_slots,0,sizeof(s_slots));memset(&s_reader_session,0,sizeof(s_reader_session));memset(s_covers,0,sizeof(s_covers));
+ memset(s_slots,0,sizeof(s_slots));memset(&s_stashed_slot,0,sizeof(s_stashed_slot));s_stashed_valid=false;memset(&s_reader_session,0,sizeof(s_reader_session));memset(s_covers,0,sizeof(s_covers));
  work=s_catalog=s_pages=s_line=s_images=s_page_img_start=s_shelf=s_guard_cache=s_editor_cover=NULL;
  s_glyph_maps[0].glyphs=s_glyph_maps[1].glyphs=NULL;
  s_page_images=NULL;s_page_image_count=0;

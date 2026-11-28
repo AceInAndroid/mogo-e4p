@@ -120,6 +120,14 @@ typedef struct {
 
 esp_err_t ttf_font_init(void);
 esp_err_t ttf_font_open(const char* path);
+/// 以流式模式（跳过 glyf/gvar 整表映射）临时打开 0 号字体；PSRAM 余量充足时暂存原 0 号槽及字形缓存，
+/// 避免锁屏卸载/重载阅读字体。失败时保持原 0 号槽完整。*stashed 指示是否已暂存旧槽。
+/// Open a temporary slot-0 face in stream-only mode (no whole-table glyf/gvar map). When PSRAM headroom
+/// permits, stash slot 0 and its caches so locking neither unloads nor reloads the reader face; failures keep slot 0 intact.
+esp_err_t ttf_font_push_stream(const char* path, bool* stashed);
+/// 释放临时锁屏字体并零耗时还原被暂存的 0 号槽及其字形/块缓存；无暂存槽时返回 false。
+/// Unload the temporary lock face and restore the stashed slot 0 with its caches in place; false if none is stashed.
+bool ttf_font_pop_stashed(void);
 /// 上一次 `ttf_font_open` 失败是否来自卡上 I/O（而非文件本身无效）。
 /// Whether the last `ttf_font_open` failed on card I/O rather than an invalid file.
 bool ttf_font_open_io_error(void);

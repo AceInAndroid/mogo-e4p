@@ -585,8 +585,10 @@ assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress
 present = function("present")
 assert 0 <= present.index("reader_present_output(") < present.index("reader_progress_note_frame(")
 assert "reader_progress_tick(ctx)" in function("on_tick")
-for name in ("book_on_exit", "before_lock", "book_on_media_lost"):
+for name in ("book_on_exit", "lock_persist", "book_on_media_lost"):
     assert "save_progress();" in function(name), name
+assert "save_progress();" not in function("before_lock")
+assert ".on_lock_persist = lock_persist" in source.read_text()
 for name in ("book_remote_direction", "shelf_turn_page", "shelf_page_arrow_rect", "reader_swipe_direction"):
     unit += function(name) + "\n"
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"

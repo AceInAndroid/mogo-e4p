@@ -48,6 +48,8 @@ static bool frame_ready, s_lock_feedback_visible, feedback_seen, final_ok=true;
 static unsigned full_presents, entry_clears;
 enum { LOCK_STYLES=7, APP_LOCK_STYLE_BOOK_COVER=6 };
 static unsigned draws[LOCK_STYLES],fallback,presents,auths,font_begin,font_end,pause,resume,clear_resume;
+static unsigned lock_commits,lock_cancels,live_clears;
+static bool panel_off;
 static unsigned cellular_pause,cellular_resume;
 static bool cellular_ok=true;
 static bool pin,draw_ok=true,transfer_ok=true,reader,boot_cache,cache_ok,deep_fail;
@@ -91,8 +93,11 @@ static enum EpdDrawError update_display_full(EpdiyHighlevelState *h){(void)h;++f
 static void book_lock_collage_cache_commit(const uint8_t *fb){assert(style==2&&draw_ok&&presents==1&&fb==pixels&&!memcmp(panel,pixels,FRAME_BYTES));}
 static bool ui_builtin_image_draw(uint8_t *fb,int art){assert(art==UI_BUILTIN_IMAGE_LOCK&&panel[0]==(feedback_seen?255:0x32));++fallback;memset(fb,0xfe,FRAME_BYTES);frame_ready=true;return true;}
 static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *h){(void)h;return pixels;}
-static void epd_poweron(void){}
-static void epd_poweroff(void){}
+static void epd_poweron(void){panel_off=false;}
+static void epd_poweroff(void){panel_off=true;}
+static void book_ticket_set_live(const void *live){assert(!live);++live_clears;}
+static void app_lifecycle_commit_lock(void){assert(panel_off&&(presents==1||off_presents==1));++lock_commits;}
+static void app_lifecycle_cancel_lock(void){assert(!presents&&!off_presents);++lock_cancels;}
 // 计数每一次epd_clear：解锁也不再盲刷，任何多出来的清白都会让断言失败。
 // Count every epd_clear: unlock no longer blind-clears, so any extra wipe fails the assertions.
 static void epd_clear(void){assert(frame_ready);++entry_clears;memset(panel,255,FRAME_BYTES);}
@@ -112,10 +117,10 @@ static void pico_boot_clear_resume(void){++clear_resume;}
 static bool calibration_locked;
 static void device_power_batt_calibration_lock(bool locked){assert(locked!=calibration_locked);calibration_locked=locked;}
 static void app_lock_wait_key_idle(int ms){assert(ms==800);}
-static app_wake_source_t app_light_sleep_wait(void *acc){(void)acc;assert(!key_sampling&&calibration_locked);return APP_WAKE_KEY;}
+static app_wake_source_t app_light_sleep_wait(void *acc){(void)acc;assert(!key_sampling&&calibration_locked&&panel_off&&lock_commits>=1);return APP_WAKE_KEY;}
 static app_wake_source_t app_lock_sleep_wait(EpdiyHighlevelState *hl,void *acc){assert(hl);return app_light_sleep_wait(acc);}
 static bool app_shutdown_present(EpdiyHighlevelState *hl){assert(hl);off_attempted=true;++off_presents;return true;}
-static int app_enter_host_sleep(int mode){assert(mode==APP_SLEEP_OFF&&off_presents==1);if(deep_fail)return -1;longjmp(deep,1);}
+static int app_enter_host_sleep(int mode){assert(mode==APP_SLEEP_OFF&&off_presents==1&&panel_off&&lock_commits==1);if(deep_fail)return -1;longjmp(deep,1);}
 static void device_power_drain_events(void){}
 static void device_power_consume_key_press(void){assert(!key_sampling);++key_consumes;}
 // 后台对时取消只验证被调用，本测试不桥接对时状态机。/ Cancelling background sync is only counted as called; this test does not bridge its state machine.
@@ -125,7 +130,7 @@ static void app_weather_cancel_join(void){}
 static void app_time_service_cancel(void){++time_cancels;}
 static int64_t esp_timer_get_time(void){return 2000000;}
 static bool lock_screen_restore(uint8_t *fb){if(style==APP_LOCK_STYLE_CLOCK||!cache_ok||cached_style!=style)return false;memset(fb,0x10+style,FRAME_BYTES);return true;}
-static void lock_screen_authenticate(void *h,void *tp,void *acc,bool boot){assert(calibration_locked);(void)h;assert(tp==(void*)2&&acc==(void*)1);assert(pin);assert(boot==boot_cache);assert(pixels[0]==(draw_ok?0x10+style:0xfe));++auths;}
+static void lock_screen_authenticate(void *h,void *tp,void *acc,bool boot){assert(calibration_locked&&(boot||lock_commits>=1));(void)h;assert(tp==(void*)2&&acc==(void*)1);assert(pin);assert(boot==boot_cache);assert(pixels[0]==(draw_ok?0x10+style:0xfe));++auths;}
 static int board_sd_get_info(board_sd_info_t *i){i->mounted=true;return 0;}
 static void vTaskDelay(int ms){(void)ms;}
 static int epd_width(void){return 684;}
@@ -136,7 +141,7 @@ for name in ('draw_wallpaper', 'enter_lock_and_sleep', 'app_lock_boot_gate'):
     unit += function(name, ROOT/'main/power/sleep.c') + '\n'
 unit += r'''
 static void reset(void){
- calibration_locked=false;off_attempted=false;off_presents=0;key_sampling=true;key_consumes=0;current_background=0x32;bookmark_mode=APP_BOOKMARK_MODE_FIT;memset(draws,0,sizeof(draws));fallback=presents=auths=font_begin=font_end=pause=resume=clear_resume=0;cellular_pause=cellular_resume=0;cellular_ok=true;memset(pixels,0x32,FRAME_BYTES);memset(panel,0x32,FRAME_BYTES);frame_ready=s_lock_feedback_visible=feedback_seen=false;full_presents=entry_clears=0;final_ok=true;draw_ok=transfer_ok=true;deep_fail=false;reader=boot_cache=cache_ok=false;}
+ calibration_locked=false;off_attempted=false;off_presents=0;key_sampling=true;key_consumes=0;current_background=0x32;bookmark_mode=APP_BOOKMARK_MODE_FIT;memset(draws,0,sizeof(draws));fallback=presents=auths=font_begin=font_end=pause=resume=clear_resume=0;lock_commits=lock_cancels=live_clears=0;panel_off=false;cellular_pause=cellular_resume=0;cellular_ok=true;memset(pixels,0x32,FRAME_BYTES);memset(panel,0x32,FRAME_BYTES);frame_ready=s_lock_feedback_visible=feedback_seen=false;full_presents=entry_clears=0;final_ok=true;draw_ok=transfer_ok=true;deep_fail=false;reader=boot_cache=cache_ok=false;}
 int main(void){
  EpdiyHighlevelState hl={0};int64_t ignore=0;
  // 两种来源的阅读背景只影响票根内容，不决定样式。/ Reader provenance affects ticket content, never the style.
@@ -148,7 +153,7 @@ int main(void){
   // Transparent tickets and covers use differential full GC16 without epd_clear; other styles keep the clear.
   assert(entry_clears==(overlay()?0u:1u));
   if(s==APP_LOCK_STYLE_BOOK_COVER)assert(cover_draw_crop==cover_crop);
-  assert(auths==password&&pause==1&&resume==1&&clear_resume==1&&ignore==4000&&!calibration_locked);
+  assert(auths==password&&pause==1&&resume==1&&clear_resume==1&&lock_commits==1&&!lock_cancels&&ignore==4000&&!calibration_locked);
   assert(cellular_pause==1&&cellular_resume==1);
   assert(key_sampling&&key_consumes==1);
   assert(font_begin==(s==0||s==2||s==4||s==5||s==APP_LOCK_STYLE_BOOK_COVER||password)&&font_end==font_begin&&app_settings_lock_style()==s);
@@ -163,12 +168,12 @@ int main(void){
  // 失败只用内建回退，绝不改成其他样式；传输忙时不绘锁屏。/ Draw failure falls back only to built-in art; active uploads defer lock.
  for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=false;draw_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);assert(draws[s]==1&&fallback==1&&style==s&&entry_clears==1);}
  ticket_background=0;
- reset();transfer_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);assert(!presents&&!auths&&!font_begin&&clear_resume==1&&!resume);
+ reset();transfer_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);assert(!presents&&!auths&&!font_begin&&clear_resume==1&&!lock_commits&&lock_cancels==1&&live_clears==1&&!resume);
  assert(key_sampling&&!key_consumes);
  assert(!cellular_pause&&!cellular_resume);
  reset();cellular_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);
  assert(pause==1&&cellular_pause==1&&resume==1&&!cellular_resume);
- assert(!presents&&!auths&&!font_begin&&!entry_clears&&clear_resume==1&&key_sampling&&!key_consumes);
+ assert(!presents&&!auths&&!font_begin&&!entry_clears&&clear_resume==1&&!lock_commits&&lock_cancels==1&&live_clears==1&&key_sampling&&!key_consumes);
  reset();key_sampling=false;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);assert(!key_sampling&&key_consumes==1&&ignore==4000);
  // 立即关机只输出独立关机画面，不绘制待机锁屏。
  // Immediate power-off presents independent shutdown art without drawing any lock style.

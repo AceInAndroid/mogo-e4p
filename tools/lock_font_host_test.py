@@ -16,10 +16,11 @@ unit = r'''
 #include <string.h>
 #include <sys/stat.h>
 #define ESP_OK 0
+typedef int esp_err_t;
 #define TTF_FONT_PATH_MAX 288
 #define TTF_FONT_BUILTIN "builtin"
 #define FONT_REJECT_RETRY_US (30 * 1000 * 1000)
-typedef struct {char path[288];bool reading;} app_lock_font_t;
+typedef struct {char path[288];bool reading;bool stashed;} app_lock_font_t;
 typedef struct {char path[288];} ttf_font_item_t;
 static bool s_reading,system_face,system_scale,recovery;
 static char s_rejected[TTF_FONT_PATH_MAX],corrupt[288];
@@ -28,14 +29,18 @@ static off_t s_rejected_size;
 static int64_t s_rejected_us,mock_us;
 static int64_t esp_timer_get_time(void){return mock_us;}
 static int stroke,reading_weight=2;
+static unsigned cache_clears;
 static int app_settings_book_weight_fine(void){return reading_weight;}
-static void ttf_set_stroke_adjust_fine(int level){stroke=level;}
-static void ttf_set_stroke_adjust(int level){stroke=level*16;}
+static void ttf_set_stroke_adjust_fine(int level){if(stroke!=level)++cache_clears;stroke=level;}
+static void ttf_set_stroke_adjust_fine_scoped(int level){stroke=level;}
+static void ttf_set_stroke_adjust(int level){ttf_set_stroke_adjust_fine(level*16);}
 static bool reading_aa=false,aa=true;
 static bool app_settings_book_antialias(void){return reading_aa;}
 static void ttf_set_antialias(bool enabled){aa=enabled;}
 static char chosen[288]="/fonts/system.ttf",reader[288]="/fonts/reader.ttf",active[288]="builtin",missing[288],io_error[288];
-static unsigned opens;
+static char stashed_face[288];
+static bool stashed_valid,can_stash=true;
+static unsigned opens,push_calls,pop_calls;
 static int mock_stat(const char *path,struct stat *st){
  if(!*path || !strncmp(path,"/absent/",8) || !strcmp(path,missing)){errno=ENOENT;return -1;}
  if(*io_error && !strcmp(path,io_error)){errno=EIO;return -1;}
@@ -56,11 +61,25 @@ static const ttf_font_item_t *ttf_font_item(int index){(void)index;return NULL;}
 static bool ttf_font_open_io_error(void){return false;}
 static int ttf_font_open(const char *path){++opens;if(!strcmp(path,missing)||!strcmp(path,corrupt)){active[0]=0;return -1;}snprintf(active,sizeof(active),"%s",path);return ESP_OK;}
 static int ttf_font_open_builtin(void){return ttf_font_open("builtin");}
+static int ttf_font_push_stream(const char *path,bool *stashed){
+ ++push_calls;if(stashed)*stashed=false;
+ if(can_stash&&!stashed_valid&&active[0]){
+  if(!strcmp(path,missing)||!strcmp(path,corrupt))return -1;
+  snprintf(stashed_face,sizeof(stashed_face),"%s",active);stashed_valid=true;
+  snprintf(active,sizeof(active),"%s",path);if(stashed)*stashed=true;return ESP_OK;
+ }
+ if(!strcmp(path,missing)||!strcmp(path,corrupt)){active[0]=0;return -1;}
+ snprintf(active,sizeof(active),"%s",path);return ESP_OK;
+}
+static bool ttf_font_pop_stashed(void){
+ ++pop_calls;if(!stashed_valid)return false;
+ snprintf(active,sizeof(active),"%s",stashed_face);stashed_face[0]=0;stashed_valid=false;return true;
+}
 static void ui_text_set_system_font(bool on){system_face=on;}
 static void ui_text_set_system_scale(bool on){system_scale=on;}
 static void ui_nav_status_font_context(bool reading,bool changed){(void)changed;assert(reading==s_reading);}
 '''
-for name in ('font_file', 'live_face', 'system_path', 'activate', 'app_font_activate_system', 'app_font_activate_reading',
+for name in ('font_file', 'live_face', 'system_path', 'activate_face', 'activate', 'app_font_activate_system', 'app_font_activate_reading',
              'app_font_retry_active', 'app_font_begin_lock', 'app_font_end_lock'):
     unit += function(name, FONT) + '\n'
 unit += r'''
@@ -73,20 +92,40 @@ int main(void){
  missing[0]=0;assert(app_font_retry_active()&&!strcmp(active,chosen));
  assert(!app_font_retry_active());
 
+ // 阅读页锁屏流式借用系统字体并暂存 0 号槽，解锁零重开且不清空字形缓存。
+ // Reader lock borrows a stream-only system face while stashing slot 0; wake restores with zero reopens and no cache clears.
  app_font_activate_reading();assert(s_reading&&!system_face&&!system_scale&&!strcmp(active,reader)&&stroke==reading_weight&&!aa);
+ unsigned opens_before=opens,clears_before=cache_clears,pushes_before=push_calls,pops_before=pop_calls;
  app_font_begin_lock(&saved);assert(!s_reading&&system_face&&system_scale&&!strcmp(active,chosen)&&stroke==0&&aa);
- assert(saved.reading&&!strcmp(saved.path,reader));
+ assert(saved.reading&&saved.stashed&&!strcmp(saved.path,reader)&&push_calls==pushes_before+1&&opens==opens_before&&cache_clears==clears_before);
+ // 嵌套锁屏（定时关机）同路径短路，不覆盖外层暂存槽。/ Nested lock (timed shutdown) short-circuits on the same face without clobbering the outer stash.
+ app_lock_font_t nested;
+ app_font_begin_lock(&nested);assert(!nested.stashed&&push_calls==pushes_before+1&&opens==opens_before);
+ app_font_end_lock(&nested);assert(stashed_valid&&!strcmp(active,chosen));
  app_font_end_lock(&saved);assert(s_reading&&!system_face&&!system_scale&&!strcmp(active,reader)&&stroke==reading_weight&&!aa);
- app_font_activate_system();unsigned before=opens;
- app_font_begin_lock(&saved);assert(!s_reading&&system_face&&system_scale&&!strcmp(active,chosen)&&stroke==0);
- app_font_end_lock(&saved);assert(!s_reading&&system_face&&system_scale&&!strcmp(active,chosen)&&opens==before);
- app_font_activate_reading();app_font_begin_lock(&saved);strcpy(missing,reader);
+ assert(pop_calls==pops_before+1&&opens==opens_before&&cache_clears==clears_before&&!stashed_valid);
+ // 系统页锁屏已是同路径：零推栈、零重开。/ System page already on system face: zero pushes and zero opens.
+ app_font_activate_system();unsigned before=opens;pushes_before=push_calls;
+ app_font_begin_lock(&saved);assert(!s_reading&&system_face&&system_scale&&!strcmp(active,chosen)&&stroke==0&&!saved.stashed);
+ app_font_end_lock(&saved);assert(!s_reading&&system_face&&system_scale&&!strcmp(active,chosen)&&opens==before&&push_calls==pushes_before);
+ // 低内存回退（无法暂存）与锁屏期间失卡（暂存槽被卸）均走回退重开；缺失阅读字体安全退回内建。
+ // Both low-PSRAM fallback (not stashed) and media-lost unload during lock fall back to activate() and builtin when missing.
+ can_stash=false;app_font_activate_reading();app_font_begin_lock(&saved);assert(!saved.stashed);strcpy(missing,reader);
  app_font_end_lock(&saved);assert(s_reading&&!system_face&&!system_scale&&ttf_font_is_builtin());
+ can_stash=true;missing[0]=0;app_font_activate_reading();app_font_begin_lock(&saved);assert(saved.stashed);
+ stashed_valid=false;strcpy(missing,reader);
+ app_font_end_lock(&saved);assert(s_reading&&!system_face&&!system_scale&&ttf_font_is_builtin());
+ // 临时锁屏字体损坏失败时保留已暂存的阅读字体，不回退内建。
+ // A corrupt lock face keeps the stashed reader face intact without dropping to built-in.
+ missing[0]=0;app_font_activate_reading();strcpy(corrupt,chosen);
+ app_font_begin_lock(&saved);assert(!saved.stashed&&!stashed_valid&&!strcmp(active,reader));
+ app_font_end_lock(&saved);assert(s_reading&&!strcmp(active,reader));
+ corrupt[0]=0;s_rejected[0]=0;
  strcpy(missing,chosen);app_font_begin_lock(&saved);assert(ttf_font_is_builtin()&&!system_face&&system_scale);
  assert(!strcmp(chosen,"/fonts/system.ttf")&&!strcmp(reader,"/fonts/reader.ttf"));
- app_font_end_lock(&saved);assert(s_reading&&!system_face&&!system_scale);
+ app_font_end_lock(&saved);assert(s_reading&&!system_face&&!system_scale&&!strcmp(active,reader));
  missing[0]=chosen[0]=0;app_font_begin_lock(&saved);assert(ttf_font_is_builtin()&&!system_face&&system_scale);
- app_font_end_lock(&saved);assert(s_reading&&!system_scale);
+ app_font_end_lock(&saved);assert(s_reading&&!system_scale&&!strcmp(active,reader));
  // 已装载的字体从卡上消失：重试不碰卡也不换内建，多次重试保持稳定。/ A face already loaded when its card file disappears: the retry never touches the card or swaps to built-in, and repeats stay stable.
  strcpy(reader,"/fonts/reader.ttf");missing[0]=0;app_font_activate_reading();strcpy(missing,reader);
  before=opens;assert(!app_font_retry_active()&&!ttf_font_is_builtin()&&!strcmp(active,reader)&&opens==before);

@@ -53,7 +53,7 @@ void *heap_caps_calloc(size_t n,size_t s,int caps);
 void *heap_caps_realloc(void *p,size_t n,int caps);
 void heap_caps_free(void *p);
 size_t heap_caps_get_allocated_size(void *p);
-static inline size_t heap_caps_get_largest_free_block(int caps){(void)caps;return 0;}
+size_t heap_caps_get_largest_free_block(int caps);
 ''')
     assets = '#include <stdint.h>\nconst uint8_t data[] asm("_binary_builtin_ttf_start")={'
     assets += ','.join(map(str, font)) + '};\n'
@@ -71,8 +71,9 @@ static inline size_t heap_caps_get_largest_free_block(int caps){(void)caps;retur
 #include <string.h>
 #include <unistd.h>
 typedef union {max_align_t align;size_t bytes;} allocation_t;
-static size_t live,peak;
+static size_t live,peak,largest_free_block;
 static unsigned opens,active_fd,max_fd,painted,ui_scale=100;
+size_t heap_caps_get_largest_free_block(int caps){(void)caps;return largest_free_block;}
 unsigned app_settings_system_font_size(void){return ui_scale;}
 uint8_t app_settings_system_contrast(void){return 100;}
 void *heap_caps_malloc(size_t n,int caps){(void)caps;allocation_t *p=malloc(sizeof(*p)+n);assert(p);p->bytes=n;live+=n;if(live>peak)peak=live;return p+1;}
@@ -228,6 +229,68 @@ int main(int argc,char **argv){
   check_font_memory();assert(live<resident+128*1024&&peak<1024*1024);
  }
  assert(widths[1]>widths[0]&&max_fd==1);
+ // 锁屏流式借用与 0 号槽暂存：跳过 glyf 整表映射，不丢阅读字形缓存，解锁零重开；失败回滚与低内存回退均无泄漏。
+ // Stream-only lock stash: skips whole-table glyf maps, preserves reader glyph cache, pops with zero reopens; failure rollback, low-PSRAM fallback and unload stay leak-free.
+ {
+  largest_free_block=4u*1024u*1024u;
+  assert(ttf_font_open(argv[2])==ESP_OK&&!strcmp(ttf_font_path(),argv[2])&&active_fd==1);
+  // 验证无光栅化行高测量：冷缓存测高不新增字形缓存占用，且结果与实际光栅化绘制后的缓存字形逐像素一致。
+  // Raster-free line measurement adds zero glyph-cache allocations and matches cached rasterized glyphs across sizes and strokes.
+  const int check_px[]={18,26,32,40,48};
+  for(int level=-2;level<=2;++level){
+   ttf_set_stroke_adjust(level);
+   for(unsigned i=0;i<sizeof(check_px)/sizeof(check_px[0]);++i){
+    int cold_above=0,cold_below=0,warm_above=0,warm_below=0;
+    ttf_font_cache_clear();
+    ttf_measure_line_px(check_px[i],text,&cold_above,&cold_below);
+    size_t after_cold_measure=live;
+    ttf_measure_line_px(check_px[i],text,&warm_above,&warm_below);
+    assert(live==after_cold_measure&&cold_above==warm_above&&cold_below==warm_below);
+    record_coverage=true;memset(pixels,15,sizeof(pixels));
+    ttf_draw_text_px(pixels,20,100,check_px[i],text,EPD_DRAW_ALIGN_LEFT,0,15);
+    ttf_measure_line_px(check_px[i],text,&warm_above,&warm_below);
+    assert(cold_above==warm_above&&cold_below==warm_below);
+   }
+  }
+  ttf_set_stroke_adjust(0);record_coverage=true;
+  // 预热阅读字形缓存，再暂存 0 号槽以流式打开 system.ttf。
+  // Warm the reader glyph cache, then stash slot 0 to open system.ttf in stream-only mode.
+  ttf_draw_text_px(pixels,20,100,40,text,EPD_DRAW_ALIGN_LEFT,0,15);
+  size_t reader_warm_live=live;unsigned opens_before=opens;bool stashed=false;
+  assert(ttf_font_push_stream(argv[1],&stashed)==ESP_OK&&stashed&&!strcmp(ttf_font_path(),argv[1])&&active_fd==2);
+  assert((unsigned)ttf_text_width_px(40,text)==widths[0]);
+  // 流式打开不映射 glyf 整表，且内存盘点覆盖暂存槽与当前槽全部字节。
+  // Stream-only open skips whole-table glyf maps and memory inventory covers both active and stashed slots.
+  check_font_memory();
+  ui_text_set_system_font(true);
+  assert(ui_text_fit_px(32,200,58,text)>0&&ui_text_fit_px(32,200,58,text)<=32);
+  ui_text_set_system_font(false);
+  assert(ttf_font_pop_stashed()&&!strcmp(ttf_font_path(),argv[2])&&active_fd==1&&opens==opens_before+1);
+  assert(live==reader_warm_live&&(unsigned)ttf_text_width_px(40,text)==widths[1]);
+  // 还原后直接绘制不增加任何新缓存分配，证明阅读字形缓存完整保留。
+  // Drawing right after pop allocates zero new glyph bytes, proving the reader glyph cache survived intact.
+  ttf_draw_text_px(pixels,20,100,40,text,EPD_DRAW_ALIGN_LEFT,0,15);
+  assert(live==reader_warm_live);
+  record_coverage=false;
+  assert(!ttf_font_pop_stashed());
+  // 目标文件不存在时回滚，原阅读槽完整保留。
+  // Missing target rolls back cleanly with slot 0 intact.
+  stashed=true;assert(ttf_font_push_stream("/absent/missing.ttf",&stashed)!=ESP_OK&&!stashed);
+  assert(!strcmp(ttf_font_path(),argv[2])&&active_fd==1&&live==reader_warm_live);
+  check_font_memory();
+  // 暂存状态下调用 ttf_font_unload 同步释放暂存槽与临时槽，句柄与内存全部归零。
+  // ttf_font_unload while stashed releases both active and stashed slots cleanly.
+  assert(ttf_font_push_stream(argv[1],&stashed)==ESP_OK&&stashed&&active_fd==2);
+  assert(ttf_font_cache_clear_all()>0);check_font_memory();
+  ttf_font_unload();assert(!active_fd&&!ttf_font_ready()&&!ttf_font_pop_stashed());check_font_memory();
+  // 低 PSRAM 余量时自动回退原地流式打开，不暂存且不泄漏。
+  // Low PSRAM headroom falls back to in-place stream-only open without stashing or leaking.
+  largest_free_block=512u*1024u;
+  assert(ttf_font_open(argv[2])==ESP_OK&&active_fd==1);
+  stashed=true;assert(ttf_font_push_stream(argv[1],&stashed)==ESP_OK&&!stashed&&active_fd==1&&!strcmp(ttf_font_path(),argv[1]));
+  assert(!ttf_font_pop_stashed());
+  largest_free_block=0;
+ }
  ttf_font_unload();assert(!active_fd&&!ttf_font_ready()&&!ttf_font_has_text(text));
  // 每次失败/换槽都交还镜像；首次块工作区保留后，重复退出的常驻占用不增长。
  // Failed/replaced slots release images; after initial block workspaces persist, repeated exits retain constant resident bytes.

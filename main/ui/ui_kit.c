@@ -377,15 +377,19 @@ int ui_text_fit_px(int px, int width_limit, int height_limit, const char *text) 
     const bool builtin = (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text);
     int lo = 1, hi = px, best = 0;
     while (lo <= hi) {
-        int above = 0, below = 0;
-        if (builtin) ui_font_measure_line_px(px,text,&above,&below);
-        else ttf_measure_line_px(px,text,&above,&below);
-        // 基线与居中坐标分别取整，预留两像素避免奇数字形越过控件边界。
-        // Reserve two pixels for separate baseline/center rounding on odd glyph bounds.
-        if (ui_text_fixed_width_px(px,text) <= width_limit && above + below + 2 <= height_limit) {
-            best = px;
-            if (px == hi) break;
-            lo = px + 1;
+        // 先按常驻字宽表判宽，超限时直接跳过耗时的字形测高。
+        // Check RAM advances before measuring glyph heights so too-wide sizes skip height probes.
+        if (ui_text_fixed_width_px(px, text) <= width_limit) {
+            int above = 0, below = 0;
+            if (builtin) ui_font_measure_line_px(px, text, &above, &below);
+            else ttf_measure_line_px(px, text, &above, &below);
+            // 基线与居中坐标分别取整，预留两像素避免奇数字形越过控件边界。
+            // Reserve two pixels for separate baseline/center rounding on odd glyph bounds.
+            if (above + below + 2 <= height_limit) {
+                best = px;
+                if (px == hi) break;
+                lo = px + 1;
+            } else hi = px - 1;
         } else hi = px - 1;
         px = lo + (hi - lo) / 2;
     }

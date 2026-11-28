@@ -133,6 +133,14 @@ int main(void){
     commit_failure=ESP_FAIL;assert(book_progress_save(sd,&p)==ESP_FAIL);
     assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==4);commit_failure=0;
     assert(book_progress_save(flash,&p)==ESP_OK);assert(book_progress_set_last_path(flash)==ESP_OK);
+    // 重复写入相同最近路径时幂等返回，不写 NVS、不递增 revision，避免下次锁屏重复写盘。
+    // Re-setting the same last path is idempotent: no NVS commit and no revision bump.
+    {
+        int commits_before = commits;
+        uint32_t rev_before = book_progress_revision();
+        assert(book_progress_set_last_path(flash)==ESP_OK);
+        assert(commits==commits_before && book_progress_revision()==rev_before);
+    }
     assert(book_progress_forget(sd)==ESP_OK);assert(!book_progress_load(sd,p.file_size,&q));
     assert(book_progress_load(flash,p.file_size,&q)&&!strcmp(last,flash));
     assert(book_progress_save(sd,&p)==ESP_OK);assert(book_progress_set_last_path(sd)==ESP_OK);
