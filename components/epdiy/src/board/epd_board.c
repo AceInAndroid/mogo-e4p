@@ -58,24 +58,24 @@ const EpdBoardDefinition* epd_current_board() {
     return epd_board;
 }
 
-/**
- * 设置 EPD “模式”位和“输出使能”位。
- * state = true 则两个信号都被设置为1。
- *
- * 最后调用 epd_board->set_ctrl() 将修改同步到硬件。
- */
-void epd_set_mode(bool state) {
+// 始终先同步逻辑状态；只有本次扫描明确请求且板上支持时才走直连脚。
+// Always update the control shadow; use direct pins only for an opted-in scan on a capable board.
+void epd_set_scan_mode(bool state, bool direct_pins) {
     ctrl_state.ep_output_enable = state;
     ctrl_state.ep_mode = state;
-
-    // 掩码：表示本次写入哪些字段需要生效
+    if (direct_pins && epd_board->set_mode_pins) {
+        epd_board->set_mode_pins(state);
+        return;
+    }
     epd_ctrl_state_t mask = {
         .ep_output_enable = true,
         .ep_mode = true,
     };
-    
-    // 将修改写入实际硬件
     epd_board->set_ctrl(&ctrl_state, &mask);
+}
+
+void epd_set_mode(bool state) {
+    epd_set_scan_mode(state, false);
 }
 
 /**

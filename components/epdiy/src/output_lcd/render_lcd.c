@@ -77,7 +77,8 @@ static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
 }
 
 void lcd_do_update(RenderContext_t* ctx) {
-    epd_set_mode(1);
+    const bool direct_pins = ctx->cycle_frames == 1 && (ctx->mode & MODE_DIRECT_MODE_PINS);
+    epd_set_scan_mode(true, direct_pins);
 
     for (uint8_t k = 0; k < ctx->cycle_frames; k++) {
         epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
@@ -113,7 +114,7 @@ void lcd_do_update(RenderContext_t* ctx) {
     epd_lcd_line_source_cb(NULL, NULL);
     epd_lcd_frame_done_cb(NULL, NULL);
 
-    epd_set_mode(0);
+    epd_set_scan_mode(false, direct_pins);
 }
 
 __attribute__((optimize("O3"))) static bool IRAM_ATTR

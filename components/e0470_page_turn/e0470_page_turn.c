@@ -261,6 +261,37 @@ static void copy_front_to_back(EpdiyHighlevelState* hl, EpdRect phys) {
     }
 }
 
+// 单相扫描每拍重建遮罩且不跳前导相位；只交织像素，不统计脏列或迁移种类。
+// Each single-phase scan rebuilds its masks and never skips leading phases; only interlace the pixels.
+static void pack_reader_body(EpdiyHighlevelState* hl, EpdRect body, int width) {
+    int x0, x1;
+    epd_difference_column_range(body, &x0, &x1);
+    const int bytes = (x1 - x0) / 2;
+    epd_leading_skip_discard();
+    for (int y = body.y; y < body.y + body.height; ++y) {
+        const int start = (y * width + x0) / 2;
+        const uint8_t* to = hl->front_fb + start;
+        const uint8_t* from = hl->back_fb + start;
+        uint8_t* out = hl->difference_fb + 2 * start;
+        for (int p = 0; p < bytes; p += 4) {
+            // 四个源字节含八个像素；白对白仍写真实 FF，不能跳过或写成保持码。
+            // Four source bytes hold eight pixels; white-to-white must still emit real FF transitions.
+            uint32_t t, f;
+            memcpy(&t, to + p, sizeof(t));
+            memcpy(&f, from + p, sizeof(f));
+            if ((t & f) == UINT32_MAX) {
+                memset(out + 2 * p, 0xff, 8);
+            } else {
+                for (int k = 0; k < 4; ++k) {
+                    const uint8_t target = to[p + k], old = from[p + k];
+                    out[2 * (p + k)] = (uint8_t)((target << 4) | (old & 15));
+                    out[2 * (p + k) + 1] = (uint8_t)((target & 0xf0) | (old >> 4));
+                }
+            }
+        }
+    }
+}
+
 // 仅打包明确请求的栏位差分；00/FF 表示静态纯黑/纯白，EE 表示保持。
 // Pack differences only in requested bars; 00/FF denote static black/white and EE means hold.
 static unsigned pack_reader_chrome(EpdiyHighlevelState* hl, EpdRect body, int w, int h,
@@ -279,6 +310,25 @@ static unsigned pack_reader_chrome(EpdiyHighlevelState* hl, EpdRect body, int w,
         }
         for (int side = 0; side < 2; ++side) {
             for (int x = starts[side]; x < ends[side]; ++x) {
+                // 一组八个白点的 5×5 邻域合并为五行十二像素；混合区和面板边缘仍逐点判断。
+                // Eight adjacent white targets share a 12-pixel, five-row neighborhood; use scalar checks at edges or for mixed groups.
+                if (reinforce_white && !(x & 7) && x >= 2 && x + 8 <= ends[side] && x + 10 <= w) {
+                    bool blank = true;
+                    for (int yy = 0; yy < paper.rows && blank; ++yy) {
+                        const int i = yy * stride + x / 2;
+                        uint32_t a, b;
+                        memcpy(&a, paper.back + i, sizeof(a));
+                        memcpy(&b, paper.front + i, sizeof(b));
+                        blank = (a & b) == UINT32_MAX &&
+                            (paper.back[i - 1] & paper.front[i - 1] & paper.back[i + 4] & paper.front[i + 4]) == 0xff;
+                    }
+                    if (blank) {
+                        memset(hl->difference_fb + row + x, 0xff, 8);
+                        found |= 4;
+                        x += 7;
+                        continue;
+                    }
+                }
                 const size_t p = (row + x) / 2;
                 const int shift = (x & 1) * 4;
                 const unsigned old = (hl->back_fb[p] >> shift) & 15;
@@ -309,8 +359,16 @@ static uint64_t reader_chrome_ticks(const EpdWaveformPhases* gl, int all_active,
     return pushes ? 0 : mask;
 }
 
+typedef enum {
+    TURN_SPACED,  ///< 错开多拍启动 / Spaced band launches
+    TURN_COMPACT, ///< 每拍启动一带 / One band per tick
+    TURN_READER,  ///< 阅读专用差分与延后上电 / Reader-only packing and deferred power
+} turn_path_t;
+
 static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
-    e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count, bool compact, unsigned chrome_pushes, const EpdRect* chrome, bool* scanned) {
+    e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count, turn_path_t path,
+    unsigned chrome_pushes, const EpdRect* chrome, bool* scanned) {
+    const bool compact = path != TURN_SPACED;
     if (hl == NULL) return EPD_DRAW_NO_PHASES_AVAILABLE;
     if (band_count < 2 || band_count > TURN_BANDS_MAX) return EPD_DRAW_INVALID_CROP;
     if (dir > E0470_TURN_BTT) dir = E0470_TURN_RTL;
@@ -370,11 +428,10 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
             return EPD_DRAW_INVALID_CROP;
     }
     if (!build_luts(gl)) return EPD_DRAW_NO_PHASES_AVAILABLE;
-    epd_poweron();
-
-    const int64_t t_all = esp_timer_get_time();
+    if (path != TURN_READER) epd_poweron();
     const int64_t t_gen = esp_timer_get_time();
-    epd_difference_image_cropped(
+    if (path == TURN_READER) pack_reader_body(hl, phys, fb_w);
+    else epd_difference_image_cropped(
         hl->front_fb, hl->back_fb, phys, hl->difference_fb, hl->dirty_lines, hl->dirty_columns
     );
     uint64_t chrome_ticks = chrome_crop ? reader_chrome_ticks(gl, bands - 1, chrome_pushes) : 0;
@@ -399,6 +456,12 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
     }
     const int64_t gen_us = esp_timer_get_time() - t_gen;
 
+    // 仅阅读：差分和栏位均已就绪再上电，不延长空闲期限，也不将升压计入扫描节拍。
+    // Reader only: power up after body and chrome preparation, without extending idle HV or counting ramp time as a scan tick.
+    if (path == TURN_READER) epd_poweron();
+    const int64_t t_scan = esp_timer_get_time();
+    enum EpdDrawMode tick_mode = MODE_PACKING_1PPB_DIFFERENCE | MODE_DU;
+    if (path == TURN_READER) tick_mode |= MODE_DIRECT_MODE_PINS;
     int64_t draw_us = 0;
     enum EpdDrawError err = EPD_DRAW_SUCCESS;
     for (int tick = 0; tick < ticks; tick++) {
@@ -464,7 +527,7 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
             epd_full_screen(),
             hl->difference_fb,
             epd_full_screen(),
-            MODE_PACKING_1PPB_DIFFERENCE | MODE_DU,
+            tick_mode,
             25,
             hl->dirty_lines,
             hl->dirty_columns,
@@ -494,35 +557,35 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
         (int)(gen_us / 1000),
         (int)(draw_us / 1000),
         ticks ? (int)(draw_us / ticks) : 0,
-        (int)((esp_timer_get_time() - t_all) / 1000),
+        (int)((gen_us + esp_timer_get_time() - t_scan) / 1000),
         (int)err
     );
     return err;
 }
 
 enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir) {
-    return page_turn_run(hl, area, dir, &E0470_WAVEFORM, TURN_DEFAULT_BANDS, true, 0, NULL, NULL);
+    return page_turn_run(hl, area, dir, &E0470_WAVEFORM, TURN_DEFAULT_BANDS, TURN_COMPACT, 0, NULL, NULL);
 }
 
 enum EpdDrawError e0470_page_turn_with_waveform(EpdiyHighlevelState* hl, EpdRect area,
     e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count) {
-    return page_turn_run(hl, area, dir, waveform, band_count, false, 0, NULL, NULL);
+    return page_turn_run(hl, area, dir, waveform, band_count, TURN_SPACED, 0, NULL, NULL);
 }
 
 enum EpdDrawError e0470_page_turn_with_waveform_compact(EpdiyHighlevelState* hl, EpdRect area,
     e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned band_count) {
-    return page_turn_run(hl, area, dir, waveform, band_count, true, 0, NULL, NULL);
+    return page_turn_run(hl, area, dir, waveform, band_count, TURN_COMPACT, 0, NULL, NULL);
 }
 
 enum EpdDrawError e0470_page_turn_reader(EpdiyHighlevelState* hl, EpdRect body,
     e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned chrome_pushes) {
-    return page_turn_run(hl, body, dir, waveform, TURN_DEFAULT_BANDS, true, chrome_pushes, NULL, NULL);
+    return page_turn_run(hl, body, dir, waveform, TURN_DEFAULT_BANDS, TURN_READER, chrome_pushes, NULL, NULL);
 }
 
 enum EpdDrawError e0470_page_turn_reader_joined(EpdiyHighlevelState* hl, EpdRect body,
     e0470_turn_dir_t dir, const EpdWaveform* waveform, unsigned chrome_pushes, const EpdRect chrome[2], bool* scanned) {
     *scanned = false;
-    return page_turn_run(hl, body, dir, waveform, TURN_DEFAULT_BANDS, true, chrome_pushes, chrome, scanned);
+    return page_turn_run(hl, body, dir, waveform, TURN_DEFAULT_BANDS, TURN_READER, chrome_pushes, chrome, scanned);
 }
 
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState* hl, EpdRect area,

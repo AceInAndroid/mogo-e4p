@@ -112,6 +112,7 @@ enum EpdDrawMode {
     /// Enforce NOT using S3 Vector extensions.
     /// USed for testing.
     MODE_FORCE_NO_PIE = 0x800,
+    MODE_DIRECT_MODE_PINS = 0x1000, ///< 单帧扫描优先用板上直连模式脚，不改变波形。/ Prefer direct mode pins for this single-frame scan; keep its waveform.
 };
 
 /** Display software rotation.

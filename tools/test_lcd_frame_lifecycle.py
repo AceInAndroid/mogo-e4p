@@ -19,6 +19,7 @@ harness = r'''
 #define IRAM_ATTR
 #define NUM_RENDER_THREADS 2
 #define EPD_DRAW_EMPTY_LINE_QUEUE 0x400
+#define MODE_DIRECT_MODE_PINS 0x1000
 #define pdFALSE 0
 #define portMAX_DELAY -1
 #define portYIELD_FROM_ISR() ((void)0)
@@ -27,6 +28,7 @@ typedef void (*frame_done_func_t)(void*);
 typedef struct { int current, last; } LineQueue_t;
 typedef struct {
  bool frame_ended;
+ int mode;
  int lines_consumed, lines_total, error, current_frame, cycle_frames;
  int frame_done, feed_done_smphr[2], feed_tasks[2];
  LineQueue_t line_queues[2];
@@ -39,7 +41,12 @@ static void epd_lcd_frame_done_cb(frame_done_func_t cb, void *ctx) {
 }
 static void epd_lcd_line_source_cb(void *cb, void *ctx) {(void)cb; (void)ctx;}
 static void xSemaphoreGiveFromISR(int sem, int *awoken) {(void)sem; (void)awoken;}
-static void epd_set_mode(int m) {mode=m;}
+static int direct_edges, normal_edges;
+static void epd_set_scan_mode(bool m, bool direct) {
+ assert(mode != m);
+ if (direct) ++direct_edges; else ++normal_edges;
+ mode=m;
+}
 static int xPortGetCoreID(void) {return 0;}
 static void prepare_context_for_next_frame(RenderContext_t *ctx) {
  phases++; joins=0; ctx->lines_consumed=0;
@@ -76,6 +83,14 @@ int main(void) {
    assert(ctx.line_queues[1].current==ctx.line_queues[1].last);
   } else assert(!ctx.error && phases==36 && ctx.current_frame==36);
  }
+ // 标记不可泄漏到多帧、失败后的下次扫描或未标记单帧。
+ // The per-draw hint must not leak to multi-frame draws, subsequent recovery or unmarked single frames.
+ direct_edges=normal_edges=0;
+ RenderContext_t tick={.mode=MODE_DIRECT_MODE_PINS,.cycle_frames=1,.lines_total=688,.frame_done=10,.feed_done_smphr={11,12}};
+ for(failure=0;failure<=1;++failure) { tick.error=0; lcd_do_update(&tick); assert(!mode); }
+ failure=0; tick.error=0; tick.mode=0; lcd_do_update(&tick);
+ tick.mode=MODE_DIRECT_MODE_PINS; tick.cycle_frames=2; lcd_do_update(&tick);
+ assert(!mode && direct_edges==4 && normal_edges==4);
  puts("LCD lifecycle PASS: incomplete scan, underrun, join-before-reset, normal phases");
 }
 '''

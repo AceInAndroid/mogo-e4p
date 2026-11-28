@@ -38,6 +38,8 @@ static bool check_chrome, check_joined, check_white;
 static int staged_count;
 static EpdRect difference_crop;
 static int scans, fail_at, differences, powerons;
+static bool reader_call, reader_prepared;
+static const EpdRect* expected_chrome;
 static int phase_hits[37];
 static int test_bands=8, test_launch_step=1;
 static int lut_builds;
@@ -52,7 +54,46 @@ int epd_width(void) { return WIDTH; }
 int epd_height(void) { return HEIGHT; }
 enum EpdRotation epd_get_rotation(void) { return rotation; }
 EpdRect epd_full_screen(void) { return (EpdRect){0, 0, WIDTH, HEIGHT}; }
-void epd_poweron(void) { ++powerons; }
+void epd_leading_skip_discard(void) { assert(reader_call); reader_prepared = true; }
+void epd_difference_column_range(EpdRect area, int* left, int* right) {
+    *left = area.x & ~31;
+    *right = (area.x + area.width + 31) & ~31;
+    if (*right > WIDTH) *right = WIDTH;
+    difference_crop = area;
+}
+static unsigned pixel(const uint8_t* frame, int x, int y) {
+    return (frame[(WIDTH * y + x) / 2] >> ((x & 1) * 4)) & 15;
+}
+// 上电时逐像素对照标量基准，连同 5×5 补白邻域、奇数边界和已请求栏位。
+// At power-on compare every prepared pixel with a scalar oracle including white neighborhoods, odd edges and requested bars.
+void epd_poweron(void) {
+    ++powerons;
+    if (!reader_call) return;
+    assert(reader_prepared && !scans);
+    reader_prepared = false;
+    for (int y = 0; y < HEIGHT; ++y) for (int x = 0; x < WIDTH; ++x) {
+        const unsigned to = pixel(front,x,y), from = pixel(back,x,y);
+        const bool body = x >= difference_crop.x && x < difference_crop.x + difference_crop.width;
+        bool published = body;
+        if (expected_chrome) for (int i=0; i<2; ++i) {
+            EpdRect c=expected_chrome[i];
+            published |= x>=c.x && x<c.x+c.width && y>=c.y && y<c.y+c.height;
+        }
+        unsigned expected = (to << 4) | from;
+        if (!body && !(published && to != from)) {
+            expected = (to | from) == 0 ? 0 : 0xee;
+            if (to == 15 && from == 15) {
+                bool white = true;
+                for (int j=y-2; j<=y+2 && white; ++j) for (int k=x-2; k<=x+2 && white; ++k) {
+                    if (j>=0 && j<HEIGHT && k>=0 && k<WIDTH)
+                        white = pixel(front,k,j)==15 && pixel(back,k,j)==15;
+                }
+                if (white) expected=0xff;
+            }
+        }
+        assert(diff[y*WIDTH+x] == expected);
+    }
+}
 int64_t esp_timer_get_time(void) { return now_us; }
 void esp_rom_delay_us(uint32_t us) { now_us += us; }
 const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode) {
@@ -71,6 +112,7 @@ EpdRect epd_difference_image_cropped(const uint8_t* to, const uint8_t* from, Epd
     assert(to == front && from == back && difference == diff && lines == dirty_lines && columns == dirty_columns);
     assert(area.x >= 0 && area.y >= 0 && area.x + area.width <= WIDTH &&
            area.y + area.height <= HEIGHT && area.width > 0 && area.height > 0);
+    assert(!reader_call);
     ++differences;
     difference_crop = area;
     return area;
@@ -113,7 +155,9 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
                                  enum EpdDrawMode mode, int temperature, const bool* lines,
                                  const uint8_t* columns, const EpdWaveform* waveform) {
     assert(area.width == WIDTH && crop.height == HEIGHT && data == diff);
-    assert(mode == (MODE_PACKING_1PPB_DIFFERENCE | MODE_DU) && temperature == 25);
+    enum EpdDrawMode expected_mode = MODE_PACKING_1PPB_DIFFERENCE | MODE_DU;
+    if (reader_call) expected_mode |= MODE_DIRECT_MODE_PINS;
+    assert(mode == expected_mode && temperature == 25);
     assert(lines == dirty_lines && columns == dirty_columns && waveform == &E0470_APPLY_WAVEFORM);
     assert(staged_luts && (staged_lines != NULL) != (staged_bands != NULL));
     for(int y=0;y<HEIGHT;++y){hash_byte(lines[y]);if(staged_lines)hash_byte((uint8_t)staged_lines[y]);}
@@ -416,6 +460,7 @@ int main(void) {
     test_bands = 8; test_launch_step = 1; check_direction = false;
     for (int p = 20; p <= 33; ++p) raw_gl[p * 64 + 3] = 1;
     raw_gl[25 * 64 + 60] = raw_gl[29 * 64 + 60] = 0x80;
+    reader_call = true;
     check_white = true;
     for (int trial = 0; trial < 3; ++trial) {
         check_chrome = trial != 2; chrome_scans = 0; scans = 0; fail_at = trial == 1 ? 32 : 0;
@@ -439,6 +484,7 @@ int main(void) {
     // Join three chrome transitions even on lines awaiting their body band; preserve tick count and commit no region on failure.
     const EpdRect chrome[] = {{0, 0, 80, HEIGHT}, {1141, 1, 75, HEIGHT - 2}};
     e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
+    expected_chrome = chrome;
     check_joined = true;
     for (int trial = 0; trial < 3; ++trial) {
         fail_at = trial == 1 ? 32 : trial == 2 ? 2 : 0;
@@ -451,6 +497,13 @@ int main(void) {
         back[WIDTH / 2 - 1] = front[WIDTH / 2 - 1] = 0xf0;
         front[WIDTH - 1] = 0x0f;
         front[40] = 0x10;
+        // 覆盖所有 256 种灰阶迁移、混合栏位、整组纯白和靠近栏位的正文。
+        // Mix all 256 gray transitions, nonwhite chrome, blank runs and body pixels bordering chrome.
+        for (int y=12; y<HEIGHT-2; ++y) for (int x=32; x<WIDTH-16; x+=2) {
+            if ((y % 17) < 6) continue;
+            const int i=(y*WIDTH+x)/2;
+            back[i]=(uint8_t)(x/2+y); front[i]=(uint8_t)((x/2>>4)+y*17);
+        }
         const int64_t start = now_us;
         bool scanned = false;
         assert(e0470_page_turn_reader_joined(&hl, reader_body, direction, &E0470_WAVEFORM, 4, chrome, &scanned) ==
@@ -461,5 +514,18 @@ int main(void) {
         assert(back[WIDTH / 2 - 1] == 0xf0 && back[WIDTH - 1] == (fail_at ? 0xff : 0x0f));
         assert(back[40] == (fail_at ? 0xff : 0x1f));
     }
+    // 无栏整页同样只在准备后上电；不合规的合并栏必须在准备/上电前拒绝。
+    // Full-body turns also defer power; invalid overlapping bars must fail before packing or power-on.
+    const EpdRect overlap[2] = {{100,0,32,HEIGHT},{0}};
+    bool rejected_scan = true;
+    const int before_power = powerons;
+    assert(e0470_page_turn_reader_joined(&hl, reader_body, direction, &E0470_WAVEFORM, 4, overlap,
+        &rejected_scan) == EPD_DRAW_INVALID_CROP);
+    assert(!rejected_scan && !reader_prepared && powerons == before_power);
+    check_white = check_chrome = check_joined = false;
+    expected_chrome = NULL; rotation = EPD_ROT_PORTRAIT;
+    scans = fail_at = 0;
+    assert(e0470_page_turn_reader(&hl, full, direction, &E0470_WAVEFORM, 0) == EPD_DRAW_SUCCESS);
+    assert(scans == 44 && powerons == before_power + 1 && !memcmp(front,back,sizeof(back)));
     puts("water turn: 4 rotations x 4 directions; reader 8 bands at 44 ticks, simulated 487.96ms; main original 24/compact 24/16/8 bands: 83/60/52/44 ticks, simulated 996/720/624/487.96ms; slow scans complete all 37 phases; every failure tick preserves history and clears LUTs; crop bounds, invalid inputs and OOM passed");
 }

@@ -15,6 +15,11 @@ python3 tools/run_reader_baseline.py controls
 python3 tools/run_reader_baseline.py present reader_feedback display
 ```
 
+## 水波纹真机计时 / Measuring reader ripple on device
+
+配对同一页的 `FT up` 与 `book: present` 日志时间戳，测的是触控驱动报告抬手到软件完成推屏，不是光学稳定时间。同章水波纹、跨章首屏与周期清屏分开统计。`book: present` 的 `display` 包含上电；水波纹行的 `gen` 是正文及栏位差分准备，`draw` 是各拍扫描调用累计，`wall` 包含准备、节拍等待和扫描后回写，但不含首拍前的显式上电。不要将这些嵌套计时相加。
+Pair the matching `FT up` and `book: present` timestamps for each turn: they measure touch-driver release to software presentation, not optical settling. Separate same-chapter ripples, chapter openings and periodic clears. The book's `display` includes power-up. In the ripple log, `gen` measures body/chrome packing, `draw` sums scan calls, and `wall` includes packing, tick waits and frame commit but excludes the explicit pre-scan power-up. These timers overlap; do not add them together.
+
 ## 阅读背景加载 / Reading-background loading
 
 `ui_reader_background` 在TF `/sdcard/.readpico/reader-background/0.bin` 至 `3.bin` 按四个方向各保留一个成品；正常屏幕每份415872字节像素加文件头，四份约1.6 MiB。首次准备（包括设置页预览）完成后保存成品，退出仍释放内存；下次开书或重启后先读取成品，不再解码、缩放或抖动原图。内存始终只有当前方向的一张成品，不常驻其他方向。

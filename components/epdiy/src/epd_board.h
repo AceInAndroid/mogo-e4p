@@ -89,6 +89,8 @@ typedef struct {
      * Set the output level of a GPIO extender, if available.
      */
     esp_err_t (*gpio_write)(int pin, bool value);
+    /// 可选：只切换直连 XOE/MODE，不操作供电或扩展口。/ Optional: drive only the direct XOE/MODE pins, without rail or expander writes.
+    void (*set_mode_pins)(bool enabled);
 } EpdBoardDefinition;
 
 /**
@@ -112,6 +114,9 @@ epd_ctrl_state_t* epd_ctrl_state();
  * Set the display mode pin.
  */
 void epd_set_mode(bool state);
+
+/// 单次扫描选择直连模式脚；板未实现时按原路径同步。/ Select direct pins for this scan only; fall back to normal control on other boards.
+void epd_set_scan_mode(bool state, bool direct_pins);
 
 /**
  * Initialize the control register

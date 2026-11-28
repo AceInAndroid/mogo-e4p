@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 阅读水波纹翻页提速：正文和栏位准备好后再上电，每拍不再重复写控制扩展器；保留原有 44 拍和灰阶波形。/ Reader ripple turns prepare text and bars before power-up and skip redundant expander writes on each tick. The 44 ticks and grayscale waveforms are unchanged.
+
 ## v1.2.2 · 2026-11-27
 
 - 阅读「按键控制」可按中、左、右、上键分别设置单击、双击和长按；原有绑定保留，新增手势默认不操作。半屏双列面板可直接选「上一章」「下一章」，在正文中按键换章。/ Reader Key Controls now offers independent single, double and hold actions on Middle, Left, Right and Up. Existing bindings stay intact; new gestures start unassigned. The half-height, two-column picker adds Previous and Next Chapter for use in the body.

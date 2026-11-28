@@ -83,8 +83,8 @@ static int pins[64];
 static unsigned shutdown_us;
 static bool checking_shutdown;
 static void esp_rom_delay_us(unsigned us) { if (checking_shutdown) { assert(!pins[18] && !pins[19]); assert(s_pwrup && s_vcom_ctrl); shutdown_us += us; } }
-static epd_ctrl_state_t state;
-static epd_ctrl_state_t *epd_ctrl_state(void) { return &state; }
+static epd_ctrl_state_t ctrl_state;
+static epd_ctrl_state_t *epd_ctrl_state(void) { return &ctrl_state; }
 static int fca9555_set_output(void *h, int port, uint8_t value) {
     assert(h == s_ioe && port >= 0 && port < 2); ++writes;
     if (failed_output || init_write_fails(2 + port)) return ESP_FAIL;
@@ -106,7 +106,14 @@ static int fca9555_read_reg(void *h, uint8_t reg, uint8_t *value) {
     *value = reg==2 ? output[0] : (pgood ? 0x80 : 0); return ESP_OK;
 }
 static int fca9555_clear_int(void *h) { assert(h == s_ioe); ++clears; return ESP_OK; }
-static void gpio_set_level(int pin, int level) { assert(pin >= 0 && pin < 64); pins[pin] = level; if (pin == 18 && level) ++xoe_on; }
+static unsigned trace_count;
+static bool trace_pins, expected_level;
+static void gpio_set_level(int pin, int level) {
+    if (trace_pins) {
+        assert(pin == ((trace_count++ % 2) ? 19 : 18) && level == expected_level);
+    }
+    assert(pin >= 0 && pin < 64); pins[pin] = level; if (pin == 18 && level) ++xoe_on;
+}
 static void vTaskDelay(unsigned ms) { waits += ms; }
 static int64_t esp_timer_get_time(void){return (int64_t)waits*1000;}
 static int tps_probe(void) {
@@ -128,12 +135,20 @@ static void board_poweroff(epd_ctrl_state_t*);
 '''
 unit += defines + "\n"
 for name in ("ioe_write", "ioe_read", "p0_value", "p0_write", "p1_write", "ioe_init",
-             "power_diag_failed", "board_set_ctrl", "tps_set_vcom_mv", "board_poweron_once", "board_poweron", "board_poweroff_checked", "board_poweroff", "board_set_vcom",
+             "power_diag_failed", "board_set_ctrl", "board_set_mode_pins", "tps_set_vcom_mv", "board_poweron_once", "board_poweron", "board_poweroff_checked", "board_poweroff", "board_set_vcom",
              "board_epd_release_drive", "board_sd_detect",
              "board_sd_present", "board_sd_has_cd", "board_ioe_sleep",
              "board_ioe_wake", "board_tp_rst", "board_touch_reset",
              "board_pwr_pulse", "board_has_motor", "board_motor"):
     unit += function(name, BOARD) + "\n"
+# 同时执行真实控制状态分发；缺少直连回调的板仍要走旧掩码路径。/ Exercise the real dispatcher including fallback without a direct-pin callback.
+unit += r'''
+static struct { void (*set_ctrl)(epd_ctrl_state_t*,const epd_ctrl_state_t*); void (*set_mode_pins)(bool); }
+    ops={board_set_ctrl,board_set_mode_pins}, *epd_board=&ops;
+'''
+board_api = ROOT / "components/epdiy/src/board/epd_board.c"
+for name in ("epd_set_scan_mode", "epd_set_mode"):
+    unit += function(name, board_api) + "\n"
 unit += r'''
 static void reset(void) {
     s_ioe_ok = true; s_tps_ok = s_rails_on = false;
@@ -150,7 +165,7 @@ static void reset(void) {
     init_fault_reg = -1; init_failures = 0;
     init_allocations = bus_resets = 0; allocation_failure = false;
     s_ioe = (void *)1;
-    s_tps=(void*)2; state = (epd_ctrl_state_t){0};
+    s_tps=(void*)2; ctrl_state = (epd_ctrl_state_t){0};
 }
 int main(void) {
     (void)i2c_master_bus_reset;
@@ -178,41 +193,53 @@ int main(void) {
     reset(); s_ioe = NULL; s_ioe_ok = false; allocation_failure = true;
     assert(ioe_init() == ESP_FAIL && !s_ioe_ok && !s_ioe && init_allocations == 1 && !bus_resets);
     reset(); assert(board_epd_release_drive() && !writes && !tps_writes);
-    board_poweron(&state);
+    board_poweron(&ctrl_state);
     assert(s_rails_on && s_tps_ok && s_pwrup && s_vcom_ctrl && s_wakeup);
     assert((output[0] & P0_TPS_MASK) == P0_TPS_MASK && pins[EPD_PIN_XOE]);
     assert(probes == 1 && waits == 100 && !restarts && xoe_on == 1);
+    // 44 拍逐边验证顺序、状态与写次数；错误/未标记/无回调的退路不能依赖全局模式。
+    // Verify both ordered edges of 44 ticks, shadow state and write counts, then the independent legacy and missing-hook paths.
+    unsigned base = writes; uint8_t latch = output[0]; trace_pins = true;
+    for (int i=0; i<88; ++i) {
+        expected_level = !(i % 2); epd_set_scan_mode(expected_level,true);
+        assert(ctrl_state.ep_mode==expected_level && ctrl_state.ep_output_enable==expected_level);
+        assert(writes==base && output[0]==latch && ctrl_state.ep_stv);
+    }
+    assert(trace_count==176); expected_level=true; epd_set_mode(true);
+    ops.set_mode_pins=NULL; expected_level=false; epd_set_scan_mode(false,true);
+    ops.set_mode_pins=board_set_mode_pins; trace_pins=false;
+    assert(trace_count==180 && writes==base+2 && output[0]==latch && !pins[18] && !pins[19]);
     assert(order_count == 5 && order[0] == TPS_REG_UPSEQ0 && order[1] == TPS_REG_UPSEQ1 &&
            order[2] == TPS_REG_ENABLE && order[3] == TPS_REG_VCOM2 && order[4] == TPS_REG_VCOM1);
     unsigned before = writes, tps_before = tps_writes;
     board_set_vcom(-1300); assert(s_vcom_mv == 1300 && tps_writes == tps_before);
-    board_poweron(&state); assert(writes == before && tps_writes == tps_before);
+    board_poweron(&ctrl_state); assert(writes == before && tps_writes == tps_before);
     // S31 扫描收尾只撤 MODE/XOE，VCOM 与其他锁存保持到真正关电。
     // S31 output completion clears MODE/XOE while VCOM and other latches remain until power-off.
-    state.ep_mode = true;
-    board_set_ctrl(&state, &(epd_ctrl_state_t){.ep_mode = true});
+    ctrl_state.ep_mode = true;
+    board_set_ctrl(&ctrl_state, &(epd_ctrl_state_t){.ep_mode = true});
     uint8_t keep = output[0];
     for (int i = 0; i < 100; ++i) {
         assert(board_epd_release_drive());
-        assert(!state.ep_mode && !state.ep_output_enable);
+        assert(!ctrl_state.ep_mode && !ctrl_state.ep_output_enable);
         assert(!pins[EPD_PIN_MODE] && !pins[EPD_PIN_XOE]);
         assert(s_rails_on && s_vcom_ctrl && output[0] == keep && tps_writes == tps_before);
     }
-    state.ep_mode = state.ep_output_enable = true;
-    board_set_ctrl(&state, &(epd_ctrl_state_t){.ep_mode = true});
+    ctrl_state.ep_mode = ctrl_state.ep_output_enable = true;
+    board_set_ctrl(&ctrl_state, &(epd_ctrl_state_t){.ep_mode = true});
     assert(pins[EPD_PIN_MODE] && !pins[EPD_PIN_XOE]);
     checking_shutdown = true; shutdown_us = 0;
-    board_poweroff(&state);
+    board_poweroff(&ctrl_state);
     checking_shutdown = false; assert(shutdown_us >= 12);
     assert(!s_rails_on && !s_tps_ok && !(output[0] & P0_TPS_MASK));
     assert((output[0] & P0_OUTPUT_MASK) == s_p0_extra && !pins[EPD_PIN_XOE] && !pins[EPD_PIN_MODE]);
     // 关断失败不能谎报关闭；后续马达写入也只能提交最新的关断位。
     // Failed shutdown cannot claim power-off; later motor writes must use the latest cleared power bits.
-    reset(); board_poweron(&state); failed_output = true;
-    assert(!board_poweroff_checked(&state) && s_rails_on && !s_tps_ok);
+    reset(); board_poweron(&ctrl_state); failed_output = true;
+    assert(!board_poweroff_checked(&ctrl_state) && s_rails_on && !s_tps_ok);
     failed_output = false;
     assert(board_motor(true) == ESP_OK && !(output[0] & P0_TPS_MASK));
-    assert(board_poweroff_checked(&state) && !s_rails_on);
+    assert(board_poweroff_checked(&ctrl_state) && !s_rails_on);
     // PGOOD 失效的等待有上界；不上报轨已就绪，且关电仍能撤掉请求。
     // Bound failed PGOOD waits; never publish ready rails, and power-off still clears requests.
     for (int fault=0; fault<12; ++fault) {
@@ -231,18 +258,18 @@ int main(void) {
             case 10: failed_output=true; break;
             case 11: s_tps=NULL; break;
         }
-        board_poweron(&state);
+        board_poweron(&ctrl_state);
         assert(s_rails_on == (fault==10) && !s_tps_ok && !pins[EPD_PIN_XOE] && !xoe_on && restarts==1 && restart_notes==1);
-        assert(!state.ep_output_enable && !state.ep_mode && !s_pwrup && !s_wakeup && !s_vcom_ctrl);
+        assert(!ctrl_state.ep_output_enable && !ctrl_state.ep_mode && !s_pwrup && !s_wakeup && !s_vcom_ctrl);
         if (fault==0 || fault==3 || (fault>=5 && fault<=9)) assert(probes==4);
         if (fault==1) assert(reads==800+4 && waits==1508);
         if (fault==2 || fault==4) assert(waits==1508);
         s_tps=(void*)2;
     }
-    reset();transient_probes=2;board_poweron(&state);
+    reset();transient_probes=2;board_poweron(&ctrl_state);
     assert(s_rails_on && s_tps_ok && probes==3 && !restarts && xoe_on==1 && waits==404);
     for (int host_off = 0; host_off < 2; ++host_off) {
-        reset(); board_poweron(&state); assert(board_motor(true) == ESP_OK);
+        reset(); board_poweron(&ctrl_state); assert(board_motor(true) == ESP_OK);
         s_p1_out |= IOE_BIT(IO_PWR_PULSE);
         assert(board_ioe_sleep(host_off) == ESP_OK);
         assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR))));
@@ -275,7 +302,7 @@ int main(void) {
         assert(board_ioe_wake() == ESP_FAIL);
         assert(board_ioe_wake() == ESP_OK && (output[1] & P1_RAIL_MASK) == P1_RAIL_MASK);
     }
-    reset(); board_poweron(&state); keep = output[0];
+    reset(); board_poweron(&ctrl_state); keep = output[0];
     assert(board_has_motor() && board_motor(true) == ESP_OK);
     assert(output[0] == (uint8_t)(keep | IOE_BIT(IO_MOTOR)));
     assert(board_motor(false) == ESP_OK && output[0] == keep);

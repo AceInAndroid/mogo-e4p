@@ -323,6 +323,13 @@ static void board_set_ctrl(epd_ctrl_state_t* state, const epd_ctrl_state_t* cons
     }
 }
 
+// XOE/MODE 独占直连 GPIO；仅标记的单帧走这里，供电和共享 OUT0 仍由原写入者负责。
+// XOE/MODE are dedicated GPIOs. Only tagged single frames use this path; power and shared OUT0 retain their existing writers.
+static void board_set_mode_pins(bool enabled) {
+    gpio_set_level(EPD_PIN_XOE, enabled);
+    gpio_set_level(EPD_PIN_MODE, enabled);
+}
+
 static void board_init(uint32_t epd_row_width) {
     (void)epd_row_width;
 
@@ -551,6 +558,7 @@ const EpdBoardDefinition epd_board_reader = {
     .init = board_init,
     .deinit = board_deinit,
     .set_ctrl = board_set_ctrl,
+    .set_mode_pins = board_set_mode_pins,
     .poweron = board_poweron,
     .poweroff = board_poweroff,
     .measure_vcom = board_measure_vcom,
