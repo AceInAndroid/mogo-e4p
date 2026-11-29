@@ -48,10 +48,15 @@ jobs:
         shell: bash
         env:
           MOGO_CLOUDZAO_INTEGRATION_ID: ${{ secrets.MOGO_CLOUDZAO_INTEGRATION_ID }}
+          MOGO_THEME_MIRROR_IPV4: ${{ vars.MOGO_THEME_MIRROR_IPV4 }}
+          MOGO_THEME_MIRROR_PORT: ${{ vars.MOGO_THEME_MIRROR_PORT }}
+          MOGO_THEME_SIGNER_HEX: ${{ vars.MOGO_THEME_SIGNER_HEX }}
         run: |
           . "$IDF_PATH/export.sh"
-          idf.py --preview -D MOGO_PUBLIC_RELEASE=ON set-target esp32s31
-          idf.py --preview -D MOGO_PUBLIC_RELEASE=ON build
+          python3 tools/theme_mirror_config.py "$RUNNER_TEMP/theme-mirror.defaults"
+          defaults="sdkconfig.defaults;$RUNNER_TEMP/theme-mirror.defaults"
+          idf.py --preview -D MOGO_PUBLIC_RELEASE=ON -D "SDKCONFIG_DEFAULTS=$defaults" set-target esp32s31
+          idf.py --preview -D MOGO_PUBLIC_RELEASE=ON -D "SDKCONFIG_DEFAULTS=$defaults" build
           idf.py --preview size
           python3 - <<'PY'
           import os

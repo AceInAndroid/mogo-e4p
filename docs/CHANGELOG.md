@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.
+
 ## v1.2.3 · 2026-11-29
 
 - 长按首页上、下任一组件进入组件库，即可设置主题背景。首页、书架、文件与设置页支持按日轮换或固定背景；首页的连续阅读组件也可独立隐藏。/ Long-press either Home widget to choose a theme background. Home, Shelf, Files and Settings support rotating or fixed backgrounds; the Home reading streak can be hidden independently.

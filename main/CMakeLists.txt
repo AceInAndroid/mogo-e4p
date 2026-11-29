@@ -121,6 +121,7 @@ idf_component_register(
         "services/weather_model.c"
         "services/weather_service.c"
         "services/theme_bg_model.c"
+        "services/theme_bg_release.c"
         "services/theme_bg_service.c"
         "services/reading_journal_model.c"
         "services/reading_journal.c"

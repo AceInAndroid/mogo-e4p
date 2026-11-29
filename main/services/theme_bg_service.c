@@ -5,12 +5,16 @@
  * 中文：多主题背景的在线目录同步、按包下载、SHA-256 校验、TF 卡缓存与生命周期交还。
  * English: Online catalog sync, per-pack download, SHA-256 verification, TF-card caching and lifecycle handoff for multi-pack header themes.
  *
- * 冻结：仅从官方域名 CONFIG_PICO_COMPONENT_API_ORIGIN 下载，不跟随重定向、不访问任意外链；
+ * 冻结：为官网跨境不可达提供备用下载。优先官方 HTTPS；仅主题可退到预置 IP 的限时签名快照，不跟随重定向或外链；
  * 下载中不修改用户书籍或设置，休眠/USB/格式化前必须经 quiesce 交还存储与网络。
- * Frozen: Download only from CONFIG_PICO_COMPONENT_API_ORIGIN without redirects or arbitrary URLs;
+ * Frozen: Prefer official HTTPS. Only themes may fail over to an expiring signed release on a pinned IP; no redirects or external URLs;
  * never alter user books or unrelated settings, and always hand off storage/network via quiesce.
  */
 #include "theme_bg_service.h"
+#include "theme_bg_release.h"
+#include "../time/time_sync_policy.h"
+#include <arpa/inet.h>
+#include <time.h>
 #include "../diagnostics/network_diagnostics.h"
 #include "../settings/settings.h"
 #include "../time/calendar.h"
@@ -496,7 +500,38 @@ static void scan_local_files(void) {
     (void)mm_free(cat);
 }
 
+// 单下载任务独占；切换后本任务不再尝试纽约。/ Single-worker state; never bounce between origins in one job.
+static bool s_signed, s_mirror, s_ready;
+EXT_RAM_BSS_ATTR static theme_bg_release_t s_release;
+EXT_RAM_BSS_ATTR static char s_wire[THEME_RELEASE_LIMIT + 1];
+
+static int64_t verified_clock(void) {
+    time_t now = time(NULL);
+    uint32_t sync = app_settings_time_sync_last();
+    return app_time_sync_clock_valid(sync) && now >= sync && now <= UINT32_MAX ? now : 0;
+}
+static bool release_current(void) {
+    int64_t now = verified_clock();
+    return s_ready && s_release.issued <= now && now < s_release.expires;
+}
+static bool mirror_configured(void) {
+    struct in_addr addr;
+    return inet_pton(AF_INET, CONFIG_MOGO_THEME_MIRROR_IPV4, &addr) == 1 &&
+           strlen(CONFIG_MOGO_THEME_SIGNER_HEX) == 130;
+}
+static bool release_path(const char *path) {
+    if (!strcmp(path, THEME_RELEASE_INDEX)) return true;
+    size_t prefix = sizeof(THEME_RELEASE_OBJECT)-1;
+    return !strncmp(path, THEME_RELEASE_OBJECT, prefix) && strlen(path+prefix)==64 &&
+           strspn(path+prefix, "0123456789abcdef")==64;
+}
 static bool build_origin_url(const char *path, char *url, size_t cap) {
+    if (s_mirror) {
+        if (!mirror_configured() || !release_path(path)) return false;
+        int n = snprintf(url, cap, "http://%s:%u%s", CONFIG_MOGO_THEME_MIRROR_IPV4,
+                         (unsigned)CONFIG_MOGO_THEME_MIRROR_PORT, path);
+        return n > 0 && (size_t)n < cap;
+    }
     const char *origin = CONFIG_PICO_COMPONENT_API_ORIGIN;
     size_t olen = strlen(origin);
     if (strncmp(origin, "https://", 8) != 0 || olen < 9 || olen > 200 ||
@@ -506,6 +541,16 @@ static bool build_origin_url(const char *path, char *url, size_t cap) {
     }
     int n = snprintf(url, cap, "%s%s", origin, path);
     return n > 0 && (size_t)n < cap;
+}
+
+static esp_http_client_handle_t theme_client(esp_http_client_config_t *cfg, network_bearer_t bearer,
+                                            esp_err_t *err) {
+    if (!s_mirror) return network_http_client_init(cfg, bearer, &s_http_session, err);
+    // 明文 TCP 不支持 IDF 异步建连；限制阻塞以便交还存储。/ IDF plain TCP needs a bounded synchronous connect.
+    cfg->is_async = false;
+    cfg->crt_bundle_attach = NULL;
+    cfg->timeout_ms = 1000;
+    return esp_http_client_init(cfg);
 }
 
 static bool http_get_json_once(const char *path, char *body, size_t cap, network_bearer_t bearer, bool *retryable) {
@@ -528,7 +573,7 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
         .buffer_size_tx = 1024,
     };
     esp_err_t init_err = ESP_OK;
-    esp_http_client_handle_t client = network_http_client_init(&cfg, bearer, &s_http_session, &init_err);
+    esp_http_client_handle_t client = theme_client(&cfg, bearer, &init_err);
     if (!client) {
         *retryable = init_err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME && !is_cancelled();
         network_diagnostics_http_failure("theme_bg", NULL, "init", init_err, bearer);
@@ -564,7 +609,12 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
             vTaskDelay(pdMS_TO_TICKS(20));
         }
         transport_err = length < 0 || esp_timer_get_time() >= until;
-        if (!is_cancelled() && esp_timer_get_time() < until && length >= 0 && (size_t)length < cap) {
+        int status = esp_http_client_get_status_code(client);
+        if (length >= 0 && status != 200) {
+            phase = "status";
+            res = status;
+            transport_err = status >= 500 && status < 600;
+        } else if (!is_cancelled() && esp_timer_get_time() < until && length >= 0 && (size_t)length < cap) {
             phase = "body";
             transport_err = true;
             size_t used = 0;
@@ -586,21 +636,12 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
             body[used] = '\0';
             if (used + 1u == cap) ok = esp_http_client_is_complete_data_received(client);
             if (ok) transport_err = false;
-            if (ok && !is_cancelled() && !memchr(body, 0, used)) {
-                int status = esp_http_client_get_status_code(client);
-                if (status != 200) {
-                    phase = "status";
-                    res = status;
-                    ok = false;
-                }
-            } else {
-                ok = false;
-            }
+            ok = ok && !is_cancelled() && !memchr(body, 0, used);
         }
     }
     ok = ok && !is_cancelled();
     *retryable = !ok && !is_cancelled() && transport_err;
-    if (!is_cancelled()) network_http_note_result(&s_http_session, !transport_err);
+    if (!s_mirror && !is_cancelled()) network_http_note_result(&s_http_session, !transport_err);
     if (!ok && !atomic_load(&s_cancel))
         network_diagnostics_http_failure("theme_bg", client, phase, res, bearer);
     esp_http_client_close(client);
@@ -608,13 +649,57 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
     return ok;
 }
 
+static bool load_release(network_bearer_t bearer, bool *retryable) {
+    s_ready = false;
+    if (!http_get_json_once(THEME_RELEASE_INDEX, s_wire, sizeof(s_wire), bearer, retryable)) return false;
+    if (!theme_bg_release_verify(s_wire, strlen(s_wire), CONFIG_MOGO_THEME_SIGNER_HEX, verified_clock(), &s_release) ||
+        !theme_bg_release_accept(s_release.version)) return false;
+    s_ready = true;
+    return true;
+}
+
+static bool switch_to_mirror(network_bearer_t bearer) {
+    if (!s_signed || s_mirror || is_cancelled()) return false;
+    // 绑定本任务正在使用的目录或系列，不能因其他系列复用同一图片而越过下架。
+    // Pin the job's metadata: a shared image hash must not resurrect a withdrawn pack.
+    const char *pack = s_req_kind == REQ_SYNC_CATALOG ? NULL : s_req_pack;
+    const char *active = s_ready ? theme_bg_release_digest(&s_release, pack) : NULL;
+    char expected[65] = {0};
+    if (active) memcpy(expected, active, sizeof(expected));
+    s_mirror = true;
+    bool ignored = false;
+    if (!load_release(bearer, &ignored)) return false;
+    active = theme_bg_release_digest(&s_release, pack);
+    if (expected[0] && (!active || strcmp(expected, active))) {
+        s_ready = false;
+        return false;
+    }
+    return true;
+}
+
 static bool http_get_json(const char *path, char *body, size_t cap, network_bearer_t bearer) {
-    const unsigned attempts = bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
+    const char *pack = strrchr(path, '/');
+    pack = !strcmp(path, "/api/v2/components/theme-backgrounds") ? NULL : pack + 1;
+    char expected[65] = {0}, object[96];
+    if (s_signed) {
+        if (!release_current()) return false;
+        const char *digest = theme_bg_release_digest(&s_release, pack);
+        if (!digest) return false;
+        memcpy(expected, digest, sizeof(expected));
+        snprintf(object, sizeof(object), THEME_RELEASE_OBJECT "%s", expected);
+        path = object;
+    }
+    const unsigned attempts = s_signed || bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
     for (unsigned a = 0; a < attempts && !is_cancelled(); ++a) {
         bool retryable = false;
-        if (http_get_json_once(path, body, cap, bearer, &retryable)) return true;
+        if (http_get_json_once(path, body, cap, bearer, &retryable))
+            return !s_signed || (release_current() && theme_bg_release_hash_matches(body, expected));
         if (!retryable || a + 1u == attempts || is_cancelled()) break;
-        vTaskDelay(pdMS_TO_TICKS(200));
+        if (s_signed) {
+            if (!switch_to_mirror(bearer)) break;
+            const char *current = theme_bg_release_digest(&s_release, pack);
+            if (!current || strcmp(current, expected)) break;
+        } else vTaskDelay(pdMS_TO_TICKS(200));
     }
     return false;
 }
@@ -630,7 +715,10 @@ static bool download_item_once(
     *retryable = false;
     char url[512];
     char final_path[160];
-    if (is_cancelled() || !build_origin_url(item->url, url, sizeof(url)) ||
+    char object[96];
+    if (s_signed) snprintf(object, sizeof(object), THEME_RELEASE_OBJECT "%s", item->sha256);
+    if (is_cancelled() || (s_signed && !release_current()) ||
+        !build_origin_url(s_signed ? object : item->url, url, sizeof(url)) ||
         !item_file_path(pack_code, item->key, final_path, sizeof(final_path))) {
         return false;
     }
@@ -649,7 +737,7 @@ static bool download_item_once(
         .buffer_size_tx = 1024,
     };
     esp_err_t init_err = ESP_OK;
-    esp_http_client_handle_t client = network_http_client_init(&cfg, bearer, &s_http_session, &init_err);
+    esp_http_client_handle_t client = theme_client(&cfg, bearer, &init_err);
     if (!client) {
         *retryable = init_err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME && !is_cancelled();
         return false;
@@ -683,11 +771,12 @@ static bool download_item_once(
         if (content_len != -ESP_ERR_HTTP_EAGAIN) break;
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    if (is_cancelled() || esp_timer_get_time() >= until || content_len < 0) goto done;
+    transport_err = content_len < 0 || esp_timer_get_time() >= until;
+    if (is_cancelled() || transport_err) goto done;
     transport_err = false;
 
     int status = esp_http_client_get_status_code(client);
-    if (status != 200) goto done;
+    if (status != 200) { transport_err = status >= 500 && status < 600; goto done; }
     if (content_len > 0 && ((uint64_t)content_len < THEME_BG_PNG_MIN_BYTES ||
                             (uint64_t)content_len > THEME_BG_PNG_MAX_BYTES ||
                             (uint32_t)content_len != item->size_bytes)) {
@@ -762,7 +851,7 @@ static bool download_item_once(
     if (fflush(file) != 0 || fsync(fileno(file)) != 0) goto done;
     int close_err = fclose(file);
     file = NULL;
-    if (close_err != 0 || is_cancelled()) goto done;
+    if (close_err != 0 || is_cancelled() || (s_signed && !release_current())) goto done;
 
     if (!safe_replace_file(THEME_BG_DL_PART, final_path)) goto done;
     own_part = false;
@@ -773,7 +862,7 @@ done:
     if (file) fclose(file);
     if (own_part) (void)unlink(THEME_BG_DL_PART);
     *retryable = !ok && !is_cancelled() && transport_err;
-    if (!is_cancelled()) network_http_note_result(&s_http_session, !transport_err);
+    if (!s_mirror && !is_cancelled()) network_http_note_result(&s_http_session, !transport_err);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     return ok;
@@ -786,12 +875,14 @@ static bool download_item(
     size_t io_cap,
     network_bearer_t bearer
 ) {
-    const unsigned attempts = bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
+    const unsigned attempts = s_signed || bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
     for (unsigned a = 0; a < attempts && !is_cancelled(); ++a) {
         bool retryable = false;
         if (download_item_once(pack_code, item, io_buf, io_cap, bearer, &retryable)) return true;
         if (!retryable || a + 1u == attempts || is_cancelled()) break;
-        vTaskDelay(pdMS_TO_TICKS(200));
+        if (s_signed) {
+            if (!switch_to_mirror(bearer)) break;
+        } else vTaskDelay(pdMS_TO_TICKS(200));
     }
     return false;
 }
@@ -849,7 +940,9 @@ static void merge_manifest_into_pack_index(const theme_bg_pack_manifest_t *man, 
 
     // 自定义包：以清单中的画面项顺序为准，保留本地已下载项的 present/sha256。
     // Custom packs: adopt manifest item order while preserving local present/sha256 state.
-    theme_bg_pack_index_t prev = *idx;
+    // 独占下载任务的快照放在 PSRAM，避免近 7 KiB 的栈拷贝。/ Keep the single-worker snapshot in PSRAM, not on the TLS task stack.
+    EXT_RAM_BSS_ATTR static theme_bg_pack_index_t prev;
+    prev = *idx;
     idx->item_count = man->item_count;
     for (uint8_t i = 0; i < man->item_count && i < THEME_BG_MAX_ITEMS; ++i) {
         memset(&idx->items[i], 0, sizeof(idx->items[i]));
@@ -930,6 +1023,17 @@ static void download_worker(void *arg) {
         goto done;
     }
 
+    s_mirror = s_ready = false;
+    memset(&s_release, 0, sizeof(s_release));
+    s_signed = mirror_configured() && verified_clock() != 0;
+    if (s_signed) {
+        bool retryable = false;
+        if (!load_release(lease.bearer, &retryable) && !(retryable && switch_to_mirror(lease.bearer))) {
+            set_worker_result(is_cancelled() ? THEME_BG_STATE_CANCELLED : THEME_BG_STATE_FAILED,
+                              is_cancelled() ? "已取消下载" : "获取主题清单失败，请稍后重试");
+            goto done;
+        }
+    }
     if (req_kind == REQ_SYNC_CATALOG) {
         // 同步目录全程静默拉取并落盘，不在 TLS/SD 期间触发中途整屏刷新，完成后由 done: 一次原子呈现。
         // Keep catalog sync silent during TLS/SD I/O; done: presents the final state in one atomic refresh.
