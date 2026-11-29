@@ -7,6 +7,8 @@
  */
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -20,9 +22,17 @@ static bool sd_invalid_present;
 static bool forbid_sd;
 static int mount_calls, mount_error, mkdir_error, is_directory = 1, fat_error;
 static int partial_mounts, mount_cleanups;
+static bool wl_mapped;
 static bool blank, fail_after_wl, wl_read_failure;
 static int formats;
 static bool guard_ok=true, guarded;
+static bool manual, fail_format, fail_remount, fail_verify;
+static char probe_path[256];
+static int probe_open(const char *path, int flags, ...) {
+    assert(manual && guarded && !strcmp(path, "/flash/MOGOTEST.TMP"));
+    if (fail_verify && flags == O_RDONLY) return -1;
+    return open(probe_path, flags, 0600);
+}
 bool epd_flash_begin(void) { assert(!guarded); return guarded=guard_ok; }
 void epd_flash_end(void) { assert(guarded); guarded=false; }
 size_t wl_size(wl_handle_t h) { assert(h==7); return 1024; }
@@ -64,6 +74,7 @@ static int mock_stat(const char* path, struct stat* out) {
     out->st_mode = file_mode; return 0;
 }
 static int mock_unlink(const char* path) {
+    if (!strcmp(path, "/flash/MOGOTEST.TMP")) return unlink(probe_path);
     ++unlinks;
     if (strstr(path, ".rename-backup")) {
         if (backup_unlink_error) { errno = backup_unlink_error; return -1; }
@@ -81,12 +92,14 @@ static int mock_rename(const char* from, const char* to) {
 esp_err_t book_progress_forget(const char* path) {
     ++forgets; strcpy(forgotten, path); return forget_error;
 }
+#define open probe_open
 #define mkdir mock_mkdir
 #define stat(path, out) mock_stat(path, out)
 #define lstat(path, out) mock_stat(path, out)
 #define unlink mock_unlink
 #define rename mock_rename
 #include "../main/book/book_store.c"
+#undef open
 #undef mkdir
 #undef stat
 #undef lstat
@@ -102,13 +115,20 @@ esp_err_t esp_vfs_fat_spiflash_mount_rw_wl(const char* path, const char* label,
     const esp_vfs_fat_mount_config_t* config, wl_handle_t* out) {
     assert(!strcmp(path, "/flash") && !strcmp(label, "storage"));
     assert(config->max_files == 4 && config->allocation_unit_size == 4096);
-    if (config->format_if_mount_failed) { assert(blank && guarded); ++formats; *out=1; return ESP_OK; }
+    if (config->format_if_mount_failed) {
+        assert((blank || manual) && guarded); ++formats;
+        if (manual && fail_format) { *out=7; wl_mapped=true; ++partial_mounts; return ESP_FAIL; }
+        if (manual && !fail_remount) mount_error=ESP_OK;
+        *out=1; return ESP_OK;
+    }
     ++mount_calls;
-    if (mount_error && fail_after_wl) { assert(!partial_mounts); *out = 7; ++partial_mounts; }
+    if (mount_error && fail_after_wl) { assert(!partial_mounts); *out = 7; wl_mapped=true; ++partial_mounts; }
     if (!mount_error) *out = 1;
     return mount_error;
 }
+void ff_diskio_clear_pdrv_wl(wl_handle_t handle) { assert(handle==7 && wl_mapped); wl_mapped=false; }
 esp_err_t wl_unmount(wl_handle_t handle) {
+    assert(!wl_mapped);
     assert(handle == 7 && partial_mounts == 1);
     --partial_mounts; ++mount_cleanups;
     return ESP_OK;
@@ -147,6 +167,65 @@ static void test_verified_blank_mount(void) {
     assert(formats == before_formats + 1 && mount_calls == before_mounts + 5);
     forbid_sd = false;
     puts("book store: initialize blank once without shelf or SD; preserve nonblank and unreadable volumes");
+}
+
+
+static int chip;
+void *esp_flash_default_chip = &chip;
+static esp_partition_t table[] = {
+    {"otadata",1,0,0xd000,0x2000,&chip,false,false}, {"phy_init",1,1,0xf000,0x1000,&chip,false,false},
+    {"ota_0",0,16,0x10000,0x500000,&chip,false,false},{"ota_1",0,17,0x510000,0x500000,&chip,false,false},
+    {"storage",1,129,0xa10000,0x5e8000,&chip,false,false},{"nvs",1,2,0xff8000,0x8000,&chip,false,false},
+};
+esp_partition_iterator_t esp_partition_find(unsigned type,unsigned subtype,const char *label) {
+    assert(type==255 && subtype==255 && !label && guarded); return table;
+}
+esp_partition_iterator_t esp_partition_next(esp_partition_iterator_t it) { return it==table+5 ? NULL : it+1; }
+const esp_partition_t *esp_partition_get(esp_partition_iterator_t it) { return it; }
+void esp_partition_iterator_release(esp_partition_iterator_t it) { (void)it; }
+esp_err_t esp_vfs_fat_spiflash_unmount_rw_wl(const char *path,wl_handle_t handle) {
+    assert(guarded && !strcmp(path,"/flash") && handle==1); return ESP_OK;
+}
+
+static void test_manual_recovery(void) {
+    char dir[] = "/tmp/mogo-recovery-XXXXXX";
+    assert(mkdtemp(dir)); snprintf(probe_path,sizeof(probe_path),"%s/probe",dir);
+    manual = forbid_sd = fail_after_wl = true; s_wl=WL_INVALID_HANDLE;
+    mount_error=ESP_FAIL; blank=false;
+    int before=formats, calls=mount_calls;
+    guard_ok=false;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_BUSY && mount_calls==calls);
+    guard_ok=true;
+    table[4].address+=4096;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_LAYOUT && mount_calls==calls);
+    table[4].address-=4096; table[5].address-=4096;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_LAYOUT && mount_calls==calls);
+    table[5].address+=4096; table[4].readonly=true;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_LAYOUT && mount_calls==calls); table[4].readonly=false;
+    assert(book_store_recover(BOOK_RECOVERY_CHECK)==BOOK_RECOVERY_UNMOUNTABLE && formats==before && !partial_mounts);
+    assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_UNMOUNTABLE && formats==before);
+    wl_read_failure=true;
+    assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_IO && formats==before);
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_IO && formats==before && !partial_mounts);
+    wl_read_failure=false; mount_error=ESP_OK;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_READY && formats==before);
+    s_wl=WL_INVALID_HANDLE; mount_error=ESP_FAIL; fail_format=true;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_IO && formats==++before && !partial_mounts);
+    fail_format=false; fail_remount=true;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_VERIFY && formats==++before && !partial_mounts);
+    fail_remount=false; fail_verify=true;
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_VERIFY && formats==++before && !book_store_flash_ready());
+    assert(access(probe_path,F_OK)!=0 && !guarded); fail_verify=false; mount_error=ESP_FAIL;
+    int fd=open(probe_path,O_CREAT|O_EXCL|O_WRONLY,0600); assert(fd>=0 && write(fd,"old",3)==3 && !close(fd));
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_VERIFY && formats==++before);
+    char buf[3]; fd=open(probe_path,O_RDONLY); assert(fd>=0 && read(fd,buf,3)==3 && !memcmp(buf,"old",3) && !close(fd));
+    assert(!unlink(probe_path)); mount_error=ESP_FAIL; unsigned revision=book_store_revision();
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_VERIFIED && formats==++before && book_store_flash_ready());
+    assert(book_store_revision()==revision+1 && !guarded && !partial_mounts);
+    assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_READY && formats==before);
+    s_wl=WL_INVALID_HANDLE; mount_error=ESP_FAIL; blank=true;
+    assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_READY && formats==++before && !rmdir(dir));
+    puts("manual recovery: layout, retry, read failure, healthy race, format/remount/verification failures and success passed");
 }
 
 int main(void) {
@@ -271,4 +350,5 @@ int main(void) {
     puts("book store: mount fallback, precedence, capacity, lazy init and directory errors passed");
     puts("book delete: path bounds, symlinks, unlink failure, partial cleanup, retry and root isolation passed");
     test_verified_blank_mount();
+    test_manual_recovery();
 }

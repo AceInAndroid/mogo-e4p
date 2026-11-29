@@ -82,6 +82,14 @@ The exit callback saves when returning to Home, while the reader saves directly 
 
 单个已存 WiFi 的应用凭据为 99 字节（单块 6 条目），多网络沿用旧版 794 字节表（单块 27 条目），TF 备份不随设备编码变化。 / Single-network credentials cost six NVS entries instead of the full table’s 27 when stored in one chunk.
 
+## 手动重建机内阅读存储 / Manual internal reading-storage recovery
+
+「设置 → 升级和恢复 → 保存与恢复」只在机内存储挂载失败时提供「重新检查机内存储」，无需 TF 卡。完整空卷优先走安全初始化；重试后仍无法挂载，才可进入「重建机内阅读存储」。取消、离页或锁屏不会执行；仅在确认页长按「长按确认重建」才执行一次。继续前应先保留旧备份；如需调查或挽救旧数据，**取消，不要格式化**。
+Only an unavailable internal volume exposes Recheck on the Backup and restore page. A verified blank volume is initialized normally. After an unsuccessful retry, a separate warning and deliberate long press are required. Leaving the warning or locking cancels it. No TF card is required. Cancel if existing data or forensic evidence is needed.
+
+重建会丢失机内书籍、手账、分类及机内保存的每书进度（包括 TF 书籍的进度），不删除 TF 文件、设备设置、WiFi 或 VCOM。仅允许已核对的 S31 产品分区布局，电量可读且至少 20%，无传输或 OTA、文件任务已交还。持供电保护及挂载锁复检，若卷恢复可挂载则不格式化；全卷读错即停。仅对 `storage` 尝试一次建卷，不回退到原始擦除。必须重新挂载、写入、同步、关闭、读回并移除校验文件才报告重建成功；失败保留日志，不自动重试，不承诺修复硬件。
+Rebuilding discards internal books, journal, folders and progress (including TF-book progress), not TF files, NVS or panel calibration. The exact S31 layout, at least 20% known battery, idle transfers/OTA and quiesced file jobs are required. Under power and mount locks, preserve a now-mountable or unreadable volume. Rebuild only `storage` once, with no raw erase. Report success only after remount and a synced, reopened, verified and removed probe file. No automatic retry or hardware repair is promised.
+
 ## 操作影响 / Operation Effects
 
 | 操作 / Operation | NVS / 内部 FAT | TF 文件 / Card Files | 边界与依据 / Limits |
@@ -91,7 +99,7 @@ The exit callback saves when returning to Home, while the reader saves directly 
 | 本地 flash_fast 应用分区写入 / Local app-only helper | 当次识别活动槽，不改数据分区 / Reads the actual slot | 不写卡 / No card writes | [flash_fast.py](../../../tools/flash_fast.py)；需独立刷机授权，完整校验与启动是不同步骤 / Authorization, verification and boot are separate |
 | 全片擦除 / Full chip erase | NVS 与内部 FAT 全失，包括未备份的偏好、旧逻辑分类及 PIN / All internal records lost | 独立 TF 上的书与文件夹不随芯片擦除 / Card folders and books survive chip erase | 配置备份只能恢复上述覆盖字段 / Limited to defined backup fields |
 | TF 格式化 / Card format | 不直接擦内部卷；内部路径引用可能失效 / References may become stale | 书籍、资源、词库、缓存与卡上备份全失 / Card data lost | 格式化前复制原文件；卡初始化失败不等于必须格式化 / Preserve files; init failure is not proof of corruption |
-| 内部 FAT 格式化或损坏 / Internal FAT loss | 丢失内部书库、已迁移进度、手账和分类；NVS 可仍在 / Internal books, migrated progress, journal and folders are lost independently of NVS | TF 原文件仍在 / Card originals remain | 书库初始化、手账加载、配置导出及已确认且校验通过的恢复可初始化确认全空的机内逻辑卷；读错或非空均不格式化 / Library setup, journal loading, export and confirmed validated restore may initialize a verified erased internal volume; never format unreadable or nonblank media |
+| 内部 FAT 格式化或损坏 / Internal FAT loss | 丢失内部书库、已迁移进度、手账和分类；NVS 可仍在 / Internal books, migrated progress, journal and folders are lost independently of NVS | TF 原文件仍在 / Card originals remain | 书库初始化、手账加载、配置导出及已确认且校验通过的恢复可初始化确认全空的机内逻辑卷；自动路径不格式化读错或非空的卷 / Library setup, journal loading, export and confirmed validated restore may initialize a verified erased internal volume; never automatically format unreadable or nonblank media |
 | 从旧头部 NVS/旧 storage 布局迁移 / Legacy layout migration | 连续整机镜像会用 FF 填充头部空洞，旧 NVS 可能被覆盖；storage 几何变化可能导致格式化 / Old head NVS and FAT geometry at risk | TF 文件仍需独立保留 / Preserve card separately | [partitions_16M.csv](../../../partitions_16M.csv) 的布局/磨损均衡约束；不是当前布局内普通升级 / Not a same-layout upgrade |
 | 配置恢复或降级 / Config restore or downgrade | 覆盖支持字段，不回滚所有数据；旧固件可能拒绝新格式或忽略新字段 / Limited field restore | 要保留相同原路径与内容 / Keep originals | settings 和 history 恢复实现；宿主故障注入不替代跨版实机恢复 / Host fault tests are not cross-version device acceptance |
 

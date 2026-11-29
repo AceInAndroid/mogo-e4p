@@ -19,6 +19,8 @@ controls = source[source.index("static bool s_config_confirm;"):
 touch = function("on_gesture", PAGE)
 input_gate = touch.splitlines()[1]
 assert "config_inputs_blocked(ctx->now_ms - ev->hold_ms)" in input_gate
+recovery_dispatch = touch[touch.index("    if (s_page == SETTINGS_CONFIG && s_recovery == RECOVERY_CONFIRM)"):
+                          touch.index("    if (s_page == SETTINGS_QUICK_BAR)")]
 config_tap = touch[touch.index("    if (s_page == SETTINGS_CONFIG) {"):
                    touch.index("    if (y<160 || y>=UI_NAV_TOP")]
 tick_gate = function("on_tick", PAGE).splitlines()[1]
@@ -32,7 +34,8 @@ unit = r'''
 #include <string.h>
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl; uint8_t *fb; int64_t now_ms;} app_ctx_t;
-typedef struct {int x0,y0; int64_t hold_ms;} ui_gesture_event_t;
+typedef struct {int x0,y0,x,y,type; int64_t hold_ms;} ui_gesture_event_t;
+enum {UI_GESTURE_TAP, UI_GESTURE_LONG_PRESS, UI_GESTURE_PRESS};
 typedef struct {int unused;} app_desc_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE, APP_REDRAW_DONE} app_redraw_t;
 typedef int esp_err_t;
@@ -90,7 +93,21 @@ static int frontlight_apply(bool on, int brightness, int cct) {
 }
 static void book_store_notify_changed(void) {++books_changed;}
 static int wifi_transfer_get_saved_wifi(char *ssid, bool *saved) {*ssid = 0; *saved = wifi; return 0;}
-''' + controls + function("config_render_controls", PAGE) + r'''
+typedef enum {BOOK_RECOVERY_READY,BOOK_RECOVERY_UNMOUNTABLE,BOOK_RECOVERY_VERIFIED,BOOK_RECOVERY_BUSY,BOOK_RECOVERY_LAYOUT,BOOK_RECOVERY_IO,BOOK_RECOVERY_VERIFY} book_recovery_result_t;
+static book_recovery_result_t probe_result, rebuild_result;
+static bool book_store_flash_ready(void){return false;}
+static int probes,rebuilds,percentage=50; static bool jobs=true,usb,ota,reachable;
+enum {BOOK_RECOVERY_CHECK, BOOK_RECOVERY_RECHECK, BOOK_RECOVERY_REBUILD};
+static book_recovery_result_t book_store_recover(int action){if(action==BOOK_RECOVERY_REBUILD){++rebuilds;return rebuild_result;} ++probes;return action==BOOK_RECOVERY_RECHECK && reachable ? BOOK_RECOVERY_READY : probe_result;}
+enum { WIFI_TRANSFER_STOPPED };
+typedef struct {int state;bool network_only;} wifi_transfer_status_t;
+static wifi_transfer_status_t transfer;
+static void wifi_transfer_get_status(wifi_transfer_status_t *w){*w=transfer;}
+static bool pico_online_busy(void){return ota;} static bool usb_storage_active(void){return usb;}
+static bool storage_jobs_quiesce(int t){assert(t==2000);return jobs;}
+static int device_power_refresh(void){return ESP_OK;} static void *device_power_get(void){return NULL;}
+static int pmu_battery_percent(void *p){(void)p;return percentage;}
+''' + controls + source[source.index('static const EpdRect recovery_entry'):source.index('static void recovery_render')] + function('recovery_gesture', PAGE) + function('recovery_execute', PAGE) + function("config_render_controls", PAGE) + r'''
 static void app_present(app_ctx_t *ctx, const app_desc_t *app, app_redraw_t redraw) {
     assert(app == &app_device_settings && redraw == APP_REDRAW_PAGE && !settings_modal_input_owned(ctx));
     assert(!s_config_confirm && *s_notice && restores == results+1);
@@ -105,7 +122,7 @@ static void app_present(app_ctx_t *ctx, const app_desc_t *app, app_redraw_t redr
 static app_redraw_t tap(app_ctx_t *ctx, int x, int y, int64_t started_ms, int64_t ended_ms) {
     const ui_gesture_event_t event = {.x0=x,.y0=y,.hold_ms=ended_ms-started_ms}, *ev=&event;
     ctx->now_ms = ended_ms;
-''' + input_gate + '\n' + config_tap + r'''
+''' + input_gate + '\n' + recovery_dispatch + config_tap + r'''
     return APP_REDRAW_NONE;
 }
 int main(void) {
@@ -141,6 +158,26 @@ int main(void) {
     assert(tap(&ctx, 300, 600, clock_ms+51, clock_ms+65) == APP_REDRAW_PAGE && strstr(s_notice, "机内阅读数据"));
     save_outcome = APP_BACKUP_TF_WRITE;
     assert(tap(&ctx, 300, 600, clock_ms+70, clock_ms+82) == APP_REDRAW_PAGE && strstr(s_notice, "TF 卡剩余空间"));
+    assert(ui_rect_hit(recovery_entry,300,1010) && ui_rect_hit(recovery_cancel,300,740));
+    probe_result=BOOK_RECOVERY_READY; recovery_check(false); assert(s_recovery==RECOVERY_HIDDEN && probes==1);
+    probe_result=BOOK_RECOVERY_LAYOUT; recovery_check(true); assert(s_recovery==RECOVERY_RETRY && !rebuilds);
+    probe_result=BOOK_RECOVERY_UNMOUNTABLE; recovery_check(false); assert(s_recovery==RECOVERY_RETRY);
+    reachable=true; recovery_check(true); assert(s_recovery==RECOVERY_HIDDEN && !rebuilds); reachable=false;
+    s_recovery=RECOVERY_RETRY;assert(tap(&ctx,300,1010,clock_ms+100,clock_ms+120)==APP_REDRAW_PAGE);
+    assert(s_recovery==RECOVERY_OFFER && !rebuilds);
+    assert(tap(&ctx,300,1010,clock_ms+150,clock_ms+175)==APP_REDRAW_PAGE && s_recovery==RECOVERY_CONFIRM && !rebuilds);
+    ui_gesture_event_t g={.type=UI_GESTURE_TAP,.x0=300,.y0=850,.x=300,.y=850};
+    s_recovery=RECOVERY_CONFIRM; assert(recovery_gesture(&g)==APP_REDRAW_NONE && s_recovery==RECOVERY_CONFIRM);
+    g.type=UI_GESTURE_LONG_PRESS;g.x=0;assert(recovery_gesture(&g)==APP_REDRAW_NONE);
+    g.x=300;g.type=UI_GESTURE_TAP;g.y0=740;assert(recovery_gesture(&g)==APP_REDRAW_PAGE && s_recovery==RECOVERY_RETRY);
+    for(int i=0;i<6;i++){
+        s_recovery=RECOVERY_CONFIRM;g.type=UI_GESTURE_LONG_PRESS;g.y0=850;
+        assert(recovery_gesture(&g)==APP_REDRAW_PAGE && s_recovery==RECOVERY_PENDING);
+        usb=i==0;ota=i==1;transfer.state=i==2;jobs=i!=3;percentage=i==4?19:50;rebuild_result=BOOK_RECOVERY_VERIFIED;
+        assert(recovery_execute()==APP_REDRAW_PAGE && rebuilds==(i==5));
+        assert(s_recovery==(i==5?RECOVERY_HIDDEN:RECOVERY_RETRY));assert(recovery_execute()==APP_REDRAW_NONE);
+    }
+    puts("PASS: repair retry, cancellation, deliberate long press, busy/power gates and one-shot execution");
     puts("PASS: restore feedback precedes I/O; replayed taps cannot rearm restore; success and failure unlock controls");
 }
 '''

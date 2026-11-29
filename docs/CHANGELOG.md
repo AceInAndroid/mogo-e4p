@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 机内阅读存储无法挂载时，可在「保存与恢复」重新检查并长按确认重建，无需整机擦除；重建会清除机内书籍和阅读数据，不动 TF 卡、设置和屏幕标定。/ Recheck and explicitly rebuild unmountable reading storage without erasing the device; this clears internal books and reading data, not TF files, settings or calibration.
+
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.
 
 ## v1.2.3 · 2026-11-29

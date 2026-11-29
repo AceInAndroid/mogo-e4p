@@ -5,10 +5,14 @@
  * 书目录、内置卷准备与 FAT 容量查询，不访问界面。
  * Book directories, internal volume preparation and FAT capacity queries, without UI dependencies.
  *
- * 冻结：不格式化 TF 卡。仅书库初始化、手账首次加载、配置导出或已确认且通过校验的恢复可初始化机内卷；
- * 必须读完整个逻辑卷并确认全为擦除态。已有数据或读错时禁止格式化；其余数据入口只挂载已有卷。
- * Frozen: only library setup, journal loading, backup export or a confirmed and validated restore may initialize
- * a fully verified erased internal volume. Never format SD, nonblank or unreadable media; other callers only mount.
+ * 冻结：不格式化 TF 卡。书库、手账、配置导出、校验且确认的恢复或手动复检可初始化全空机内卷；
+ * 必须读完整个逻辑卷并确认全为擦除态。自动路径遇到已有数据或读错时禁止格式化；其余数据入口只挂载已有卷。
+ * Frozen: library setup, journal loading, backup export, validated confirmed restore or a manual recheck may initialize
+ * a fully verified erased internal volume. Never automatically format nonblank or unreadable media; never format SD.
+ * 决策变更：迁移后可能留下非空但无法挂载的卷。唯一手动例外是用户长按确认后，在匹配的产品布局上
+ * 加锁复检、完整读通仍不能挂载的 storage；不得重建可挂载卷、回退到原始擦除或改写其他分区。
+ * Decision change: migrated nonblank volumes may be unmountable. Only explicit long-press recovery may rebuild
+ * a fully readable, still unmountable storage on the verified product layout, never raw erase or another partition.
  * 决策变更：整擦后手账及配置备份也必须可用，不能依赖先扫描书架。
  * Decision change: after a chip erase, journaling and backup must work without a prior shelf scan.
  * 冻结：有卡但挂载失效时不把上传静默切换到内置存储；拔卡不复用旧容量。
@@ -23,6 +27,7 @@
 #include "settings.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -33,7 +38,10 @@
 #include "epdiy.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "esp_partition.h"
+#include "esp_flash.h"
 #include "board_sd.h"
+#include "diskio_wl.h"
 #include "wear_levelling.h"
 
 static const char* TAG = "book_store";
@@ -72,6 +80,12 @@ static bool erased_volume(wl_handle_t h) {
     }
     return true;
 }
+// IDF 6.1 挂载失败已注销 FAT 驱动，但未清理盘号与 WL 句柄的映射；复用前清除旧映射。
+// IDF 6.1 unregisters the FAT driver on failure but retains the drive-to-WL mapping; clear it before handle reuse.
+static esp_err_t release_failed_mount(wl_handle_t handle) {
+    ff_diskio_clear_pdrv_wl(handle);
+    return wl_unmount(handle);
+}
 static esp_err_t mount_flash(bool initialize_blank) {
     pthread_mutex_lock(&mount_lock);
     esp_err_t err=ESP_OK;
@@ -85,7 +99,7 @@ static esp_err_t mount_flash(bool initialize_blank) {
             // 失败后先检查已取得的逻辑卷，再释放 WL；有任何数据或读错均不重试格式化。
             // Check the acquired logical volume before releasing WL; any data or read error forbids formatting.
             bool blank=initialize_blank && err==ESP_FAIL && !config.format_if_mount_failed && erased_volume(handle);
-            esp_err_t cleanup=wl_unmount(handle);
+            esp_err_t cleanup=release_failed_mount(handle);
             if (cleanup!=ESP_OK) { ESP_LOGW(TAG,"failed mount cleanup: %s",esp_err_to_name(cleanup)); break; }
             if (!blank) break;
             config.format_if_mount_failed=true;
@@ -182,6 +196,134 @@ esp_err_t book_store_prepare_or_init_blank(void) {
     esp_err_t err = mount_flash(true);
     epd_flash_end();
     return err;
+}
+
+/* ---- 手动恢复机内卷 / Explicit internal volume recovery ---- */
+
+// 与产品分区表逐项比对，拒绝缺项、重叠替身、重复名称、额外分区或不同芯片。
+// Match the product table exactly; reject omissions, aliases, duplicate names, extra partitions and other chips.
+static bool recovery_layout_ok(void) {
+    static const struct { const char *name; unsigned type, subtype, address, size; } expected[] = {
+        {"otadata", ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0xd000, 0x2000},
+        {"phy_init", ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_PHY, 0xf000, 0x1000},
+        {"ota_0", ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x10000, 0x500000},
+        {"ota_1", ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x510000, 0x500000},
+        {"storage", ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, 0xa10000, 0x5e8000},
+        {"nvs", ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, 0xff8000, 0x8000},
+    };
+    const unsigned count = sizeof(expected) / sizeof(expected[0]);
+    unsigned seen = 0;
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, NULL);
+    while (it) {
+        const esp_partition_t *p = esp_partition_get(it);
+        unsigned i = 0;
+        while (i < count && strcmp(p->label, expected[i].name)) ++i;
+        if (i == count || (seen & (1u << i)) || p->flash_chip != esp_flash_default_chip ||
+            p->type != expected[i].type || p->subtype != expected[i].subtype ||
+            p->address != expected[i].address || p->size != expected[i].size ||
+            (p->subtype == ESP_PARTITION_SUBTYPE_DATA_FAT && (p->readonly || p->encrypted))) {
+            esp_partition_iterator_release(it);
+            return false;
+        }
+        seen |= 1u << i;
+        it = esp_partition_next(it);
+    }
+    return seen == (1u << count) - 1;
+}
+
+// 判空逻辑可以遇非空提前退出；手动重建则必须读到最后一个扇区，以免掩盖硬件读错。
+// Unlike a blank check, destructive recovery must read through the last sector to catch media errors.
+static bool recovery_inspect(wl_handle_t handle, bool *blank) {
+    *blank = true;
+    uint8_t bytes[512];
+    size_t size = wl_size(handle);
+    if (!size || size % sizeof(bytes)) return false;
+    for (size_t off = 0; off < size; off += sizeof(bytes)) {
+        if (wl_read(handle, off, bytes, sizeof(bytes)) != ESP_OK) {
+            ESP_LOGW(TAG, "storage recovery: read failed at %lu", (unsigned long)off);
+            return false;
+        }
+        if (*blank) {
+            for (size_t i = 0; i < sizeof(bytes); ++i) if (bytes[i] != 0xff) { *blank = false; break; }
+        }
+    }
+    return true;
+}
+
+static bool recovery_verify_file(const char *path) {
+    static const char sample[] = "mogo storage check";
+    char actual[sizeof(sample) + 1];
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) return false;
+    bool ok = write(fd, sample, sizeof(sample)) == sizeof(sample) && fsync(fd) == 0;
+    if (close(fd) != 0) ok = false;
+    if (ok) {
+        fd = open(path, O_RDONLY);
+        ok = fd >= 0 && read(fd, actual, sizeof(actual)) == sizeof(sample) && !memcmp(actual, sample, sizeof(sample));
+        if (fd >= 0 && close(fd) != 0) ok = false;
+    }
+    return unlink(path) == 0 && ok;
+}
+
+book_recovery_result_t book_store_recover(book_recovery_action_t action) {
+    if (action != BOOK_RECOVERY_CHECK && action != BOOK_RECOVERY_RECHECK && action != BOOK_RECOVERY_REBUILD) return BOOK_RECOVERY_IO;
+    if (book_store_flash_ready()) return BOOK_RECOVERY_READY;
+    if (!epd_flash_begin()) return BOOK_RECOVERY_BUSY;
+    pthread_mutex_lock(&mount_lock);
+    book_recovery_result_t result = BOOK_RECOVERY_READY;
+    const char *stage = "layout";
+    if (book_store_flash_ready()) goto done;
+    if (!recovery_layout_ok()) { result = BOOK_RECOVERY_LAYOUT; goto done; }
+    esp_vfs_fat_mount_config_t cfg = {.max_files=4, .allocation_unit_size=4096};
+    wl_handle_t handle = WL_INVALID_HANDLE;
+    stage = "probe";
+    esp_err_t err = esp_vfs_fat_spiflash_mount_rw_wl("/flash", "storage", &cfg, &handle);
+    if (err == ESP_OK) { s_wl = handle; goto done; }
+    result = BOOK_RECOVERY_IO;
+    if (handle == WL_INVALID_HANDLE) goto done;
+    stage = "inspect";
+    bool blank = false;
+    bool eligible = err == ESP_FAIL && (action == BOOK_RECOVERY_CHECK || recovery_inspect(handle, &blank));
+    if (release_failed_mount(handle) != ESP_OK) { stage = "release"; goto done; }
+    if (!eligible) goto done;
+    if (action == BOOK_RECOVERY_CHECK || (action == BOOK_RECOVERY_RECHECK && !blank)) {
+        result = BOOK_RECOVERY_UNMOUNTABLE;
+        goto done;
+    }
+
+    // IDF 仅在 FAT 仍无法挂载时建卷；保持同一把锁，验证成功前不公布句柄。
+    // IDF formats only if FAT still cannot mount; hold the lock and publish no handle until verified.
+    stage = "format";
+    cfg.format_if_mount_failed = true;
+    handle = WL_INVALID_HANDLE;
+    err = esp_vfs_fat_spiflash_mount_rw_wl("/flash", "storage", &cfg, &handle);
+    if (err != ESP_OK) {
+        if (handle != WL_INVALID_HANDLE) (void)release_failed_mount(handle);
+        goto done;
+    }
+    result = BOOK_RECOVERY_VERIFY;
+    stage = "remount";
+    if (esp_vfs_fat_spiflash_unmount_rw_wl("/flash", handle) != ESP_OK) goto done;
+    cfg.format_if_mount_failed = false;
+    handle = WL_INVALID_HANDLE;
+    err = esp_vfs_fat_spiflash_mount_rw_wl("/flash", "storage", &cfg, &handle);
+    if (err != ESP_OK) {
+        if (handle != WL_INVALID_HANDLE) (void)release_failed_mount(handle);
+        goto done;
+    }
+    stage = "verify";
+    if (!recovery_verify_file("/flash/MOGOTEST.TMP")) {
+        (void)esp_vfs_fat_spiflash_unmount_rw_wl("/flash", handle);
+        goto done;
+    }
+    s_wl = handle;
+    book_store_notify_changed();
+    result = action == BOOK_RECOVERY_REBUILD ? BOOK_RECOVERY_VERIFIED : BOOK_RECOVERY_READY;
+done:
+    if (result != BOOK_RECOVERY_READY) ESP_LOGW(TAG, "storage recovery: %s result=%d", stage, (int)result);
+    pthread_mutex_unlock(&mount_lock);
+    epd_flash_end();
+    return result;
 }
 
 esp_err_t book_store_delete(const char* path, bool* removed) {
