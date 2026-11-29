@@ -601,6 +601,49 @@ static void run_power_action(app_ctx_t *ctx, const app_desc_t *current, bool res
     app_present(ctx, current, APP_REDRAW_PAGE);
 }
 
+static bool power_dialog_present_button(app_ctx_t *ctx, const app_desc_t *current,
+                                        ui_power_action_t action, ui_power_button_state_t state,
+                                        bool recover_page) {
+    EpdRect dirty;
+    ui_text_set_system_scale(true);
+    if (!ui_power_dialog_draw_button(ctx->fb, action, state, &dirty)) return true;
+    enum EpdDrawError error = display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK, dirty, DISPLAY_REFRESH_DEFAULT);
+    guard_draw_result(ctx->hl, error);
+    if (error != EPD_DRAW_SUCCESS) {
+        if (recover_page) app_present(ctx, current, APP_REDRAW_FULL);
+        return false;
+    }
+    return true;
+}
+
+static void power_dialog_sync_pressed(app_ctx_t *ctx, const app_desc_t *current,
+                                      ui_power_dialog_t *dialog, bool *open,
+                                      ui_power_action_t *shown_pressed) {
+    if (!*open) {
+        *shown_pressed = UI_POWER_ACTION_NONE;
+        return;
+    }
+    const ui_power_action_t pressed = ui_power_dialog_pressed(dialog);
+    if (pressed == *shown_pressed) return;
+    if (*shown_pressed != UI_POWER_ACTION_NONE) {
+        if (!power_dialog_present_button(ctx, current, *shown_pressed, UI_POWER_BUTTON_IDLE, true)) {
+            *open = false;
+            *shown_pressed = UI_POWER_ACTION_NONE;
+            ui_power_dialog_reset(dialog, true);
+            return;
+        }
+    }
+    if (pressed != UI_POWER_ACTION_NONE) {
+        if (!power_dialog_present_button(ctx, current, pressed, UI_POWER_BUTTON_PRESSED, true)) {
+            *open = false;
+            *shown_pressed = UI_POWER_ACTION_NONE;
+            ui_power_dialog_reset(dialog, true);
+            return;
+        }
+    }
+    *shown_pressed = pressed;
+}
+
 // 锁屏期间的输入到不了主循环：密码层自己直读触摸，采样任务却照常把每次点击写入
 // 队列，解锁后主循环会把积压帧整批回放到已解锁页面（实测密码四连点在主页乱跳）。
 // 锁屏返回即作废全部积压帧，并把最近帧与边沿状态归零，复用路径才不会拿阻塞前的
@@ -671,6 +714,7 @@ static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_st
 
 void app_loop_run(const app_loop_config_t* config) {
     s_presented_main = NULL;
+    memset(&s_last_frame, 0, sizeof(s_last_frame));
     app_navigation_reset_contact();
     const app_desc_t* current = config->first_app != NULL
         ? config->first_app
@@ -695,6 +739,7 @@ void app_loop_run(const app_loop_config_t* config) {
     ui_gesture_t gesture = {0};
     ui_power_dialog_t power_dialog = {0};
     bool power_dialog_open = false;
+    ui_power_action_t power_shown_pressed = UI_POWER_ACTION_NONE;
     int menu_pressed = UI_MENU_HIT_NONE;
     menu_feedback_t feedback = {0};
     int menu_leaf = 0;
@@ -972,6 +1017,7 @@ void app_loop_run(const app_loop_config_t* config) {
             if (media_changed) {
                 up_key_cancel(&up_key);
                 power_dialog_open = false;
+                power_shown_pressed = UI_POWER_ACTION_NONE;
                 ui_power_dialog_reset(&power_dialog, touch.touched);
                 app_quick_layer_reset();
                 panel_key_cancel(&key_hold);
@@ -1021,7 +1067,9 @@ void app_loop_run(const app_loop_config_t* config) {
                 ctx.now_ms = now_ms;
             }
             if (action != UI_POWER_ACTION_NONE) {
+                const ui_power_action_t prev_pressed = power_shown_pressed;
                 power_dialog_open = false;
+                power_shown_pressed = UI_POWER_ACTION_NONE;
                 ui_power_dialog_reset(&power_dialog, false);
                 // 回放可能在确认后还带着另一次按下；该接触留给电源层直到抬手。
                 // Replay can end with another finger down after confirmation; suppress that contact until lift.
@@ -1034,10 +1082,18 @@ void app_loop_run(const app_loop_config_t* config) {
                     if (menu_open) present_menu(&ctx, current, menu_leaf, &feedback);
                     else app_present(&ctx, current, APP_REDRAW_PAGE);
                 } else {
+                    // 在保存进度和生成关机图之前先用快速局部 DU 给出「正在关机/重启」确认态。
+                    // Show immediate local DU busy confirmation before slow checkpoint and shutdown-art prep.
+                    if (prev_pressed != UI_POWER_ACTION_NONE && prev_pressed != action) {
+                        (void)power_dialog_present_button(&ctx, current, prev_pressed, UI_POWER_BUTTON_IDLE, false);
+                    }
+                    (void)power_dialog_present_button(&ctx, current, action, UI_POWER_BUTTON_BUSY, false);
                     // 电源菜单关机固定立即断电，不受待机方式影响。
                     // Power-menu shutdown always powers off immediately, regardless of standby style.
                     run_power_action(&ctx, current, action == UI_POWER_ACTION_RESTART);
                 }
+            } else {
+                power_dialog_sync_pressed(&ctx, current, &power_dialog, &power_dialog_open, &power_shown_pressed);
             }
             ctx.consumed = true;
         }
@@ -1053,7 +1109,10 @@ void app_loop_run(const app_loop_config_t* config) {
             }
 #endif
             app_input_cancel_gesture(&ctx, current, &gesture);
-            if (power_dialog_open) ui_power_dialog_reset(&power_dialog, true);
+            if (power_dialog_open) {
+                ui_power_dialog_reset(&power_dialog, true);
+                power_dialog_sync_pressed(&ctx, current, &power_dialog, &power_dialog_open, &power_shown_pressed);
+            }
             ctx.consumed = true;
             if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
             menu_pressed = UI_MENU_HIT_NONE;
@@ -1192,6 +1251,7 @@ void app_loop_run(const app_loop_config_t* config) {
                     } else {
                         const bool underlay_changed = current->on_system_overlay && current->on_system_overlay(&ctx);
                         power_dialog_open = true;
+                        power_shown_pressed = UI_POWER_ACTION_NONE;
                         ui_power_dialog_reset(&power_dialog, touch.touched || touch_filter.contact);
                         ctx.request_app = NULL;
                         ctx.request_return = ctx.request_menu = false;
@@ -1205,6 +1265,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         guard_draw_result(ctx.hl, result);
                         if (result != EPD_DRAW_SUCCESS) {
                             power_dialog_open = false;
+                            power_shown_pressed = UI_POWER_ACTION_NONE;
                             ui_power_dialog_reset(&power_dialog, touch.touched);
                             app_present(&ctx, current, APP_REDRAW_FULL);
                         }

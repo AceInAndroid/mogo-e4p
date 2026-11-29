@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""中文：实际电源识别器与图形边界回归。/ English: Real power input and raster boundary regression.
+"""中文：实际电源识别器、按钮局部反馈与图形边界回归。/ English: Real power input, local button feedback and raster boundary regression.
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
@@ -27,7 +27,7 @@ code=r'''
 #define H 1216
 #include "ui_font.h"
 #include "ui_hanzi.h"
-static uint8_t fb[W*H/2],before[sizeof(fb)];
+static uint8_t fb[W*H/2],before[sizeof(fb)],snap[sizeof(fb)];
 static uint8_t system_size=100;
 static bool s_system_text_scale=true, s_system_ttf;
 static int language;
@@ -52,6 +52,7 @@ bool ttf_font_is_builtin(void){return true;}
 int ttf_text_width_px(int px,const char *s){(void)px;(void)s;abort();}
 void ttf_measure_line_px(int px,const char *s,int *a,int *b){(void)px;(void)s;(void)a;(void)b;abort();}
 void ttf_draw_text_px(uint8_t *p,int x,int y,int px,const char *s,enum EpdFontFlags a,uint8_t fg,uint8_t bg){(void)p;(void)x;(void)y;(void)px;(void)s;(void)a;(void)fg;(void)bg;abort();}
+void ttf_draw_text_px_bw(uint8_t *p,int x,int y,int px,const char *s,enum EpdFontFlags a,uint8_t fg,uint8_t bg){(void)p;(void)x;(void)y;(void)px;(void)s;(void)a;(void)fg;(void)bg;abort();}
 void epd_draw_pixel(int x,int y,uint8_t v,uint8_t *p){if(check_text_bounds){assert(x>=text_bounds.x&&y>=text_bounds.y&&x<text_bounds.x+text_bounds.width&&y<text_bounds.y+text_bounds.height);++text_pixels;}if(x<0||y<0||x>=W||y>=H)return;size_t at=(size_t)y*W/2+x/2;int shift=(x&1)*4;p[at]=(p[at]&~(15<<shift))|((v>>4)<<shift);}
 uint8_t epd_get_pixel(int x,int y,int w,int h,const uint8_t *p){assert(w==W&&h==H&&x>=0&&y>=0&&x<W&&y<H);return ((p[(size_t)y*W/2+x/2]>>((x&1)*4))&15)<<4;}
 int epd_width(void){return W;}int epd_height(void){return H;}
@@ -74,11 +75,18 @@ for name in ('ui_text_effective_px','ui_text_fixed_context_width_px','ui_text_fi
              'ui_text_fixed_context_vc','ui_text_fixed_vc','ui_text_fit_px'):
     code+=function('main/ui/ui_kit.c',name)
 code+=function('main/ui/ui_kit.c','ui_text_box').replace('void ui_text_box(', 'static void firmware_text_box(')
+code+=function('main/ui/ui_kit.c','ui_text_box_bw').replace('void ui_text_box_bw(', 'static void firmware_text_box_bw(')
 code+=r'''
 void ui_text_box(uint8_t *p,EpdRect box,int px,const char *s,enum EpdFontFlags align,bool inverted){
  assert(box.x>=0&&box.y>=0&&box.x+box.width<=W&&box.y+box.height<=H);
  text_bounds=box;text_pixels=0;check_text_bounds=true;
  firmware_text_box(p,box,px,s,align,inverted);
+ check_text_bounds=false;assert(text_pixels>0);
+}
+void ui_text_box_bw(uint8_t *p,EpdRect box,int px,const char *s,enum EpdFontFlags align,bool inverted){
+ assert(box.x>=0&&box.y>=0&&box.x+box.width<=W&&box.y+box.height<=H);
+ text_bounds=box;text_pixels=0;check_text_bounds=true;
+ firmware_text_box_bw(p,box,px,s,align,inverted);
  check_text_bounds=false;assert(text_pixels>0);
 }
 '''
@@ -116,20 +124,61 @@ static app_touch_t touch;
 static app_ctx_t ctx;
 static void sample(int x,int y,int count,bool pressed,bool released){touch=(app_touch_t){.x=x,.y=y,.count=count,.touched=count>0};ctx=(app_ctx_t){.touch=&touch,.now_ms=ctx.now_ms+10,.pressed=pressed,.released=released};}
 static ui_power_action_t feed(int x,int y,int count,bool pressed,bool released){sample(x,y,count,pressed,released);return ui_power_dialog_feed(&dialog,&ctx);}
+static void write_pgm(const char *folder,const char *name){
+ char path[1024];int n=snprintf(path,sizeof(path),"%s/%s.pgm",folder,name);
+ assert(n>0&&n<(int)sizeof(path));FILE *f=fopen(path,"wb");assert(f);
+ fprintf(f,"P5\n%d %d\n255\n",W,H);
+ for(int y=0;y<H;++y)for(int x=0;x<W;++x)fputc(epd_get_pixel(x,y,W,H,fb)*17/16,f);
+ assert(!fclose(f));
+}
+static unsigned assert_changes_inside(const uint8_t *base,EpdRect area){
+ unsigned changed=0;
+ for(int y=0;y<H;++y)for(int x=0;x<W;++x){
+  if(epd_get_pixel(x,y,W,H,fb)==epd_get_pixel(x,y,W,H,base))continue;
+  assert(x>=area.x&&x<area.x+area.width&&y>=area.y&&y<area.y+area.height);
+  ++changed;
+ }
+ return changed;
+}
 static void check_preview(const char *folder){
  const char *suffix[]={"zh-CN","zh-TW","en"};
  const char *off_labels[]={"关机","關機","Power off"};
+ const char *busy_off[]={"正在关机…","正在關機…","Powering off..."};
+ const char *busy_restart[]={"正在重启…","正在重啟…","Restarting..."};
  for(language=0;language<3;++language)for(unsigned size=100;size<=200;size+=10){
   assert(!strcmp(ui_tr("关机"),off_labels[language]));
+  assert(!strcmp(ui_tr("正在关机…"),busy_off[language]));
+  assert(!strcmp(ui_tr("正在重启…"),busy_restart[language]));
   system_size=(uint8_t)size;
   ui_power_dialog_draw(fb);
+  char name[128];
   if(folder && (size==100 || size==200)){
-   char path[1024];int n=snprintf(path,sizeof(path),"%s/power-menu-%s-%u.pgm",folder,suffix[language],size);
-   assert(n>0&&n<(int)sizeof(path));FILE *f=fopen(path,"wb");assert(f);
-   fprintf(f,"P5\n%d %d\n255\n",W,H);
-   for(int y=0;y<H;++y)for(int x=0;x<W;++x)fputc(epd_get_pixel(x,y,W,H,fb)*17/16,f);
-   assert(!fclose(f));
+   snprintf(name,sizeof(name),"power-menu-%s-%u",suffix[language],size);
+   write_pgm(folder,name);
   }
+  EpdRect dirty={0};
+  // 校验所有按钮按压/执行态在不同语言和字号下严格落在按钮内部。
+  // Check every pressed and busy button state stays strictly within its box across locales and scales.
+  ui_power_dialog_draw(fb);
+  assert(ui_power_dialog_draw_button(fb,UI_POWER_ACTION_SHUTDOWN,UI_POWER_BUTTON_PRESSED,&dirty));
+  if(folder && size==100 && language==0) write_pgm(folder,"power-pressed-off-zh-CN-100");
+  assert(ui_power_dialog_draw_button(fb,UI_POWER_ACTION_SHUTDOWN,UI_POWER_BUTTON_BUSY,&dirty));
+  if(folder && (size==100 || size==200)){
+   snprintf(name,sizeof(name),"power-busy-off-%s-%u",suffix[language],size);
+   write_pgm(folder,name);
+  }
+  ui_power_dialog_draw(fb);
+  assert(ui_power_dialog_draw_button(fb,UI_POWER_ACTION_RESTART,UI_POWER_BUTTON_PRESSED,&dirty));
+  if(folder && size==100 && language==0) write_pgm(folder,"power-pressed-restart-zh-CN-100");
+  assert(ui_power_dialog_draw_button(fb,UI_POWER_ACTION_RESTART,UI_POWER_BUTTON_BUSY,&dirty));
+  if(folder && size==100 && language==0) write_pgm(folder,"power-busy-restart-zh-CN-100");
+  ui_power_dialog_draw(fb);
+  assert(ui_power_dialog_draw_button(fb,UI_POWER_ACTION_CANCEL,UI_POWER_BUTTON_PRESSED,&dirty));
+  if(folder && size==100 && language==0) write_pgm(folder,"power-pressed-cancel-zh-CN-100");
+  ui_power_final_draw(fb,false);
+  if(folder && size==100 && language==0) write_pgm(folder,"power-final-off-zh-CN-100");
+  ui_power_final_draw(fb,true);
+  if(folder && size==100 && language==0) write_pgm(folder,"power-final-restart-zh-CN-100");
  }
 }
 int main(int argc,char **argv){
@@ -155,57 +204,90 @@ int main(int argc,char **argv){
  }
  assert(changed>(unsigned)tag_width*36*9/10);
  assert(epd_get_pixel(tag_x,1180,W,H,fb)==0xf0);
+
  ui_power_dialog_draw(fb);memcpy(before,fb,sizeof(fb));
  EpdRect off=ui_power_dialog_button_rect(UI_POWER_ACTION_SHUTDOWN);
  EpdRect restart=ui_power_dialog_button_rect(UI_POWER_ACTION_RESTART);
  EpdRect cancel=ui_power_dialog_button_rect(UI_POWER_ACTION_CANCEL);
- assert(off.x==64&&off.width==556&&off.height==116);
- assert(restart.x==off.x&&restart.y==cancel.y&&restart.width==266&&cancel.width==266);
- assert(restart.height==100&&cancel.height==100&&cancel.x-restart.x-restart.width==24);
- assert(cancel.x+cancel.width==W-off.x);
- assert(epd_get_pixel(off.x+22,off.y+30,W,H,fb)==0);
- assert(epd_get_pixel(restart.x+22,restart.y+30,W,H,fb)==0xf0);
- assert(epd_get_pixel(cancel.x+22,cancel.y+30,W,H,fb)==0xf0);
+ assert(off.x==56&&off.width==572&&off.height==140);
+ assert(restart.x==off.x&&restart.width==572&&restart.height==132&&restart.y>off.y+off.height);
+ assert(cancel.x==112&&cancel.width==460&&cancel.height==104&&cancel.y>restart.y+restart.height);
+ assert(cancel.x*2+cancel.width==W);
+ // 静态下卡片表面为白底，关机左圆章为实心黑、重启左圆章为空心白底、取消胶囊为白底。
+ // Idle surfaces stay white so every press produces an unmistakable full-button black inversion.
+ assert(epd_get_pixel(off.x+20,off.y+24,W,H,fb)==0xf0);
+ assert(epd_get_pixel(off.x+72,off.y+off.height/2-26,W,H,fb)==0x00);
+ assert(epd_get_pixel(restart.x+20,restart.y+24,W,H,fb)==0xf0);
+ assert(epd_get_pixel(restart.x+72,restart.y+restart.height/2-24,W,H,fb)==0xf0);
+ assert(epd_get_pixel(cancel.x+56,cancel.y+24,W,H,fb)==0xf0);
+ assert(!ui_power_dialog_draw_button(NULL,UI_POWER_ACTION_SHUTDOWN,UI_POWER_BUTTON_PRESSED,NULL));
+ assert(!ui_power_dialog_draw_button(fb,UI_POWER_ACTION_NONE,UI_POWER_BUTTON_PRESSED,NULL));
+
+ // 每个按钮的按压、执行和复原只修改自身矩形，不污染外围像素。
+ // Pressed, busy and idle button repaints stay strictly within their own button bounds.
+ for(ui_power_action_t action=UI_POWER_ACTION_CANCEL;action<=UI_POWER_ACTION_RESTART;++action){
+  EpdRect box=ui_power_dialog_button_rect(action), dirty={0};
+  memcpy(fb,before,sizeof(fb));
+  assert(ui_power_dialog_draw_button(fb,action,UI_POWER_BUTTON_PRESSED,&dirty));
+  assert(!memcmp(&dirty,&box,sizeof(box)));
+  assert(assert_changes_inside(before,box)>(unsigned)(box.width*box.height/2));
+  assert(epd_get_pixel(box.x+box.width/2,box.y+10,W,H,fb)==0x00);
+  if(action!=UI_POWER_ACTION_CANCEL){
+   memcpy(snap,fb,sizeof(fb));
+   assert(ui_power_dialog_draw_button(fb,action,UI_POWER_BUTTON_BUSY,&dirty));
+   assert(!memcmp(&dirty,&box,sizeof(box)));
+   assert(assert_changes_inside(snap,box)>500);
+   assert(epd_get_pixel(box.x+box.width/2,box.y+6,W,H,fb)==0xf0);
+  }
+  memcpy(snap,fb,sizeof(fb));
+  assert(ui_power_dialog_draw_button(fb,action,UI_POWER_BUTTON_IDLE,&dirty));
+  assert(!memcmp(&dirty,&box,sizeof(box)));
+  assert(assert_changes_inside(snap,box)>(unsigned)(box.width*box.height/2));
+  assert(epd_get_pixel(box.x+box.width/2,box.y+10,W,H,fb)==0xf0);
+ }
+ memcpy(fb,before,sizeof(fb));
+
  for(ui_power_action_t action=UI_POWER_ACTION_CANCEL;action<=UI_POWER_ACTION_RESTART;++action){
   EpdRect box=ui_power_dialog_button_rect(action);
   const int x=box.x+box.width/2,y=box.y+box.height/2;
-  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE);
-  assert(feed(x+UI_TOUCH_SLOP_PX,y,1,false,false)==UI_POWER_ACTION_NONE);
-  assert(feed(x+UI_TOUCH_SLOP_PX,y,0,false,true)==action);
+  assert(ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
+  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==action);
+  assert(feed(x+UI_TOUCH_SLOP_PX,y,1,false,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==action);
+  assert(feed(x+UI_TOUCH_SLOP_PX,y,0,false,true)==action&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
   assert(feed(x,y,0,false,true)==UI_POWER_ACTION_NONE);
-  // 起手空白、跨出边界再回来、按钮内大幅移动，都不能提交。
-  // Blank starts, leaving an edge and returning, and movement within the button cannot commit.
-  assert(feed(box.x-1,y,1,true,false)==UI_POWER_ACTION_NONE);
+  // 起手空白、跨出边界再回来、按钮内大幅移动，都不能提交，且立即清除按下态。
+  // Blank starts, leaving an edge and returning, and movement within the button clear pressed state and cannot commit.
+  assert(feed(box.x-1,y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
   assert(feed(box.x+1,y,0,false,true)==UI_POWER_ACTION_NONE);
-  assert(feed(box.x+1,y,1,true,false)==UI_POWER_ACTION_NONE);
-  assert(feed(box.x-1,y,1,false,false)==UI_POWER_ACTION_NONE);
+  assert(feed(box.x+1,y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==action);
+  assert(feed(box.x-1,y,1,false,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
   assert(feed(box.x+1,y,0,false,true)==UI_POWER_ACTION_NONE);
-  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE);
-  assert(feed(x+UI_TOUCH_SLOP_PX+1,y,1,false,false)==UI_POWER_ACTION_NONE);
+  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==action);
+  assert(feed(x+UI_TOUCH_SLOP_PX+1,y,1,false,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
   assert(feed(x,y,0,false,true)==UI_POWER_ACTION_NONE);
   // 字面以外的按钮区域也可触发。/ The target includes the area outside the label.
-  assert(feed(box.x+15,box.y+15,1,true,false)==UI_POWER_ACTION_NONE);
-  assert(feed(box.x+15,box.y+15,0,false,true)==action);
+  assert(feed(box.x+15,box.y+15,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==action);
+  assert(feed(box.x+15,box.y+15,0,false,true)==action&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
  }
  for(int fault=0;fault<5;++fault){
   const int x=off.x+off.width/2,y=off.y+off.height/2;
-  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE);
+  assert(feed(x,y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_SHUTDOWN);
   sample(x,y,1,false,false);
   if(fault==0)touch.count=2;
   if(fault==1)touch.x=W;
   if(fault==2)ctx.consumed=true;
   if(fault==3)ctx.touch=NULL;
   if(fault==4)ctx.now_ms=0;
-  assert(ui_power_dialog_feed(&dialog,&ctx)==UI_POWER_ACTION_NONE&&dialog.swallow);
+  assert(ui_power_dialog_feed(&dialog,&ctx)==UI_POWER_ACTION_NONE&&dialog.swallow&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
   assert(feed(x,y,0,false,true)==UI_POWER_ACTION_NONE&&!dialog.swallow);
  }
  ui_power_dialog_reset(&dialog,true);
- assert(feed(W/2,off.y,1,true,false)==UI_POWER_ACTION_NONE);
+ assert(feed(W/2,off.y,1,true,false)==UI_POWER_ACTION_NONE&&ui_power_dialog_pressed(&dialog)==UI_POWER_ACTION_NONE);
  assert(feed(W/2,off.y,0,false,true)==UI_POWER_ACTION_NONE);
  assert(!memcmp(before,fb,sizeof(fb)));
  check_preview(argc>1?argv[1]:NULL);
  ui_font_cache_clear();
- puts("PASS: three static release targets, tap interruption and bounds, 33 native locale/size layouts, unchanged shutdown art");
+ puts("PASS: redesigned power cards/pill, local pressed/busy/idle feedback bounds, tap interruption, 33 native locale/size layouts, unchanged shutdown art");
 }
 '''
 if len(sys.argv)>1:

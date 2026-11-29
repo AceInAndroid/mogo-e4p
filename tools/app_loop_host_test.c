@@ -127,15 +127,29 @@ static app_redraw_t auto_update_return_tick(app_ctx_t *c) {
     if (auto_update_return) c->request_return = true;
     return APP_REDRAW_NONE;
 }
-static int power_open_draws, power_final_draws;
+static int power_open_draws, power_final_draws, power_press_draws, power_idle_draws, power_busy_draws;
+static ui_power_action_t power_last_action;
+static ui_power_button_state_t power_last_state;
 static int power_trigger_step = -1, shutdowns, restarts;
 static bool staged_shutdown,light_only_shutdown,shutdown_draw_fails,shutdown_handoff_fails;
 int64_t esp_timer_get_time(void);
-enum { POWER_BUFFER_NONE, POWER_BUFFER_RESTART, POWER_BUFFER_OFF, POWER_BUFFER_DRAG, POWER_BUFFER_INTERRUPTED, POWER_BUFFER_FIRST };
+enum { POWER_BUFFER_NONE, POWER_BUFFER_RESTART, POWER_BUFFER_OFF, POWER_BUFFER_DRAG, POWER_BUFFER_INTERRUPTED, POWER_BUFFER_FIRST, POWER_BUFFER_HOLD };
 static int power_buffer;
 EpdRect ui_power_dialog_rect(void) {return (EpdRect){0,0,684,1216};}
 #define POWER_BUTTON_X(r) ((r).x + (r).width / 2)
 #define POWER_BUTTON_Y(r) ((r).y + (r).height / 2)
+bool ui_power_dialog_draw_button(uint8_t *fb, ui_power_action_t action,
+                                 ui_power_button_state_t state, EpdRect *dirty) {
+ (void)fb;
+ if (action == UI_POWER_ACTION_NONE) return false;
+ power_last_action = action;
+ power_last_state = state;
+ if (state == UI_POWER_BUTTON_PRESSED) ++power_press_draws;
+ else if (state == UI_POWER_BUTTON_IDLE) ++power_idle_draws;
+ else if (state == UI_POWER_BUTTON_BUSY) ++power_busy_draws;
+ if (dirty) *dirty = ui_power_dialog_button_rect(action);
+ return true;
+}
 void ui_power_dialog_draw(uint8_t* fb) {
  (void)fb;++power_open_draws;
  if(power_buffer==POWER_BUFFER_NONE)return;
@@ -144,7 +158,7 @@ void ui_power_dialog_draw(uint8_t* fb) {
  const EpdRect restart=ui_power_dialog_button_rect(UI_POWER_ACTION_RESTART);
  const EpdRect cancel=ui_power_dialog_button_rect(UI_POWER_ACTION_CANCEL);
  const int x=POWER_BUTTON_X(off),y=POWER_BUTTON_Y(off);
- // 在开屏刷新期间模拟积压的点按、拖动和打断。/ Buffer taps, drags and a sample interruption during the opening refresh.
+ // 在开屏刷新期间模拟积压的点按、拖动、按住和打断。/ Buffer taps, drags, holds and a sample interruption during the opening refresh.
  if(power_buffer==POWER_BUFFER_RESTART){
     touch_sampler_test_push(now,POWER_BUTTON_X(restart),POWER_BUTTON_Y(restart),1);
     touch_sampler_test_push(now+5,0,0,0);
@@ -165,6 +179,9 @@ void ui_power_dialog_draw(uint8_t* fb) {
     touch_sampler_test_push(now+10,x,y,1);
     touch_sampler_test_push(now+15,0,0,0);
     touch_sampler_test_push(now+20,550,950,1);
+ }else if(power_buffer==POWER_BUFFER_HOLD){
+    touch_sampler_test_push(now,x,y,1);
+    touch_sampler_test_push(now+5,x+4,y,1);
  }
  power_buffer=POWER_BUFFER_NONE;
 }
@@ -519,7 +536,9 @@ static void reset(void) {
     network_test=false;network_cached=network_shown=false;memset(network_samples,0,sizeof(network_samples));
     battery_refreshes=battery_status_draws=0;memset(battery_samples,0,sizeof(battery_samples));
     quick_button_draws=quick_status_draws=quick_press_draws=quick_recent_requests=base_renders=0;
-    power_open_draws=power_final_draws=shutdowns=restarts=0;power_buffer=POWER_BUFFER_NONE;power_trigger_step=-1;staged_shutdown=light_only_shutdown=shutdown_draw_fails=shutdown_handoff_fails=false;
+    power_open_draws=power_final_draws=power_press_draws=power_idle_draws=power_busy_draws=shutdowns=restarts=0;
+    power_last_action=UI_POWER_ACTION_NONE;power_last_state=UI_POWER_BUTTON_IDLE;
+    power_buffer=POWER_BUFFER_NONE;power_trigger_step=-1;staged_shutdown=light_only_shutdown=shutdown_draw_fails=shutdown_handoff_fails=false;
     ble_enabled=saved_wifi=upload_busy=click_enabled=click_active=false;
     transfer_status=(wifi_transfer_status_t){0};
     white_restores=normalize_pushes=0;
@@ -1382,13 +1401,15 @@ int main(void) {
     const EpdRect power_restart=ui_power_dialog_button_rect(UI_POWER_ACTION_RESTART);
     const EpdRect power_cancel=ui_power_dialog_button_rect(UI_POWER_ACTION_CANCEL);
     const int off_x=POWER_BUTTON_X(power_off), off_y=POWER_BUTTON_Y(power_off);
-    // 三种待机方式下，同一个点按都立即断电而不触发反馈刷新。
-    // A tap powers off immediately for all three standby policies, without feedback refreshes.
+    // 三种待机方式下，按下先给局部 DU 反色，抬手先给「正在关机…」再立即断电。
+    // All three standby styles push immediate DU press feedback, then DU busy confirmation before power-off.
     for(int style=0;style<3;++style){
         reset();power_trigger_step=1;time_step=3000000;
         staged_shutdown=style==1;light_only_shutdown=style==2;
         add(0,0,0,0);add(0,0,0,0);add(off_x,off_y,1,0);add(off_x+8,off_y,1,0);add(0,0,0,0);run();
-        assert(power_open_draws==1&&shutdowns==1&&!restarts&&power_final_draws==1&&!touch_calls&&du_areas==0&&gl_areas==1);
+        assert(power_open_draws==1&&shutdowns==1&&!restarts&&power_final_draws==1&&!touch_calls);
+        assert(power_press_draws==1&&power_busy_draws==1&&power_idle_draws==0&&du_areas==2&&gl_areas==1);
+        assert(power_last_action==UI_POWER_ACTION_SHUTDOWN&&power_last_state==UI_POWER_BUTTON_BUSY);
         assert(!idle_locks&&!wake_clean_requests);
     }
     // 推屏失败不下电；断电失败重新绘制原页，不重新打开页面。
@@ -1398,18 +1419,24 @@ int main(void) {
         shutdown_draw_fails=fault==0;shutdown_handoff_fails=fault==1;
         add(0,0,0,0);add(0,0,0,0);add(off_x,off_y,1,0);add(0,0,0,0);add(0,0,0,0);run();
         assert(power_final_draws==1&&shutdowns==(int)fault&&!restarts&&!idle_locks);
+        assert(power_press_draws==1&&power_busy_draws==1&&du_areas==2);
         assert(base_renders==2&&!exits&&enters==1&&ticks>=2);
     }
     reset();power_trigger_step=1;time_step=3000000;
     add(0,0,0,0);add(0,0,0,0);add(POWER_BUTTON_X(power_restart),POWER_BUTTON_Y(power_restart),1,0);add(0,0,0,0);run();
-    assert(restarts==1&&!shutdowns&&power_final_draws==1&&du_areas==0);
+    assert(restarts==1&&!shutdowns&&power_final_draws==1&&power_press_draws==1&&power_busy_draws==1&&du_areas==2);
+    assert(power_last_action==UI_POWER_ACTION_RESTART&&power_last_state==UI_POWER_BUTTON_BUSY);
     reset();enable_main_tabs();power_trigger_step=1;time_step=3000000;
     add(0,0,0,0);add(0,0,0,0);add(POWER_BUTTON_X(power_cancel),POWER_BUTTON_Y(power_cancel),1,0);add(0,0,0,0);add(0,0,0,0);run();
-    assert(!shutdowns&&!restarts&&!power_final_draws&&nav_arms==0&&mode==1&&du_areas==0);
+    assert(!shutdowns&&!restarts&&!power_final_draws&&nav_arms==0&&mode==1);
+    assert(power_press_draws==1&&power_busy_draws==0&&power_idle_draws==0&&du_areas==1);
     reset();power_trigger_step=4;time_step=3000000;
     add(650,1150,1,0);add(0,0,0,0);add(550,500,1,0);add(0,0,0,0);add(0,0,0,0);
     add(POWER_BUTTON_X(power_cancel),POWER_BUTTON_Y(power_cancel),1,0);add(0,0,0,0);run();
     assert(menus==3&&last_menu_leaf==1&&menu_background==&first&&power_open_draws==1&&!shutdowns&&!restarts);
+    assert(power_press_draws==1&&power_busy_draws==0&&du_areas==1);
+    // 读错、多指或滑出按钮后立即局部 DU 恢复按钮静态，不触发动作。
+    // Read errors, multitouch or dragging off immediately restore the button via local DU without committing.
     for(int fault=0;fault<3;++fault){
         reset();power_trigger_step=1;time_step=3000000;
         add(0,0,0,0);add(0,0,0,0);add(off_x,off_y,1,0);
@@ -1417,24 +1444,31 @@ int main(void) {
         if(fault==1)add(off_x,off_y,2,0);
         if(fault==2)add(off_x+100,off_y,1,0);
         add(off_x,off_y,1,0);add(0,0,0,0);run();
-        assert(!shutdowns&&!restarts&&!touch_calls&&du_areas==0&&gl_areas==1);
+        assert(!shutdowns&&!restarts&&!touch_calls&&power_press_draws==1&&power_idle_draws==1&&power_busy_draws==0&&du_areas==2&&gl_areas==1);
     }
     reset();power_trigger_step=1;time_step=3000000;
     add(0,0,0,0);add(off_x,off_y,1,0);add(off_x,off_y,1,0);add(0,0,0,0);run();
-    assert(power_open_draws==1&&!shutdowns&&!restarts&&du_areas==0&&gl_areas==1);
-    puts("PASS: real loop power taps, standby independence, restoration, invalid contact without feedback scans");
-    for(int buffered=POWER_BUFFER_RESTART;buffered<=POWER_BUFFER_FIRST;++buffered){
+    assert(power_open_draws==1&&!shutdowns&&!restarts&&!power_press_draws&&!power_idle_draws&&du_areas==0&&gl_areas==1);
+    puts("PASS: real loop power taps, local press/snap-back/busy DU feedback, standby independence and restoration");
+    for(int buffered=POWER_BUFFER_RESTART;buffered<=POWER_BUFFER_HOLD;++buffered){
         reset();power_trigger_step=1;time_step=3000000;
         touch_sampler_test_enable(true);power_buffer=buffered;
         add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();
         touch_sampler_test_enable(false);
-        assert(power_open_draws==1&&!touch_calls&&du_areas==0);
+        assert(power_open_draws==1&&!touch_calls);
         assert(shutdowns==(buffered==POWER_BUFFER_OFF)&&restarts==(buffered==POWER_BUFFER_RESTART));
         assert(power_final_draws==shutdowns+restarts);
-        if(buffered==POWER_BUFFER_FIRST)assert(base_renders==2);
-        else assert(gl_areas==1);
+        if(buffered==POWER_BUFFER_OFF||buffered==POWER_BUFFER_RESTART){
+            assert(power_press_draws==0&&power_busy_draws==1&&du_areas==1&&gl_areas==1);
+        }else if(buffered==POWER_BUFFER_HOLD){
+            assert(power_press_draws==1&&power_busy_draws==0&&power_idle_draws==0&&du_areas==1&&gl_areas==1);
+        }else if(buffered==POWER_BUFFER_FIRST){
+            assert(base_renders==2&&power_press_draws==0&&power_busy_draws==0&&du_areas==0);
+        }else{
+            assert(power_press_draws==0&&power_busy_draws==0&&du_areas==0&&gl_areas==1);
+        }
     }
-    puts("PASS: buffered power taps keep their edges, consume only the first action and never leak to the underlay");
+    puts("PASS: buffered power taps keep their edges, emit single busy/hold feedback and never leak to the underlay");
     reset();enable_main_tabs();first.owns_keys=true;first.on_main_key=root_key_tap;root_key_taps=0;time_step=100000;
     add(0,0,0,0);add(240,1500,1,0);add(0,0,0,0);run();assert(root_key_taps==1&&!keys[1]);
     reset();enable_main_tabs();first.owns_keys=true;first.on_main_key=root_key_tap;root_key_taps=0;time_step=300000;
