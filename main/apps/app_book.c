@@ -3381,9 +3381,8 @@ static void draw_reader_stats_recent(uint8_t* fb) {
 
 /* ---- 脚注 / Footnotes ---- */
 
-// 只有 "[1]" 这样的标记才当脚注：目录链接、正文超链接仍按原翻页规则处理。
-// Only markers like "[1]" count as footnotes; TOC entries and body hyperlinks keep the usual
-// page-turn rules.
+// 未声明图片脚注时只认数字标记；目录链接和正文超链接不抢占翻页。
+// Without a declared image note, accept numeric markers only; ordinary links keep the turn zones.
 static bool note_is_marker(const char *text, size_t len) {
     size_t i = 0;
     while (i < len && (unsigned char)text[i] <= ' ') ++i;
@@ -3402,7 +3401,7 @@ static bool note_open_link(int link) {
     if (link < 0 || (size_t)link >= s_link_count || !s_links || !s_link_strings) return false;
     const html_link_t *entry = &s_links[link];
     if (entry->offset >= s_text_len || entry->len > s_text_len - entry->offset) return false;
-    if (!note_is_marker(s_text + entry->offset, entry->len)) return false;
+    if (!entry->image_noteref && !note_is_marker(s_text + entry->offset, entry->len)) return false;
     const char *href = s_link_strings + entry->href;
     if (!entry->href_len) return false;
     const char *hash = memchr(href, '#', entry->href_len);

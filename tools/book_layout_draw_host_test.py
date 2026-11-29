@@ -47,7 +47,7 @@ int ttf_ascender_px(int px){return px;}
 // rc93 vertical and per-run state; this horizontal regression keeps vertical off and runs empty.
 static bool s_vertical;
 static uint32_t s_generation;
-static size_t s_glyph_base;
+static void begin_glyph_line(size_t start,size_t end){(void)start;(void)end;}
 static struct {bool overflow;} *s_glyph_out;
 static const ttf_glyph_observer_t s_glyph_observer={0};
 static book_layout_draw_cursor_t *s_idle_draw;
@@ -69,7 +69,6 @@ void ttf_draw_text_px(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFo
 void ttf_draw_text_px_spaced(uint8_t *fb,int x,int y,int px,const char *text,int tracking,uint8_t fg,uint8_t bg){(void)tracking;ttf_draw_text_px(fb,x,y,px,text,0,fg,bg);}
 void ttf_draw_text_px_fitted(uint8_t *fb,int x,int y,int px,const char *text,int tracking,int target,uint8_t fg,uint8_t bg){(void)target;ttf_draw_text_px_spaced(fb,x,y,px,text,tracking,fg,bg);}
 
-static void record_line_links(size_t a,size_t b,int x,int y,int px,bool h,int width,int target){(void)a;(void)b;(void)x;(void)y;(void)px;(void)h;(void)width;(void)target;}
 static unsigned s_link_hit_count,s_link_hit_count_next;
 static size_t s_link_hit_page,s_link_hit_page_next;
 static uint32_t s_link_hit_generation,s_link_hit_generation_next;

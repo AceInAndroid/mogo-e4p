@@ -86,7 +86,7 @@ typedef struct {
     // anchor lands as soon as a tag with an id appears.
     size_t link_cap, anchor_cap, string_cap, link_start, link_href_len;
     char link_href[HTML_LINK_HREF_MAX + 1];
-    bool link_pending;
+    bool link_pending, link_noteref, link_note_icon;
     // 内联标签也会换字体，按开标签深度逐层记下当前槽，闭标签回退上一层。
     // Inline tags switch faces too: record the slot per open depth and fall back on close.
     uint8_t family_at[CSS_ANCESTOR_MAX];
@@ -329,6 +329,18 @@ static bool class_has(const char* classes, size_t len, const char* wanted) {
     return false;
 }
 
+// 只接受有脚注语义且指向书内片段的链接，不按图名或尺寸猜测。
+// Require a declared note reference to a local fragment, never an image name or size heuristic.
+static bool image_noteref(const char* attrs, const char* end, const char* href, size_t len) {
+    if (len > HTML_LINK_HREF_MAX || href[0] == '/') return false;
+    const char* hash = memchr(href, '#', len);
+    if (!hash || hash + 1 == href + len || memchr(href, ':', (size_t)(hash - href))) return false;
+    const char* value; size_t n;
+    return (attr_value(attrs, end, "class", &value, &n) && class_has(value, n, "duokan-footnote")) ||
+           (attr_value(attrs, end, "epub:type", &value, &n) && class_has(value, n, "noteref")) ||
+           (attr_value(attrs, end, "role", &value, &n) && class_has(value, n, "doc-noteref"));
+}
+
 // 语义目录/版权容器只标记来源，仍保留原文供阅读；不把目录链接当章节。
 // Tag navigation/front-matter provenance without hiding its text or treating links as chapters.
 static bool auxiliary_tag(const char* name, const char* at, const char* end) {
@@ -473,6 +485,7 @@ static esp_err_t link_record(writer_t* w, size_t start, size_t end) {
     if (href == SIZE_MAX) return ESP_OK;
     w->text.links[w->text.link_count++] = (html_link_t){
         .offset = start, .len = end - start, .href = href, .href_len = w->link_href_len,
+        .image_noteref = w->link_note_icon,
     };
     return ESP_OK;
 }
@@ -623,6 +636,25 @@ static esp_err_t emit(writer_t* w, uint32_t cp) {
     memcpy(w->text.utf8 + w->text.len, bytes, n);
     w->text.len += n;
     return ESP_OK;
+}
+
+// 有可见链接文字时保留原标签；纯图标才补 [N]，无可用编号时用 [*] 而不虚构编号。
+// Keep an authored text label; only an icon-only reference needs [N], or [*] without a number.
+static esp_err_t finish_link(writer_t* w) {
+    if (w->link_note_icon && w->text.len <= w->link_start) {
+        const char* end = w->link_href + w->link_href_len;
+        const char* digits = end;
+        while (digits > w->link_href && digits[-1] >= '0' && digits[-1] <= '9') --digits;
+        esp_err_t err = emit(w, '[');
+        if (err != ESP_OK) return err;
+        w->link_start = w->text.len - 1;
+        if (digits < end && end - digits <= 4) {
+            while (err == ESP_OK && digits < end) err = emit(w, (uint8_t)*digits++);
+        } else err = emit(w, '*');
+        if (err == ESP_OK) err = emit(w, ']');
+        if (err != ESP_OK) return err;
+    }
+    return link_record(w, w->link_start, w->text.len);
 }
 
 // 实体查找有固定上限；未知名称原样保留，非法数值替换为 U+FFFD。
@@ -863,12 +895,12 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                 // Preserve provenance until the block ends; closing a container must not taint later body text.
                 if (closing) {
                     if (w.depth == w.link_depth) {
-                        w.link_depth = 0;
                         if (w.link_pending) {
                             w.link_pending = false;
-                            esp_err_t link_err = link_record(&w, w.link_start, w.text.len);
+                            esp_err_t link_err = finish_link(&w);
                             if (link_err != ESP_OK) { err = link_err; goto fail; }
                         }
+                        w.link_depth = 0;
                     }
                     if (w.depth == w.auxiliary_depth) w.auxiliary_depth = 0;
                     if (w.depth) --w.depth;
@@ -914,10 +946,16 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                         w.link_href_len = href_len > HTML_LINK_HREF_MAX ? HTML_LINK_HREF_MAX : href_len;
                         memcpy(w.link_href, href, w.link_href_len);
                         w.link_pending = true;
+                        w.link_noteref = image_noteref(html + at, html + end, href, href_len);
+                        w.link_note_icon = false;
                     }
                 }
                 if (!closing && (name_equal(name, "img") || name_equal(name, "image") ||
                                  name_equal(name, "svg:image") || name_equal(name, "object"))) {
+                    if (w.link_pending && w.link_noteref && name_equal(name, "img")) {
+                        w.link_note_icon = true;
+                        continue;
+                    }
                     char path[HTML_IMAGE_PATH_MAX + 1];
                     if (image_attr(html + at, html + end, name_equal(name, "object"), path)) {
                         err = add_image(&w, path);

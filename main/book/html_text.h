@@ -60,6 +60,7 @@ typedef struct {
     size_t len; ///< 链接文字的字节数 / Link text bytes
     size_t href; ///< href 在 strings 池中的起点 / href offset in the strings pool
     size_t href_len; ///< href 字节数 / href bytes
+    bool image_noteref; ///< 书内脚注链接含行内图标 / Local note reference with an inline icon
 } html_link_t;
 
 /// 章节锚点：id/name 到规范化正文偏移。/ An in-chapter anchor: id/name to normalized text offset.

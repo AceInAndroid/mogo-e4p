@@ -25,8 +25,8 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
 /// faces span by span; NULL restores single-face layout. It is borrowed like the block table
 /// and must outlive free; slots that never loaded fall back to the system face.
 void book_layout_set_runs(const html_run_t* runs, size_t count);
-/// 借用内链表（来自同一次解析），绘制当前页时记下每条链接的可点矩形；NULL 清除。
-/// Borrow the link table from the same parse; drawing a page records one clickable rectangle
+/// 借用同次解析按正文偏移排序、不重叠的内链表，绘制当前页时记下每条链接的可点矩形；NULL 清除。
+/// Borrow sorted, non-overlapping links from the same parse; drawing a page records one clickable rectangle
 /// per link, and NULL clears it. It must outlive the layout like the block and run tables.
 void book_layout_set_links(const html_link_t* links, size_t count);
 /// 预绘页直接上屏时接管它的命中表，避免下一次预绘把它清掉。

@@ -144,6 +144,9 @@ static void heading_cases(void) {
     assert(!strcmp(c.heading, "出发") && !strcmp(c.label, "第一章"));
     assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
     html_text_free(&c.content);
+    html = "<h1>第一章</h1><h2>出发<a class='duokan-footnote' href='#fo1'><img src='n.png'/></a></h2><p>正文</p>";
+    c = read_candidate(); assert(!c.lead_skip && !c.lead_height && c.content.link_count == 1);
+    assert(!strcmp(c.content.utf8, "第一章\n出发[1]\n正文")); html_text_free(&c.content);
     html = "<h1>引言</h1><p>正文</p>";
     c = read_candidate(); assert(c.lead_skip == 0 && c.lead_height == 294); html_text_free(&c.content);
     html = "<h1>第一章</h1><img src='a.png'><p>正文</p>";

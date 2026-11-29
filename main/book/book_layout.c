@@ -137,8 +137,11 @@ const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {
     return map->glyphs;
 }
 
+static void record_link_glyph(const ttf_glyph_position_t *p);
+
 static void record_glyph(void *context, const ttf_glyph_position_t *p) {
     (void)context;
+    record_link_glyph(p);
     glyph_map_t *map = s_glyph_out;
     if (!map || !map->glyphs || map->overflow) return;
     // 行尾补出的连字符没有原文字节，也不应成为可选字形。
@@ -360,75 +363,40 @@ static uint32_t codepoint_value(const char* text, size_t n) {
     return cp;
 }
 
-// 区间内的自然字宽，算法与 take_line 一致：每个字按自己那段的字体量宽，
-// 行首字不加字距。用于把链接区间换算成行内横坐标。
-// Natural advance of a byte range, matching take_line: each glyph measures in its own span's
-// face and the line's first glyph carries no tracking. Used to turn a link span into an x range.
-static int advance_between(size_t from, size_t to, int px, bool heading, bool at_line_start) {
-    int64_t width = 0;
-    bool first = true;
-    for (size_t at = from; at < to;) {
-        size_t n = codepoint_size(s_text + at, to - at);
-        if (!n) break;
-        char glyph[5];
-        memcpy(glyph, s_text + at, n);
-        glyph[n] = 0;
-        slot_select_for(at);
-        width += ttf_text_width_px(px, glyph);
-        if (!(first && at_line_start) && !heading) width += s_tracking_px;
-        first = false;
-        at += n;
+// 每行/列只定位一次首个相交链接；按实际落笔合并同一标记的字格，不占用整列或相邻正文。
+// Find the first intersecting link once per line/column, then merge its actual glyph cells, not surrounding prose.
+static size_t s_glyph_link, s_line_hit_first;
+static void begin_glyph_line(size_t start, size_t end) {
+    s_glyph_base = start;
+    s_line_hit_first = *s_link_hits_out_count;
+    size_t lo = 0, hi = s_link_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s_links[mid].offset + s_links[mid].len <= start) lo = mid + 1;
+        else hi = mid;
     }
-    return width > INT_MAX ? INT_MAX : (int)width;
+    s_glyph_link = lo < s_link_count && s_links[lo].offset < end ? lo : s_link_count;
 }
 
-// 把一行里的链接落成可点矩形。两端对齐的行按目标宽度等比换算：中文行几乎每个字间都在
-// 拉伸，等比与字体的实际分配只差一两个像素。
-// Record a line's links as clickable rectangles. A justified line scales by target width:
-// Chinese lines stretch at almost every gap, so proportional scaling matches the font's
-// distribution within a pixel or two.
-static void record_line_links(size_t line_start, size_t line_end, int x, int y, int px,
-                              bool heading, int line_width, int target) {
-    if (s_links == NULL || line_end <= line_start) return;
-    // 量宽会按 run 切换字体游标；记录完还回去，页脚与界面仍用系统字体。
-    // Measuring moves the face cursor across spans; hand it back afterwards so the footer and
-    // UI stay on the system face.
-    int previous_slot = ttf_font_selected();
-    for (size_t i = 0; i < s_link_count && *s_link_hits_out_count < LINK_HIT_MAX; ++i) {
-        size_t lo = s_links[i].offset, hi = lo + s_links[i].len;
-        if (hi <= line_start || lo >= line_end) continue;
-        size_t from = lo > line_start ? lo : line_start;
-        size_t to = hi < line_end ? hi : line_end;
-        if (to <= from) continue;
-        int prefix = advance_between(line_start, from, px, heading, true);
-        int span = advance_between(from, to, px, heading, from == line_start);
-        int64_t x0 = x + prefix, width = span;
-        if (target > 0 && line_width > 0) {
-            x0 = x + (int64_t)prefix * target / line_width;
-            width = (int64_t)span * target / line_width;
-        }
-        if (width < 6) width = 6;
-        if (x0 < INT16_MIN || x0 > INT16_MAX || y < INT16_MIN || y > INT16_MAX ||
-            width > INT16_MAX || px > INT16_MAX) continue;
-        s_link_hits_out[(*s_link_hits_out_count)++] =
-            (link_hit_t){(int16_t)i, (int16_t)x0, (int16_t)y, (int16_t)width, (int16_t)px};
-    }
-    ttf_font_select(previous_slot);
-}
-
-// 竖排一列里的链接按整列字格记录：列只有几十像素宽，列内纵向再细分收益不大。
-// A vertical column's links use the whole glyph cell: the column is only tens of pixels wide,
-// so splitting it vertically buys little.
-static void record_column_links(size_t line_start, size_t line_end, int x, int y,
-                                int width, int height) {
-    if (s_links == NULL || line_end <= line_start) return;
-    for (size_t i = 0; i < s_link_count && *s_link_hits_out_count < LINK_HIT_MAX; ++i) {
-        size_t lo = s_links[i].offset, hi = lo + s_links[i].len;
-        if (hi <= line_start || lo >= line_end) continue;
-        if (x < INT16_MIN || x > INT16_MAX || y < INT16_MIN || y > INT16_MAX ||
-            width <= 0 || width > INT16_MAX || height <= 0 || height > INT16_MAX) continue;
-        s_link_hits_out[(*s_link_hits_out_count)++] =
-            (link_hit_t){(int16_t)i, (int16_t)x, (int16_t)y, (int16_t)width, (int16_t)height};
+static void record_link_glyph(const ttf_glyph_position_t *p) {
+    if (s_glyph_link >= s_link_count || p->start >= s_line_source_bytes) return;
+    size_t at = s_glyph_base + p->start;
+    while (at >= s_links[s_glyph_link].offset + s_links[s_glyph_link].len)
+        if (++s_glyph_link == s_link_count) return;
+    if (at < s_links[s_glyph_link].offset || p->width <= 0 || p->height <= 0 ||
+        p->x < 0 || p->y < 0 || p->x > INT16_MAX - p->width || p->y > INT16_MAX - p->height) return;
+    size_t n = *s_link_hits_out_count;
+    if (n > s_line_hit_first && s_link_hits_out[n - 1].link == (int)s_glyph_link) {
+        link_hit_t *hit = &s_link_hits_out[n - 1];
+        int right = hit->x + hit->width, bottom = hit->y + hit->height;
+        if (p->x < hit->x) hit->x = (int16_t)p->x;
+        if (p->y < hit->y) hit->y = (int16_t)p->y;
+        if (right < p->x + p->width) right = p->x + p->width;
+        if (bottom < p->y + p->height) bottom = p->y + p->height;
+        hit->width = (int16_t)(right - hit->x); hit->height = (int16_t)(bottom - hit->y);
+    } else if (n < LINK_HIT_MAX) {
+        s_link_hits_out[(*s_link_hits_out_count)++] = (link_hit_t){(int16_t)s_glyph_link,
+            (int16_t)p->x, (int16_t)p->y, (int16_t)p->width, (int16_t)p->height};
     }
 }
 
@@ -1349,13 +1317,11 @@ static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
             bool final_column = paragraph_end || next >= s_len ||
                 (block && next >= block->offset + block->len);
             int left = rect.x + rect.width - (int)used - pitch;
-            s_glyph_base = line_start;
+            begin_glyph_line(line_start, line_end);
             draw_vertical_column(fb, rect, left, pitch, lead,
                                  px, indent, align, run_height,
                                  !heading && !align &&
                                  (!final_column || run_height > rect.height - lead - indent));
-            record_column_links(line_start, line_end, left + (pitch - px) / 2,
-                                rect.y + lead, px, rect.height - lead);
         }
         used += pitch;
         if (paragraph_end) used += gap_for(pitch, heading) + margin_after;
@@ -1480,7 +1446,7 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // Drawing follows the runs: width, tracking and justification math are untouched,
             // only the slot each glyph comes from changes.
             ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
-            s_glyph_base = line_start;
+            begin_glyph_line(line_start, line_end);
             int justify_target = 0;
             if (!heading && !align && (!final_line || line_width > available)) {
                 // 完整正文行对齐到统一右边界；悬挂标点最多使用少量右侧留白。
@@ -1510,8 +1476,6 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // face.
             ttf_draw_set_runs(NULL, 0);
             ttf_font_select(TTF_FONT_SLOT_SYSTEM);
-            record_line_links(line_start, line_end, x, rect.y + (int)used, line_px,
-                              heading, line_width, justify_target);
         }
         used += line_height;
         if (paragraph_end) pending_gap = gap_for(line_height, heading) + margin_after;

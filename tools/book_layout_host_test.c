@@ -1364,13 +1364,23 @@ int main(void) {
     // 正文内链：绘制时记下的矩形只覆盖标记本身，并按页、按布局代次失效。
     // Body links: the rectangle recorded while drawing covers only the marker and expires with
     // the page and the layout generation.
-    const char link_html[] = "<html><body><p>甲乙<a href=\"#note1\">[1]</a>丙丁</p>"
-                             "<p id=\"note1\">[1] 注释正文</p></body></html>";
+    const char link_html[] = "<html><body><p>甲乙<a class='duokan-footnote' href='#fo1' id='foref1'>"
+                             "<img alt='' src='../images/note.png'/></a>丙<a href='#fo2'>[2]</a>丁</p>"
+                             "<ol><li id='fo1'><p><a href='#foref1'>[1]</a> 注释正文</p></li>"
+                             "<li id='fo2'><p>[2] 下一条</p></li></ol></body></html>";
     html_text_t linked = {0};
     assert(html_to_blocks(link_html, strlen(link_html), &linked) == ESP_OK);
-    assert(linked.link_count == 1 && linked.anchor_count >= 1);
+    assert(linked.count == 3 && !linked.image_count && linked.link_count == 3);
+    assert(linked.links[0].image_noteref && !linked.links[1].image_noteref);
+    assert(!strcmp(linked.utf8, "甲乙[1]丙[2]丁\n[1] 注释正文\n[2] 下一条"));
     assert(linked.links[0].len == 3 && !memcmp(linked.utf8 + linked.links[0].offset, "[1]", 3));
-    assert(linked.anchors[0].offset == linked.blocks[1].offset);
+    const html_link_t *ref = &linked.links[0];
+    size_t note_offset; char note_body[64];
+    assert(html_text_find_anchor(&linked, linked.strings + ref->href + 1, ref->href_len - 1, &note_offset));
+    assert(note_offset == linked.blocks[1].offset);
+    assert(html_text_extract_note(linked.utf8, linked.len, linked.blocks, linked.count,
+                                  note_offset, note_body, sizeof(note_body)) && !strcmp(note_body, "注释正文"));
+    book_layout_set_first_line_indent(2);
     EpdRect link_rect = {0, 0, 200, 200};
     book_layout_set_links(linked.links, linked.link_count);
     assert(book_layout_build_blocks(linked.utf8, linked.len, linked.blocks, linked.count,
@@ -1380,6 +1390,8 @@ int main(void) {
     // 首行缩进 2 字 = 20px，链接从第 3 个字起：x = 20 + 2*10 = 40，宽 3*10 = 30。
     // Two-em indent = 20 px and the link starts at the third glyph: x = 40, width = 30.
     assert(book_layout_link_at(0, 45, 5) == 0);
+    assert(book_layout_link_at(0, 85, 5) == 1);
+    assert(book_layout_link_at(0, 75, 5) == -1);
     assert(book_layout_link_at(0, 5, 5) == -1);
     assert(book_layout_link_at(1, 45, 5) == -1);
     // 预绘路径：分片绘制后命中表同样可用（翻页常常直接用预绘缓冲）。
@@ -1397,6 +1409,13 @@ int main(void) {
     book_layout_adopt_page(0);
     assert(book_layout_link_at(0, 45, 5) == 0);
     book_layout_free();
+    book_layout_set_vertical(true);
+    assert(book_layout_build_blocks(linked.utf8, linked.len, linked.blocks, linked.count, link_rect, 10));
+    book_layout_draw_page(&fb, 0, link_rect, 10);
+    assert(book_layout_link_at(0, 192, 45) == 0 && book_layout_link_at(0, 192, 85) == 1);
+    assert(book_layout_link_at(0, 192, 75) == -1 && book_layout_link_at(0, 192, 125) == -1);
+    book_layout_free();
+    book_layout_set_vertical(false);
     book_layout_set_links(NULL, 0);
     html_text_free(&linked);
     // 选字 map：部分预绘不发布，接管后保留当前页，重复接管不失效。

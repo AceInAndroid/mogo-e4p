@@ -72,6 +72,14 @@ esp_err_t reader_chapter_read(reader_chapter_t *out, size_t chapter, const char 
             const char *trimmed = body_heading;
             while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
             if (!heading_text_matches(trimmed, toc_title, heading, label)) break;
+            // 装饰题头不带链接热区；若会吞掉图片脚注，改用可点的原文题头。
+            // Decorative leads have no hit targets; keep the authored headings if folding would hide an image note.
+            const blk_t *block = &out->content.blocks[skip_blocks];
+            for (size_t i = 0; i < out->content.link_count; ++i) {
+                const html_link_t *link = &out->content.links[i];
+                if (link->image_noteref && link->offset >= block->offset && link->offset < block->offset + block->len)
+                    return ESP_OK;
+            }
             ++skip_blocks;
         }
         if (skip_blocks) out->lead_skip = skip_blocks < out->content.count ? out->content.blocks[skip_blocks].offset : out->content.len;

@@ -290,5 +290,20 @@ int main(void) {
     assert(!strcmp(short_note, "中文…"));
     html_text_free(&t);
 
+    // 图名无关：同一张图仅在书内脚注链接里才是行内标记，显式文字优先。
+    // The same icon becomes inline only inside a local note reference; authored text wins.
+    t = parse("<p>A <a class='tag duokan-footnote' href='#fo12'><span><img src='n.png'></span></a>B"
+              "<a epub:type='noteref' href='notes.xhtml#detail'><img src='n.png'></a>"
+              "<a role='doc-noteref' href='#fo3'><img src='n.png'>注三</a></p>"
+              "<a href='#figure'><img src='n.png'></a><img src='n.png'>"
+              "<a class='not-duokan-footnote' href='#fo4'><img src='n.png'></a>"
+              "<a class='duokan-footnote' href='https://example.org/#fo5'><img src='n.png'></a>",
+              "A [12]B[*]注三\n\ufffc\n\ufffc\n\ufffc\n\ufffc");
+    assert(t.image_count == 4 && t.count == 5 && t.link_count == 6);
+    assert(t.links[0].offset == 2 && t.links[0].len == 4 && t.links[0].image_noteref);
+    assert(t.links[1].image_noteref && t.links[2].image_noteref);
+    for (size_t i = 3; i < t.link_count; ++i) assert(!t.links[i].image_noteref);
+    html_text_free(&t);
+
     puts("html_text_host_test: PASS");
 }
