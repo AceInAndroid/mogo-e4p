@@ -7,6 +7,10 @@ SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
 
 ## 使用 / Use
 
+「设置 → 个性化功能 → 组件库 → 显示连续阅读」单独控制题头打卡，默认开启。隐藏不占上下组件位、不移动头像或状态栏，也不停止统计；重新显示时读取当前记录。
+
+**Show reading streak** in the Home widget library toggles only the header (on by default). Tracking continues; neither slot, the avatar nor the status bar moves. Showing it again displays the current records.
+
 首页题头按「连续天数 → 七本书脊 → 连续阅读与今日状态」靠左排列，替代原来的「首页」文字。七本窄书脊紧贴，从左到右逐渐增高，对应最近七天，最右为今天。每天有效正文阅读累计满30分钟即达标：今日达标为黑色，往日达标为灰色，未达标为虚线。今天尚未达标时，连续天数保留截至昨天的连续段；昨天也未达标则为0。题头使用固定字号，长天数自动缩小，不随系统字号放大；头像位置不变。
 
 The Home title is replaced by a left-aligned sequence of streak days, seven touching ascending book spines, and today's status. The spines represent the last seven days, with Today at the right. Thirty minutes of eligible body time completes a day: black for a completed Today, gray for completed earlier days, and dashed otherwise. An incomplete Today retains the run through yesterday; an incomplete yesterday yields zero. Fixed header sizes fit long counts independently of system text scaling and preserve the avatar position.

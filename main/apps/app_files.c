@@ -52,6 +52,7 @@
 #include "ui_keyboard.h"
 #include "esp_timer.h"
 #include "ui_nav.h"
+#include "ui_header_bg.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
@@ -779,6 +780,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             if (capacity.width > 0) ui_fill_rect_fast(capacity, UI_GRAY_BLACK, fb);
         }
         ui_text_box(fb, (EpdRect){36, 229, 612, 40}, 18, "传输文件", EPD_DRAW_ALIGN_LEFT, false);
+        if (ui_header_bg_active())
+            ui_header_bg_apply_fade(fb, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_HEADER_BG_HEIGHT}, NULL,
+                                    UI_HEADER_BG_HEIGHT, UI_HEADER_BG_FADE_OTHER_PX);
         static const char *const methods[] = {"WiFi传输", "热点传输", "USB传输",
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
             "CloudZao",
@@ -826,6 +830,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 
 static void on_enter(app_ctx_t *ctx) {
     (void)ctx;
+    ui_header_bg_sync();
     s_pager_pressed=UI_PAGER_NONE;s_pager_paint_pending=false;
     s_folder = s_requested_folder; s_requested_folder = -1;
     s_view = FILE_VIEW_LIST;

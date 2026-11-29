@@ -94,6 +94,7 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
+#include "ui_header_bg.h"
 #include "ui_gesture.h"
 #include "ui_power_dialog.h"
 #include "ui_quick_menu.h"
@@ -1322,11 +1323,14 @@ void app_loop_run(const app_loop_config_t* config) {
             !ui_click_feedback_active() && !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
             (app_quick_layer_is_open() || app_navigation_main_page_ready(&ctx, current)) &&
             ui_nav_status_changed()) {
-            EpdRect area = {0, 0, epd_rotated_display_width(), 76};
-            if (app_quick_layer_is_open()) ui_quick_menu_draw_status(ctx.fb);
+            const bool quick_open = app_quick_layer_is_open();
+            const bool header_bg = !quick_open && ui_header_bg_active();
+            EpdRect area = {0, 0, epd_rotated_display_width(), header_bg ? 62 : 76};
+            if (quick_open) ui_quick_menu_draw_status(ctx.fb);
             else {
                 ui_fill_rect_fast(area, 0xff, ctx.fb);
                 ui_nav_status(ctx.fb);
+                if (header_bg) ui_header_bg_apply(ctx.fb, area, NULL);
             }
             enum EpdDrawError error = display_refresh_area(ctx.hl, DISPLAY_REFRESH_DETAIL, area, DISPLAY_REFRESH_DEFAULT);
             guard_draw_result(ctx.hl, error);

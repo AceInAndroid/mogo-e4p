@@ -178,6 +178,7 @@ static int s_count,s_visible_count;
 static char s_message[128],s_shelf_warning[128],s_storage[128],s_open_error[128];
 static bool s_pending_invalidated,test_oom,test_degraded;
 static bool pico_boot_asset_allowed(const char *path){(void)path;return true;}
+static void ui_header_bg_sync(void){}
 static unsigned s_store_revision;
 typedef struct {char path[288];bool is_flash;} book_store_root_t;
 typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px,pct;uint32_t last_open_s;} book_progress_t;

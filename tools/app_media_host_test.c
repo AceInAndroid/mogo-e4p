@@ -54,6 +54,10 @@ void ui_avatar_invalidate(void) { event('A'); }
 bool home_library_quiesce(unsigned timeout){assert(timeout==0);return true;}
 bool book_cover_jobs_quiesce(unsigned timeout_ms) { assert(timeout_ms == 0); event('Q'); return quiesce_ok; }
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+void theme_bg_on_media_lost(void){}
+void theme_bg_on_media_ready(void){}
+void ui_header_bg_release(void){}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void){event('T');}

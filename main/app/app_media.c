@@ -12,6 +12,8 @@
 #include "ttf_font.h"
 #include "ui_kit.h"
 #include "ui_avatar.h"
+#include "ui_header_bg.h"
+#include "theme_bg_service.h"
 #include "book/book_cover_jobs.h"
 #include "book/book_lock_collage.h"
 #include "storage_jobs.h"
@@ -71,9 +73,12 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     *mounted = ready;
     if (ready) *invalidated = false;
     if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); }
+    if (gained) theme_bg_on_media_ready();
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;
     *invalidated = true;
+    theme_bg_on_media_lost();
+    ui_header_bg_release();
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     cloudzao_media_lost();
 #endif

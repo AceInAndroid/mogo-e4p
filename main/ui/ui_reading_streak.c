@@ -75,6 +75,27 @@ static void spine(uint8_t *f,int x,int bottom,int w,int h,int index,unsigned min
 }
 
 EpdRect ui_reading_streak_area(void) { return (EpdRect){24,62,552,106}; }
+static int streak_book_x(unsigned days, int *number_px_out, int *number_w_out) {
+    char number[12];snprintf(number,sizeof(number),"%u",days);
+    int px=days>=100?62:days>=10?74:88;
+    while (px>32 && ui_text_fixed_width_px(px,number)>144) --px;
+    int number_w=ui_text_fixed_width_px(px,number);
+    int unit_w=ui_text_fixed_width_px(21,"天");
+    if (number_px_out) *number_px_out = px;
+    if (number_w_out) *number_w_out = number_w;
+    return 36+number_w+(unit_w+12>44?unit_w+12:44);
+}
+unsigned ui_reading_streak_spine_rects(const reading_streak_view_t *view, EpdRect rects[READING_STREAK_DAYS]) {
+    if (!view || !rects) return 0;
+    const int heights[]={44,49,54,59,64,69,74};
+    const int widths[]={18,19,17,20,18,19,20};
+    int x = streak_book_x(view->days, NULL, NULL);
+    for (int i=0;i<READING_STREAK_DAYS;++i) {
+        rects[i] = (EpdRect){x, 144 - heights[i], widths[i], heights[i]};
+        x += widths[i];
+    }
+    return READING_STREAK_DAYS;
+}
 static void fitted(uint8_t *fb,int x,int cy,int px,const char *value) {
     while (px>14 && ui_text_fixed_width_px(px,value)>576-x) --px;
     ui_text_fixed_vc(fb,x,cy,px,value,EPD_DRAW_ALIGN_LEFT,false);
@@ -83,12 +104,9 @@ void ui_reading_streak_draw(uint8_t *fb,const reading_streak_view_t *view) {
     unsigned days=view->days;
     bool read=view->valid && view->milliseconds[6]>=READING_STREAK_GOAL_MS;
     char number[12];snprintf(number,sizeof(number),"%u",days);
-    int px=days>=100?62:days>=10?74:88;
-    while (px>32 && ui_text_fixed_width_px(px,number)>144) --px;
+    int px = 88, number_w = 0;
+    int book_x=streak_book_x(days, &px, &number_w), label_x=book_x+131+22;
     ui_text_fixed_vc(fb,36,117,px,number,EPD_DRAW_ALIGN_LEFT,false);
-    int number_w=ui_text_fixed_width_px(px,number);
-    int unit_w=ui_text_fixed_width_px(21,"天");
-    int book_x=36+number_w+(unit_w+12>44?unit_w+12:44),label_x=book_x+131+22;
     ui_text_fixed_vc(fb,36+number_w+6,135,21,"天",EPD_DRAW_ALIGN_LEFT,false);
     fitted(fb,label_x,104,25,"连续阅读");
     if (!view->valid) fitted(fb,label_x,136,20,"请先校准时间");

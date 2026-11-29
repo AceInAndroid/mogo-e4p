@@ -363,13 +363,14 @@ esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t si
 }
 
 static int durable_gestures=-1, pending_gestures=-1;
+static int durable_theme_bg=-1, pending_theme_bg=-1;
 static int durable_setup=-1, pending_setup=-1;
 static int durable_vol_rev=-1, pending_vol_rev=-1;
 static int durable_land_tip=-1, pending_land_tip=-1;
 esp_err_t backup_nvs_open(const char *ns, int mode, nvs_handle_t *h) {
     if (!strcmp(ns,"pico_startup")) { assert(mode==NVS_READONLY); *h=2;return ESP_OK; }
     if (missing_profile && mode==NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
-    pending_setup=pending_gestures=pending_vol_rev=pending_land_tip=-1;
+    pending_setup=pending_gestures=pending_theme_bg=pending_vol_rev=pending_land_tip=-1;
     assert(!strcmp(ns, "read_pico"));
     screen_pending = false;
     pending_tap[0] = 0;
@@ -392,6 +393,7 @@ esp_err_t backup_nvs_open(const char *ns, int mode, nvs_handle_t *h) {
 void backup_nvs_close(nvs_handle_t h) { pending_shelf_slot=-1; pending_off[0]=0; pending_quick[0]=0; pending_chrome=-1; pending_tap[0]=0; pending_regions = pending_progress = pending_styles = pending_touch = pending_up = pending_ticket = pending_face = pending_vol_rev = pending_land_tip = -1; pending_chrome_visible[0] = pending_chrome_visible[1] = -1; nvs_close(h); }
 esp_err_t backup_nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
     if (!strcmp(key,NVS_KEY_GESTURES)) { if (durable_gestures<0)return ESP_ERR_NVS_NOT_FOUND; *value=durable_gestures;return ESP_OK; }
+    if (!strcmp(key,NVS_KEY_THEME_BG)) { if (durable_theme_bg<0)return ESP_ERR_NVS_NOT_FOUND; *value=(uint8_t)durable_theme_bg;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_VOLUME_REVERSE)) { if (durable_vol_rev<0)return ESP_ERR_NVS_NOT_FOUND; *value=(uint8_t)durable_vol_rev;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_LANDSCAPE_NOTICE)) { if (durable_land_tip<0)return ESP_ERR_NVS_NOT_FOUND; *value=(uint8_t)durable_land_tip;return ESP_OK; }
     if (!strcmp(key,"setup_state")) { if (durable_setup<0)return ESP_ERR_NVS_NOT_FOUND; *value=durable_setup;return ESP_OK; }
@@ -441,6 +443,7 @@ esp_err_t backup_nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
 }
 esp_err_t backup_nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     if (!strcmp(key,NVS_KEY_GESTURES)) { pending_gestures=value;return ESP_OK; }
+    if (!strcmp(key,NVS_KEY_THEME_BG)) { pending_theme_bg=value;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_VOLUME_REVERSE)) { pending_vol_rev=value;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_LANDSCAPE_NOTICE)) { pending_land_tip=value;return ESP_OK; }
     if (!strcmp(key,"setup_state")) { pending_setup=value;return ESP_OK; }
@@ -516,6 +519,7 @@ esp_err_t backup_nvs_set_str(nvs_handle_t h,const char *key,const char *value) {
 esp_err_t backup_nvs_commit(nvs_handle_t h) {
     esp_err_t err = nvs_commit(h);
     if (err == ESP_OK && pending_gestures>=0) durable_gestures=pending_gestures;
+    if (err == ESP_OK && pending_theme_bg>=0) durable_theme_bg=pending_theme_bg;
     if (err == ESP_OK && pending_vol_rev>=0) durable_vol_rev=pending_vol_rev;
     if (err == ESP_OK && pending_land_tip>=0) durable_land_tip=pending_land_tip;
     if (err == ESP_OK && pending_setup>=0) { durable_setup=pending_setup;missing_profile=false; }
@@ -787,7 +791,7 @@ static void test_home_regions_backup(void) {
         app_home_components_init(false);
         assert(app_home_components_value() == value);
     }
-    assert(valid_count == 42);
+    assert(valid_count == 84);
 
     app_home_components_apply(0x11);
     assert(app_settings_backup_save() == ESP_OK);
@@ -1952,7 +1956,7 @@ static void test_portable_backup(void) {
     int commits = commit_count;
     unsigned records = history_restores;
     FILE *bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && journal_offset > 4 && fseek(bad, journal_offset - 12 - 3, SEEK_SET) == 0);
+    assert(bad && journal_offset > 17 && fseek(bad, journal_offset - 14 - 3, SEEK_SET) == 0);
     int inverse = fgetc(bad);
     assert(inverse == (uint8_t)~4 && fseek(bad, -1, SEEK_CUR) == 0 && fputc(0,bad) == 0 && fclose(bad) == 0);
     erased_volume = true;
@@ -1960,24 +1964,32 @@ static void test_portable_backup(void) {
     assert(erased_volume);
     erased_volume = false;
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 12 - 3, SEEK_SET) == 0 && fputc(inverse,bad) == inverse && fclose(bad) == 0);
+    assert(bad && fseek(bad, journal_offset - 14 - 3, SEEK_SET) == 0 && fputc(inverse,bad) == inverse && fclose(bad) == 0);
     // v53 尾部阅读开关（音量键反向 + 横屏提示静默）取反校验损坏不得触发写入。
     // Corrupted v53 reader-flags tail checksum must reject restore without writing NVS.
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 12 - 1, SEEK_SET) == 0);
+    assert(bad && fseek(bad, journal_offset - 14 - 1, SEEK_SET) == 0);
     int flags_inv = fgetc(bad);
     assert(flags_inv == (uint8_t)~3 && fseek(bad, -1, SEEK_CUR) == 0 && fputc(0,bad) == 0 && fclose(bad) == 0);
     assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == commits && records == history_restores);
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 12 - 1, SEEK_SET) == 0 && fputc(flags_inv,bad) == flags_inv && fclose(bad) == 0);
-    // 最后一项的反码损坏也必须在写入前拒绝。/ Reject a damaged final key complement before any writes.
+    assert(bad && fseek(bad, journal_offset - 14 - 1, SEEK_SET) == 0 && fputc(flags_inv,bad) == flags_inv && fclose(bad) == 0);
+    // v54 末尾按键与 v55 主题背景反码损坏都必须在写入前拒绝。
+    // Reject damaged v54 final key or v55 theme-bg complements before any writes.
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET));
+    assert(bad && !fseek(bad,journal_offset-3,SEEK_SET));
     int key_inverse=fgetc(bad); assert(key_inverse==(uint8_t)~APP_READER_KEY_TOUCH);
     assert(!fseek(bad,-1,SEEK_CUR) && fputc(0,bad)==0 && !fclose(bad));
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
     bad = fopen(BACKUP_FILE,"r+b");
-    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET) && fputc(key_inverse,bad)==key_inverse && !fclose(bad));
+    assert(bad && !fseek(bad,journal_offset-3,SEEK_SET) && fputc(key_inverse,bad)==key_inverse && !fclose(bad));
+    bad = fopen(BACKUP_FILE, "r+b");
+    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET));
+    int theme_inverse=fgetc(bad); assert(theme_inverse==(uint8_t)~0u);
+    assert(!fseek(bad,-1,SEEK_CUR) && fputc(0,bad)==0 && !fclose(bad));
+    assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
+    bad = fopen(BACKUP_FILE,"r+b");
+    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET) && fputc(theme_inverse,bad)==theme_inverse && !fclose(bad));
     mount_failure = true;
     assert(app_settings_backup_restore() == APP_RESTORE_INTERNAL_VOLUME && commits == commit_count && records == history_restores);
     mount_failure = false;
@@ -2055,7 +2067,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETs",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSETt",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2085,15 +2097,21 @@ static void test_cover_wallpaper_backup(void) {
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     off.style=APP_OFF_SYSTEM;
     assert(app_settings_set_shutdown_wallpaper(&off));
+    assert(app_settings_set_theme_bg_raw((1u << 5) | 15u));
+    assert(!app_settings_set_theme_bg_raw((3u << 5) | 0u));
+    assert(!app_settings_set_theme_bg_raw((0u << 5) | 24u));
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETs",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSETt",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
     assert(app_settings_set_shutdown_wallpaper(&off));
     assert(app_settings_select_lock(APP_LOCK_STYLE_BOOK_COVER, NULL, 0));
     assert(app_settings_backup_restore() == ESP_OK);
     app_settings_init();
+    assert(app_settings_theme_bg_raw() == ((1u << 5) | 15u));
+    assert(app_settings_set_theme_bg_raw(0));
     assert(app_settings_lock_style()==APP_LOCK_STYLE_CLOCK && app_settings_lock_cover_crop());
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_SYSTEM && app_settings_shutdown_wallpaper()->cover_crop);
     puts("PASS: v49 cover wallpaper and independent crop options round trip, legacy/prototype defaults and failed commit");

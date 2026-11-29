@@ -54,6 +54,7 @@ static void home_library_enter(void){}
 static void app_weather_init(void){}
 static void app_home_components_init(bool on){(void)on;}
 static weather_t *app_weather_view(void){return &weather;}
+static bool app_home_streak_visible(void){return true;}
 static bool app_reading_journal_poll(void){return false;}
 static const void *app_reading_journal_model(void){return NULL;}
 static const void *app_reading_journal_today(void){return NULL;}
@@ -84,6 +85,7 @@ static void scan_books(void){++scans;snprintf(s_current.path,sizeof(s_current.pa
 static void refresh_progress(void){++refreshes;}
 static void restore_cover_cache(void){}
 static void board_sd_start_probe(void){++probes;}
+static void ui_header_bg_sync(void){}
 '''
 UNIT += function("remember_scan_state") + "\n" + function("refresh_excerpt") + "\n" + function("on_enter")
 UNIT += r'''

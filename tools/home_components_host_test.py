@@ -62,7 +62,7 @@ static void select_once(unsigned slot,app_home_widget_t widget,app_home_widget_t
 }
 int main(void){
     reboot(false);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);
-    assert(reads==1&&!writes&&!begins&&!ends);
+    assert(app_home_streak_visible()&&reads==1&&!writes&&!begins&&!ends);
     app_home_components_init(true);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);assert(reads==1);
     assert(app_home_has_widget(APP_HOME_WIDGET_READING)&&app_home_has_widget(APP_HOME_WIDGET_EMPTY));
     assert(!app_home_has_widget(APP_HOME_WIDGET_WEATHER));
@@ -100,14 +100,18 @@ int main(void){
         disk=(uint8_t)value;
         unsigned top=value&((value&128)?7:3), bottom=(value>>((value&128)?3:2))&((value&128)?7:3);
         bool valid=(value&128)?(top<=4&&bottom<=4&&((value&64)||top==4||bottom==4)):(value>=0x10&&value<=0x1f);
+        bool hidden=value>=0x40&&value<0x40+50;
+        if(hidden){unsigned index=value-0x40;top=index%5;bottom=index%25/5;valid=true;}
         valid=valid&&(top!=bottom||top==2);
         assert(app_home_components_value_valid((uint8_t)value)==valid);
         reboot(true);
-        if(valid){++valid_count;assert(app_home_components_value()==value);}
+        if(valid){++valid_count;choice((app_home_widget_t)top,(app_home_widget_t)bottom);
+            assert(app_home_components_value()==value&&app_home_streak_visible()==!hidden);
+            assert(app_home_library_recent()==(hidden?value>=0x40+25:(value&0xc0)==0xc0));}
         else choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER);
         assert(writes==before);
     }
-    assert(valid_count==42);
+    assert(valid_count==84);
     app_home_components_apply(0x18);
     select_once(0,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_EMPTY);
     select_once(1,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_JOURNAL);
@@ -122,6 +126,17 @@ int main(void){
     commit_allowed=false;assert(!app_home_library_set_recent(false));commit_allowed=true;
     assert(app_home_library_recent());reboot(false);assert(app_home_library_recent());
     assert(app_home_library_set_recent(false));reboot(false);assert(!app_home_library_recent());
+    uint8_t visible_byte=disk;
+    assert(app_home_set_streak_visible(true));int mark=writes;
+    commit_allowed=false;assert(!app_home_set_streak_visible(false));commit_allowed=true;
+    assert(disk==visible_byte&&app_home_streak_visible());
+    assert(app_home_set_streak_visible(false));reboot(false);
+    assert(!app_home_streak_visible()&&app_home_component_at(0)==APP_HOME_WIDGET_MINI_LIBRARY);
+    assert(app_home_set_streak_visible(false)&&writes==mark+2);
+    assert(app_home_library_set_recent(true));assert(app_home_components_save_pair(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_MINI_LIBRARY));
+    assert(app_home_component_set(0,APP_HOME_WIDGET_MINI_LIBRARY));reboot(true);
+    choice(APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_WEATHER);assert(!app_home_streak_visible()&&app_home_library_recent());
+    assert(app_home_set_streak_visible(true));reboot(true);assert(app_home_streak_visible()&&app_home_library_recent());
     int before_apply=writes;
     app_home_components_apply(0x18);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);assert(writes==before_apply);
     app_home_components_apply(0x10);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);assert(writes==before_apply);

@@ -8,8 +8,8 @@
  * User revision: persist proportional Home monochrome separately and reuse gray thumbnail files; ordinary/water reuse gray caches with a memory reserve.
  * 中文：首页使用真实续读与完整缓存书摘；绘图不读卡。
  * English: Home uses real resume data and cached complete sentences; painting never reads media.
- * 冻结（用户2026-11-06修订）：题头改为天数、七本紧贴递增书脊、连续阅读状态；每日满30分钟达标，保留跨月连续摘要，不恢复旧月明细或旧目标组件。
- * Frozen (user revision 2026-11-06): replace the title with days, seven touching ascending spines and streak status; thirty minutes completes a day, retaining cross-month summaries without old monthly details or goal widgets.
+ * 冻结（用户2026-11-28修订）：为露出题头背景，连续阅读可独立隐藏，默认显示天数、七本紧贴递增书脊与状态；不移动头像或组件，不影响有效阅读统计。每日满30分钟达标，保留跨月摘要，不恢复旧月明细或旧目标组件。
+ * Frozen (user revision 2026-11-28): allow hiding the streak to reveal header art. Default to days, seven ascending spines and status. Preserve the avatar, slots, tracking, thirty-minute goal and cross-month summary; do not restore old monthly details or goal widgets.
  * 冻结（用户2026-11-10修订）：上下等高区增加唯一的迷你书库，最多五本书采用扇页书匣；随机或最近阅读，有限帧切换后定稿，满足用户选择的扇页交互。天气仍直角铺满并直接接导航。
  * Frozen (user revision 2026-11-10): add one five-book fan-deck mini library to either equal region, with random/recent selection and finite motion followed by settling, implementing the chosen fan interaction. Weather still meets navigation edge to edge.
  * 用户2026-11-03修订：最近阅读移除设置图标及其点击入口，组件配置保留长按区域或设置页入口。
@@ -58,6 +58,7 @@
 #include "book_excerpt.h"
 #include "ui_wallpaper.h"
 #include "ui_avatar.h"
+#include "ui_header_bg.h"
 #include "ui_builtin_image.h"
 #include "board_crashlog.h"
 #include "display.h"
@@ -530,14 +531,39 @@ static void mini_presented(app_ctx_t *ctx) {
     }
     s_mini_due=ctx->now_ms+40;
 }
+static ui_header_bg_protect_t home_header_protect(bool include_avatar, bool include_streak) {
+    ui_header_bg_protect_t p = {0};
+    if (include_avatar) {
+        p.has_circle = true;
+        p.circle_cx = 618;
+        p.circle_cy = 118;
+        p.circle_r = 30;
+    }
+    if (include_streak && app_home_streak_visible()) {
+        p.rect_count = ui_reading_streak_spine_rects(&s_streak, p.rects);
+    }
+    return p;
+}
+static int home_header_bg_height(void) {
+    return app_home_component_at(0) == APP_HOME_WIDGET_WEATHER ? HOME_REGION_TOP : UI_HEADER_BG_ACTIVE_HEIGHT;
+}
+static int home_header_bg_fade(void) {
+    return app_home_component_at(0) == APP_HOME_WIDGET_WEATHER ? 64 : UI_HEADER_BG_FADE_HOME_PX;
+}
 static void render_root(uint8_t *fb) {
-    ui_nav_status(fb);ui_reading_streak_draw(fb,&s_streak);
+    ui_nav_status(fb);
+    if(app_home_streak_visible())ui_reading_streak_draw(fb,&s_streak);
     if(s_avatar_ready)ui_wallpaper_draw_avatar(fb,s_avatar,(EpdRect){588,88,60,60},30);
     else ui_builtin_avatar_draw(fb,588,88,60);
     // 公共导航仅绘制实际底栏，组件直接铺到它的上沿。
     // Shared navigation paints only its actual footer; widgets meet its top edge.
     ui_nav_draw(fb,0);
     for(unsigned slot=0;slot<APP_HOME_SLOT_COUNT;++slot)render_widget(fb,slot);
+    if (ui_header_bg_active()) {
+        ui_header_bg_protect_t protect = home_header_protect(true, true);
+        int bg_h = home_header_bg_height();
+        ui_header_bg_apply_fade(fb, (EpdRect){0, 0, UI_LOCK_WIDTH, bg_h}, &protect, bg_h, home_header_bg_fade());
+    }
 }
 
 static void render(app_ctx_t *ctx,uint8_t *fb) {
@@ -550,15 +576,22 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
     int64_t minute=ui_nav_clock_minute();
     if(redraw==APP_REDRAW_AREA&&s_clock_pending) {
         s_clock_pending=false;
-        ui_fill_rect_fast((EpdRect){24,18,156,44},0xff,ctx->fb);ui_nav_clock_draw(ctx->fb);
-        enum EpdDrawError result=display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, (EpdRect){24,18,156,44}, DISPLAY_REFRESH_DEFAULT);
+        EpdRect clock_area = {24,18,156,44};
+        ui_fill_rect_fast(clock_area,0xff,ctx->fb);ui_nav_clock_draw(ctx->fb);
+        if (ui_header_bg_active())
+            ui_header_bg_apply_fade(ctx->fb, clock_area, NULL, home_header_bg_height(), home_header_bg_fade());
+        enum EpdDrawError result=display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, clock_area, DISPLAY_REFRESH_DEFAULT);
         guard_draw_result(ctx->hl,result);if(result==EPD_DRAW_SUCCESS)s_clock_minute=minute;return true;
     }
     s_clock_pending=false;
-    if(redraw==APP_REDRAW_AREA&&s_streak_pending&&s_area.y==ui_reading_streak_area().y) {
+    if(redraw==APP_REDRAW_AREA&&s_streak_pending&&app_home_streak_visible()&&s_area.y==ui_reading_streak_area().y) {
         s_streak_pending=false;
         EpdRect area=ui_reading_streak_area();ui_fill_rect_fast(area,UI_GRAY_WHITE,ctx->fb);
         ui_reading_streak_draw(ctx->fb,&s_streak);
+        if (ui_header_bg_active()) {
+            ui_header_bg_protect_t protect = home_header_protect(false, true);
+            ui_header_bg_apply_fade(ctx->fb, area, &protect, home_header_bg_height(), home_header_bg_fade());
+        }
         enum EpdDrawError result=display_refresh_area(ctx->hl,DISPLAY_REFRESH_DETAIL,area,DISPLAY_REFRESH_DEFAULT);
         guard_draw_result(ctx->hl,result);s_streak_pending=result!=EPD_DRAW_SUCCESS;return true;
     }
@@ -567,6 +600,13 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
         for(unsigned slot=0;slot<APP_HOME_SLOT_COUNT;++slot)
             if((s_widget_dirty&(1u<<slot))&&app_home_component_at(slot)==APP_HOME_WIDGET_MINI_LIBRARY)mini_painted=true;
         for(unsigned slot=0;slot<APP_HOME_SLOT_COUNT;++slot)if(s_widget_dirty&(1u<<slot))render_widget(ctx->fb,slot);
+        if ((s_widget_dirty & 1u) && ui_header_bg_active() &&
+            app_home_component_at(0) != APP_HOME_WIDGET_WEATHER &&
+            UI_HEADER_BG_ACTIVE_HEIGHT > HOME_REGION_TOP) {
+            ui_header_bg_apply_fade(ctx->fb,
+                                    (EpdRect){0, HOME_REGION_TOP, UI_LOCK_WIDTH, UI_HEADER_BG_ACTIVE_HEIGHT - HOME_REGION_TOP},
+                                    NULL, UI_HEADER_BG_ACTIVE_HEIGHT, UI_HEADER_BG_FADE_HOME_PX);
+        }
     }
     else render(ctx,ctx->fb);
     s_widget_dirty=0;
@@ -578,7 +618,7 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
     if(mini_painted&&result==EPD_DRAW_SUCCESS)mini_presented(ctx);
     if(redraw!=APP_REDRAW_AREA&&result==EPD_DRAW_SUCCESS)s_clock_minute=minute;
     if(redraw!=APP_REDRAW_AREA) {
-        s_streak_pending=result!=EPD_DRAW_SUCCESS;
+        s_streak_pending=app_home_streak_visible()&&result!=EPD_DRAW_SUCCESS;
         s_background_after_ms=esp_timer_get_time()/1000+HOME_BACKGROUND_QUIET_MS;
     }
     return true;
@@ -587,7 +627,8 @@ static void refresh_excerpt(void) {book_excerpt_load(featured()->path,s_excerpt)
 static void on_enter(app_ctx_t *ctx) {
     app_weather_init();app_home_components_init(app_weather_view()->enabled);
     (void)app_reading_journal_poll();
-    s_streak=reading_journal_streak_view(app_reading_journal_model(),app_reading_journal_today());s_streak_pending=false;
+    s_streak_pending=false;
+    if(app_home_streak_visible())s_streak=reading_journal_streak_view(app_reading_journal_model(),app_reading_journal_today());
     memset(s_weather_tomorrow,0,sizeof(s_weather_tomorrow));s_widget_dirty=0;
     if(app_home_has_widget(APP_HOME_WIDGET_WEATHER))(void)ui_weather_prepare();
     mini_cancel();
@@ -596,6 +637,7 @@ static void on_enter(app_ctx_t *ctx) {
     const uint32_t progress_revision=book_progress_revision();
     (void)ctx;s_clock_pending=false;s_press_pending=false;
     s_home_force_full_once=app_settings_home_full_refresh();avatar_prepare_state();
+    ui_header_bg_sync();
     board_sd_info_t sd={0};esp_err_t error=board_sd_get_info(&sd);
     bool same=s_books_cache_valid&&error!=ESP_ERR_NOT_FINISHED&&s_cached_store_revision==book_store_revision()&&
         s_cached_sd_present==sd.present&&s_cached_sd_mounted==sd.mounted&&!strcmp(s_cached_books_dir,app_settings_books_dir());
@@ -620,7 +662,7 @@ static void on_media_lost(app_ctx_t *ctx) {
     mini_cancel();home_library_media_lost();
     s_books_cache_valid=false;s_excerpt[0]=0;s_avatar_ready=s_avatar_pending=false;
 }
-static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_books_cache_valid=false;s_scan_pending=true;avatar_prepare_state();home_library_invalidate();}
+static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_books_cache_valid=false;s_scan_pending=true;avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if(ctx->consumed||(ctx->touch&&ctx->touch->touched))return APP_REDRAW_NONE;
     const bool background_ready=ctx->now_ms>=s_background_after_ms &&
@@ -631,10 +673,12 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if(ctx->request_app)return APP_REDRAW_NONE;
     }
     bool journal_changed=app_reading_journal_poll();
-    reading_streak_view_t streak=reading_journal_streak_view(app_reading_journal_model(),app_reading_journal_today());
-    if(s_streak.valid!=streak.valid||s_streak.days!=streak.days||
-       memcmp(s_streak.dates,streak.dates,sizeof(streak.dates))||
-       memcmp(s_streak.milliseconds,streak.milliseconds,sizeof(streak.milliseconds))) {s_streak=streak;s_streak_pending=true;}
+    if(app_home_streak_visible()) {
+        reading_streak_view_t streak=reading_journal_streak_view(app_reading_journal_model(),app_reading_journal_today());
+        if(s_streak.valid!=streak.valid||s_streak.days!=streak.days||
+           memcmp(s_streak.dates,streak.dates,sizeof(streak.dates))||
+           memcmp(s_streak.milliseconds,streak.milliseconds,sizeof(streak.milliseconds))) {s_streak=streak;s_streak_pending=true;}
+    } else s_streak_pending=false;
     if(journal_changed)(void)redraw_widgets(APP_HOME_WIDGET_JOURNAL);
     if(s_streak_pending){s_clock_pending=false;s_area=ui_reading_streak_area();return APP_REDRAW_AREA;}
     if(s_widget_dirty) {
@@ -670,6 +714,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if(home_library_poll())return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);
         if(ctx->request_app)return APP_REDRAW_NONE;
     }
+    if(ui_header_bg_poll()) return APP_REDRAW_PAGE;
     if(ui_nav_clock_minute()!=s_clock_minute) {
         s_clock_pending=true;s_area=(EpdRect){24,18,156,44};return APP_REDRAW_AREA;
     }

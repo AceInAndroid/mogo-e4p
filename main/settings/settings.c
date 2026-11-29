@@ -294,7 +294,13 @@ static char s_status_signature[96];
 // 低位为开关，高位为宽度档位；整体提交防止配置分裂。/ Commit enable bit and width index together.
 #define NVS_KEY_GESTURES "fs_gestures"
 #define GESTURES_DEFAULT 3u
+#define NVS_KEY_THEME_BG "theme_bg"
+#define NVS_KEY_THEME_BG_PACK "theme_bg_pk"
+#define NVS_KEY_THEME_BG_ITEM "theme_bg_it"
 static uint8_t s_gestures = GESTURES_DEFAULT;
+static uint8_t s_theme_bg = 0;
+static char s_theme_bg_pack[33] = "solar_terms";
+static char s_theme_bg_item[33];
 static bool s_touch_haptics = true;
 static uint8_t s_haptic_intensity = APP_HAPTIC_WEAK;
 // 电量校准日志是调试开关，默认关闭：不建 batt.log、不写卡。
@@ -563,6 +569,9 @@ static void load_setup(void) {
 
 void app_settings_init(void) {
     s_gestures = GESTURES_DEFAULT;
+    s_theme_bg = 0;
+    strlcpy(s_theme_bg_pack, "solar_terms", sizeof(s_theme_bg_pack));
+    s_theme_bg_item[0] = '\0';
     s_reader_volume_reverse = false;
     s_reader_landscape_notice_muted = false;
     s_shelf_titles = 0;
@@ -651,6 +660,14 @@ void app_settings_init(void) {
     if (nvs_get_str(h, NVS_KEY_STATUS_SIGNATURE, s_status_signature, &value_len) != ESP_OK)
         s_status_signature[0] = 0;
     if (nvs_get_u8(h, NVS_KEY_GESTURES, &raw) == ESP_OK && raw < 6) s_gestures = raw;
+    if (nvs_get_u8(h, NVS_KEY_THEME_BG, &raw) == ESP_OK && (raw >> 5) <= 2u && (raw & 0x1Fu) < 24u)
+        s_theme_bg = raw;
+    value_len = sizeof(s_theme_bg_pack);
+    if (nvs_get_str(h, NVS_KEY_THEME_BG_PACK, s_theme_bg_pack, &value_len) != ESP_OK || !s_theme_bg_pack[0])
+        strlcpy(s_theme_bg_pack, "solar_terms", sizeof(s_theme_bg_pack));
+    value_len = sizeof(s_theme_bg_item);
+    if (nvs_get_str(h, NVS_KEY_THEME_BG_ITEM, s_theme_bg_item, &value_len) != ESP_OK)
+        s_theme_bg_item[0] = '\0';
     raw = 1;
     if (nvs_get_u8(h, NVS_KEY_TOUCH_HAPTIC, &raw) == ESP_OK) s_touch_haptics = raw != 0;
     raw = APP_HAPTIC_WEAK;
@@ -1027,6 +1044,42 @@ bool app_settings_set_gestures(bool enabled, unsigned width) {
     uint8_t value = (uint8_t)(width * 2 + enabled);
     if (value != s_gestures && preference_save_u8(NVS_KEY_GESTURES, value) != ESP_OK) return false;
     s_gestures = value;
+    return true;
+}
+static bool theme_bg_id_valid(const char *s, bool allow_empty) {
+    if (!s) return false;
+    size_t len = strnlen(s, 33);
+    if (len == 0) return allow_empty;
+    if (len > 32) return false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+static bool nvs_put_str(const char *key, const char *value);
+uint8_t app_settings_theme_bg_raw(void) { return s_theme_bg; }
+bool app_settings_set_theme_bg_raw(uint8_t raw) {
+    if ((raw >> 5) > 2u || (raw & 0x1Fu) >= 24u) return false;
+    if (raw != s_theme_bg && preference_save_u8(NVS_KEY_THEME_BG, raw) != ESP_OK) return false;
+    s_theme_bg = raw;
+    return true;
+}
+const char *app_settings_theme_bg_pack(void) {
+    return s_theme_bg_pack[0] ? s_theme_bg_pack : "solar_terms";
+}
+bool app_settings_set_theme_bg_pack(const char *pack_code) {
+    if (!theme_bg_id_valid(pack_code, false)) return false;
+    if (strcmp(s_theme_bg_pack, pack_code) != 0 && !nvs_put_str(NVS_KEY_THEME_BG_PACK, pack_code)) return false;
+    strlcpy(s_theme_bg_pack, pack_code, sizeof(s_theme_bg_pack));
+    return true;
+}
+const char *app_settings_theme_bg_item(void) { return s_theme_bg_item; }
+bool app_settings_set_theme_bg_item(const char *item_key) {
+    if (!theme_bg_id_valid(item_key, true)) return false;
+    if (strcmp(s_theme_bg_item, item_key) != 0 && !nvs_put_str(NVS_KEY_THEME_BG_ITEM, item_key)) return false;
+    strlcpy(s_theme_bg_item, item_key, sizeof(s_theme_bg_item));
     return true;
 }
 esp_err_t app_settings_set_home_component(app_home_component_t component) {
@@ -2380,7 +2433,8 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // o stores only folder preferences; never import legacy assignments into a folder snapshot.
     // r 追加 v53 阅读标志字节（bit0 音量键反向、bit1 静音横屏提示）。
     // r appends v53 reader flags (bit 0 volume reverse, bit 1 mute landscape notice).
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : 0;
+    // t 追加 v55 主题背景模式与自定义节气字节。/ t appends v55 theme background mode and custom solar term.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2576,7 +2630,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETs" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETt" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -2821,6 +2875,10 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
             ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
         }
     }
+    if (ok && portable_format) {
+        uint8_t theme_bg[2] = {s_theme_bg, (uint8_t)~s_theme_bg};
+        ok = fwrite(theme_bg, 1, sizeof(theme_bg), file) == sizeof(theme_bg);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -2955,7 +3013,8 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_BOOK_AA,1}, {NVS_KEY_BOOK_RULE,0}, {NVS_KEY_BOOK_RULE_TEXT,0}, {NVS_KEY_BOOK_RULE_OFFSET,4},
         {NVS_KEY_BOOK_LINE,130}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
         {NVS_KEY_BOOK_PARA,50}, {NVS_KEY_SHELF_STYLE,2}, {NVS_KEY_GESTURES,GESTURES_DEFAULT}, {NVS_KEY_BOOKMARK_MODE,APP_BOOKMARK_MODE_FIT},
-        {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50}
+        {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},
+        {NVS_KEY_THEME_BG,0}
     };
     static const uint8_t key_defaults[] = {APP_READER_KEY_PREV, APP_READER_KEY_TOOLS, APP_READER_KEY_NEXT};
     for (unsigned i = 0; i < EXTRA_KEYS; ++i) if (!strcmp(key, s_extra_names[i])) return item->u8 == APP_READER_KEY_NONE;
@@ -3208,6 +3267,9 @@ esp_err_t app_settings_backup_restore(void) {
             pair[0] != APP_READER_KEY_LEGACY_FULLSCREEN && pair[0] != APP_READER_KEY_LEGACY_BACK;
         if (ok) extra[i] = pair[0];
     }
+    uint8_t theme_bg[2] = {0, 0xFF};
+    if (ok && version >= 55) ok = fread(theme_bg, 1, 2, file) == 2 && (theme_bg[0] ^ theme_bg[1]) == 255 &&
+        (theme_bg[0] >> 5) <= 2u && (theme_bg[0] & 0x1Fu) < 24u;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3399,6 +3461,7 @@ esp_err_t app_settings_backup_restore(void) {
     BACKUP_SET_U8(NVS_KEY_BOOK_PARA, BK_PARAGRAPH);
     BACKUP_SET_U8(NVS_KEY_SHELF_STYLE, BK_SHELF);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
+    if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_LANDSCAPE_NOTICE, (reader_flags[0] & 2u) != 0);
     if (err == ESP_OK && version >= 51) err = PLAN_U8("setup_state", setup_state(lang[0], s_setup));
@@ -3464,6 +3527,7 @@ esp_err_t app_settings_backup_restore(void) {
         s_frontlight_cct = portable.frontlight_cct;
     }
     if (version >= 52) s_gestures = gestures[0];
+    if (version >= 55) s_theme_bg = theme_bg[0];
     if (version >= 53) {
         s_reader_volume_reverse = (reader_flags[0] & 1u) != 0;
         s_reader_landscape_notice_muted = (reader_flags[0] & 2u) != 0;

@@ -25,4 +25,8 @@ void calendar_lunar_text(const calendar_date_t *date, bool short_label, char *ou
 /// 干支和当月两节气。/ Stem/branch names and the month's two solar terms.
 const char *calendar_cycle_name(int cycle);
 const char *calendar_term(int year, int month, int which, int *day);
+/// 返回指定北京公历日期所处的节气序号（0=立春..23=大寒），非法日期返回 -1。/ Return the active solar term index (0=Lichun..23=Dahan) for a Beijing civil date, or -1 if invalid.
+int calendar_solar_term_for_date(int year, int month, int day);
+/// 按 UTC 毫秒换算北京时间后返回当前节气序号（0=立春..23=大寒），未校准时钟返回 -1。/ Return the active solar term index (0=Lichun..23=Dahan) from UTC milliseconds in Beijing time, or -1 if uncalibrated.
+int calendar_solar_term_from_utc(int64_t milliseconds);
 const char *calendar_month_name(int month);

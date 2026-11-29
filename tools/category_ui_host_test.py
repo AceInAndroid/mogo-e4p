@@ -146,6 +146,10 @@ static app_redraw_t dictionary_gesture(app_ctx_t *ctx,const ui_gesture_event_t *
 }
 static bool s_shelf_key_mode;
 static int s_shelf_key_pressed;
+#define UI_HEADER_BG_HEIGHT 200
+#define UI_HEADER_BG_FADE_OTHER_PX 20
+static bool ui_header_bg_active(void){return false;}
+static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const void *mask,int bottom_y,int fade_px){(void)fb;(void)area;(void)mask;(void)bottom_y;(void)fade_px;}
 static unsigned input_refreshes,ink_errors,opened_after_refreshes;
 enum EpdDrawError {EPD_DRAW_SUCCESS,TEST_DRAW_ERROR};
 static bool fail_ink,in_ink_group,fail_authors;

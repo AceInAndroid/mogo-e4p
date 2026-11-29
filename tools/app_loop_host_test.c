@@ -8,6 +8,7 @@
 #include "platform/s31_input.h"
 #include "ui_gesture.h"
 #include "ui_menu.h"
+#include "ui_header_bg.h"
 #include "ui_power_dialog.h"
 #include "ui_quick_menu.h"
 #include "boot_state.h"
@@ -1580,6 +1581,12 @@ const char *ble_pt_enable_block_reason(void) { return NULL; }
 bool network_service_pause_for_sleep(void) { return true; }
 void network_service_resume_after_sleep(void) {}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+void theme_bg_on_media_lost(void){}
+void theme_bg_on_media_ready(void){}
+void ui_header_bg_release(void){}
+bool ui_header_bg_active(void){return false;}
+void ui_header_bg_apply(uint8_t *fb, EpdRect area, const ui_header_bg_protect_t *protect){(void)fb;(void)area;(void)protect;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void){}

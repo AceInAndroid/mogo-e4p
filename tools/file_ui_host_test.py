@@ -80,6 +80,10 @@ static void render_rename(uint8_t *fb){(void)fb;assert(false);}
 static void ui_draw_button(uint8_t *fb,EpdRect r,const char *s,bool on){
     (void)on;ui_draw_control_frame(fb,r,8,0);ui_text_box(fb,r,24,s,EPD_DRAW_ALIGN_CENTER,false);
 }
+#define UI_HEADER_BG_HEIGHT 200
+#define UI_HEADER_BG_FADE_OTHER_PX 20
+static bool ui_header_bg_active(void){return false;}
+static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const void *protect,int bottom_y,int fade_px){(void)fb;(void)area;(void)protect;(void)bottom_y;(void)fade_px;}
 '''
     code += "static bool cloudzao_available(void){return CLOUDZAO_FIXTURE_CONFIGURED;}\n"
     code += host.function("draw_cloudzao_logo", FILES) + "\n"

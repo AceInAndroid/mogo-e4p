@@ -291,6 +291,7 @@
 #include "ui_gesture.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
+#include "ui_header_bg.h"
 #include "ui_click_feedback.h"
 #include "app_transfer_mode.h"
 
@@ -4101,6 +4102,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     draw_shelf_header_button(fb, shelf_import_rect(), 1);
     if(!s_shelf_selecting)for(int action=2;action<4;++action)
         draw_shelf_header_button(fb,shelf_header_action_rect(action),action);
+    if(!s_shelf_selecting && ui_header_bg_active())
+        ui_header_bg_apply_fade(fb,(EpdRect){0,0,UI_LOCK_WIDTH,176},NULL,176,UI_HEADER_BG_FADE_OTHER_PX);
     if(s_shelf_selecting && category_selected>=2){
         EpdRect more=book_selection_rect(BOOK_SELECTION_MORE);
         ui_draw_control_frame(fb,more,8,selected_count()?0x50:0x90);
@@ -7872,6 +7875,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     return APP_REDRAW_NONE;
 }
 static void on_enter(app_ctx_t* ctx) {
+    ui_header_bg_sync();
     s_open_error[0] = 0;
     s_reader_progress_bar = app_settings_reader_progress_bar();
     book_layout_enable_selection(true);
@@ -8186,8 +8190,9 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
         EpdRect target=action==0?shelf_manage_rect():action==1?shelf_import_rect():shelf_header_action_rect(action);
         if(memcmp(&rect,&target,sizeof(rect)))continue;
         draw_shelf_header_button(ctx->fb,rect,action);
+        if(!s_shelf_selecting && ui_header_bg_active()) ui_header_bg_apply(ctx->fb,rect,NULL);
         s_area=rect;
-        s_mode=MODE_DU;
+        s_mode=(!s_shelf_selecting && ui_header_bg_active()) ? MODE_GL16 : MODE_DU;
         s_shelf_feedback_pending=true;
         return APP_REDRAW_AREA;
     }

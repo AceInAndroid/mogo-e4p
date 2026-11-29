@@ -86,6 +86,7 @@
 #include "ui_text_input.h"
 #include "ui_keyboard.h"
 #include "ui_nav.h"
+#include "ui_header_bg.h"
 #include "ui_wallpaper.h"
 #include "ui_lock_style.h"
 #include "ui_reader_background.h"
@@ -2011,6 +2012,8 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     ui_nav_status(fb);
     ui_text(fb, 36, 91, 52, "设置", EPD_DRAW_ALIGN_LEFT, false);
     if (s_notice[0]) ui_text_fixed_vc(fb, 36, 138, 20, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+    if (ui_header_bg_active())
+        ui_header_bg_apply_fade(fb, (EpdRect){0, 0, UI_LOCK_WIDTH, 160}, NULL, 160, UI_HEADER_BG_FADE_OTHER_PX);
     ui_nav_draw(fb, 3);
     if(app_settings_main_refresh_mode()==APP_MAIN_REFRESH_NORMAL){
         // 与书架共用逐相输出：状态栏/题头柔和，内容白像素不反向压黑；不影响其他模式。
@@ -2158,6 +2161,7 @@ void app_device_settings_request_memory(bool return_to_origin) {
 }
 static void on_enter(app_ctx_t *ctx) {
     ui_lock_style_close();
+    ui_header_bg_sync();
     (void)ctx;
     pin_setup_close();
     s_notice[0] = 0;

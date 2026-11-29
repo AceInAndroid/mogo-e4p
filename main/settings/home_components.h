@@ -28,6 +28,10 @@ uint8_t app_home_components_value(void);
 bool app_home_components_value_valid(uint8_t value);
 /// 设置恢复提交成功后更新内存，不另写NVS；忽略非法值。/ Apply after settings restore commits, without another NVS write; ignore invalid values.
 void app_home_components_apply(uint8_t value);
+/// 默认显示题头打卡，不占上下组件槽。/ The streak is visible by default and uses neither Home slot.
+bool app_home_streak_visible(void);
+/// 仅提交成功时改变显隐，不更改手账记录。/ Change visibility only after commit; never touch journal data.
+bool app_home_set_streak_visible(bool visible);
 /// 迷你书库模式和两槽布局同事务保存，并随既有版本化尾块备份。/ Persist the library mode with both slots and back it up in the versioned tail.
 bool app_home_library_recent(void);
 bool app_home_library_set_recent(bool recent);

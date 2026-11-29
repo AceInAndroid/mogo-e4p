@@ -537,6 +537,17 @@ enum {
 /// Validate before restoring NVS; missing external assets fall back safely.
 esp_err_t app_settings_backup_restore(void);
 
+/// 主页顶部主题背景编码（mode << 5 | fixed_term）；默认 0（按节气日历轮转）。
+/// Encoded main-page header theme background (mode << 5 | fixed_term); defaults to 0 (solar-term rotation).
+uint8_t app_settings_theme_bg_raw(void);
+bool app_settings_set_theme_bg_raw(uint8_t raw);
+/// 主题背景激活的系列标识（默认 "solar_terms"）与自定义固定画面键名（空串回落旧字段）。
+/// Active theme background pack code (defaults to "solar_terms") and fixed item key (empty falls back to legacy term).
+const char *app_settings_theme_bg_pack(void);
+bool app_settings_set_theme_bg_pack(const char *pack_code);
+const char *app_settings_theme_bg_item(void);
+bool app_settings_set_theme_bg_item(const char *item_key);
+
 /// 同页选择保存成功后才发布；书籍封面的 option 为 0 完整显示、1 裁剪填满。
 /// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop.
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option);

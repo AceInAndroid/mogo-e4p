@@ -5,6 +5,10 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 首页、书架、文件与设置四个主界面新增顶部「主题背景」多系列支持（含默认二十四节气与云端自定义系列），并全面改版「首页组件」与「主题背景」设置页：支持在线同步云端目录及按系列或单张下载 684×200 灰度背景图至 TF 卡，提供节气日历自动轮转、按日轮换、固定单张与关闭四种模式；首页采用 80px 底缘余弦缓出（天气居上槽时收敛至 168px），其余主页面施加 20px 底缘柔边，复用 E0470 浅灰层次补偿曲线、4×4 有序抖动与 6px 紧缩前景护边；设置页跟随系统字号并封顶 130%、支持固定顶栏/双胶囊底栏间纵向滚动及实时顶部预览，并避免同步目录时的并发刷屏欠载。/ Add multi-pack "Theme Background" headers (default 24 Solar Terms plus cloud custom series) across Home, Shelf, Files and Settings, along with redesigned Home Components and Theme Background settings: sync cloud catalogs and download 684x200 grayscale PNGs per pack or item to the TF card, with offline solar-term rotation, daily rotation, fixed artwork or Off; composite with E0470 light-gray tone calibration, 4x4 Bayer dithering, a 6px foreground halo and runtime bottom fades (Home 80px fade, clamped to 168px when Weather occupies slot 0; 20px soft edge on other pages); redesigned settings cap system font scaling at 130% with vertical scrolling, dual-capsule footer, live preview and scan-safe catalog sync.
+
+- 首页「连续阅读」可在设置的组件库独立显示或隐藏，不占上下组件位，隐藏不影响阅读统计。/ Toggle the Home reading streak independently in the widget library; neither slot nor reading history is affected.
+
 - 修复全擦后未进书架就无法保存新阅读手账或导出配置的问题。机内阅读数据不可用时，备份不再误提示检查 TF 卡空间。/ After a chip erase, new journal entries and configuration backups no longer require opening the shelf first. Unavailable internal reading data is no longer reported as a TF space problem.
 
 - 阅读水波纹翻页提速：正文和栏位准备好后再上电，每拍不再重复写控制扩展器；保留原有 44 拍和灰阶波形。/ Reader ripple turns prepare text and bars before power-up and skip redundant expander writes on each tick. The 44 ticks and grayscale waveforms are unchanged.

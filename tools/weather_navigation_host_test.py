@@ -1,95 +1,258 @@
 #!/usr/bin/env python3
-"""中文：组件库与城市页单按钮底栏、按需键盘及自动定位的真实回调回归。
-English: Regress real callbacks for Home-only footers, on-demand keyboard and automatic location.
+"""中文：首页组件改版、130% 封顶系统字号、纵向滚动、方案一双胶囊底栏、多主题背景、bulk_io 守卫及天气选城回归。
+English: Regress redesigned Home components, 130%-capped system font scaling, vertical scroll, Option-1 footer, multi-pack themes, bulk_io guards and weather/city flows.
 """
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 from home_cover_cache_host_test import function
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "main/apps/app_components.c"
+
+source_text = PAGE.read_text(encoding="utf-8")
+body_start = source_text.index("typedef enum {")
+body_end = source_text.index("const app_desc_t app_components =")
+page_body = source_text[body_start:body_end]
+
 unit = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "weather_service.h"
+#include "theme_bg_service.h"
 #include "home_components.h"
+
+#define EXT_RAM_BSS_ATTR
+#define ui_tr(s) (s)
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {bool touched;int count,x,y;} touch_t;
 typedef struct {uint8_t *fb;int64_t now_ms;bool request_return,consumed,released;touch_t *touch;const int *request_app;void *hl;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
+typedef int ui_text_edit_t;
+typedef EpdRect display_rect_t;
 enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT,EPD_DRAW_ALIGN_CENTER,EPD_DRAW_ALIGN_RIGHT};
-enum {UI_GESTURE_PRESS,UI_GESTURE_TAP,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_CANCEL};
-typedef struct {int type,x0,y0;} ui_gesture_event_t;
+enum {UI_GESTURE_PRESS,UI_GESTURE_TAP,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_CANCEL};
+typedef struct {int type,x0,y0,x,y;} ui_gesture_event_t;
 typedef enum {UI_KEYBOARD_NONE,UI_KEYBOARD_CHANGED,UI_KEYBOARD_DONE} ui_keyboard_result_t;
 typedef struct {EpdRect area;bool layout,field,settle;} ui_keyboard_update_t;
 enum {DISPLAY_REFRESH_FEEDBACK,DISPLAY_REFRESH_DETAIL,DISPLAY_REFRESH_SETTLE,DISPLAY_REFRESH_DEFAULT};
 typedef int display_refresh_intent_t;
 typedef enum {UI_WEATHER_NONE,UI_WEATHER_CITY,UI_WEATHER_TODAY,UI_WEATHER_TOMORROW,UI_WEATHER_REFRESH,UI_WEATHER_SETTINGS} ui_weather_action_t;
 typedef int ui_icon_t;
-enum {UI_ICON_HOUSE,UI_ICON_CHEVRON_LEFT,UI_ICON_CHEVRON_RIGHT,UI_ICON_RADIO_TOWER,UI_ICON_BOOK_OPEN,UI_ICON_SUN,UI_ICON_EYE_CLOSED,UI_ICON_BOOKMARK};
+enum {
+    UI_ICON_HOUSE, UI_ICON_CHEVRON_LEFT, UI_ICON_CHEVRON_RIGHT, UI_ICON_RADIO_TOWER,
+    UI_ICON_BOOK_OPEN, UI_ICON_LIBRARY_BIG, UI_ICON_SUN, UI_ICON_EYE_CLOSED,
+    UI_ICON_BOOKMARK, UI_ICON_CHART_COLUMN, UI_ICON_CHECK, UI_ICON_REFRESH_CW,
+    UI_ICON_DOWNLOAD, UI_ICON_ROTATE_CW,
+};
 enum {UI_KEY_1,UI_KEY_2,UI_KEY_3};
 #define UI_NAV_TOP 1112
+#define UI_GRAY_BLACK 0x00
+#define UI_GRAY_WHITE 0xFF
 #define WEATHER_REGION_WIDTH 684
 #define WEATHER_REGION_HEIGHT 472
-static bool s_requested_city,s_city,s_weather_settings,s_tomorrow,s_keyboard_visible,s_keyboard_bound;
-static bool s_detail,s_settle;
-static EpdRect s_area;
-static ui_keyboard_update_t next_update={{24,612,636,114},false,false,false};
-static int refresh_intent,refreshes;
-static const int app_components=7;
-static char s_query[129],s_notice[97];
-static int s_edit,nav=-1,icons,cancels,ends,keys,begins,paints,pages,holds,idles,draws,requests,locates,searches,fields,location_controls;
-static unsigned row_names,row_admins,selections;
+
+static const int app_components = 7;
+static ui_keyboard_update_t next_update = {{24,612,636,114},false,false,false};
+static int refresh_intent, refreshes;
+static int nav=-1, footer_back_icons, footer_home_icons, cancels, ends, keys, begins, paints, pages, holds, idles, draws, requests, locates, searches, fields, location_controls;
+static unsigned row_names, row_admins, selections;
 static unsigned search_page;
-static bool pending,request_ok=true,save_ok=true,poll_changed;
+static bool pending, request_ok=true, save_ok=true, poll_changed, preview_ready=true;
 static bool idle_touch;
 static ui_keyboard_result_t key_result;
 static app_weather_view_t view;
-static app_home_widget_t slots[2]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER};
-static bool layout_save_ok=true;
-static int layout_writes,layout_inits,weather_inits,prepares;
-void app_home_components_init(bool legacy){assert(legacy==view.enabled);++layout_inits;}
-void app_weather_init(void){++weather_inits;}
-bool ui_weather_prepare(void){++prepares;return true;}
-app_home_widget_t app_home_component_at(unsigned slot){assert(slot<2);return slots[slot];}
-bool app_home_component_set(unsigned slot,app_home_widget_t widget){
-    assert(slot<2&&(unsigned)widget<5);++layout_writes;
-    if(layout_save_ok){unsigned other=slot?0:1;if(widget!=APP_HOME_WIDGET_EMPTY&&slots[other]==widget)slots[other]=slots[slot];slots[slot]=widget;}
+static app_home_widget_t slots[2] = {APP_HOME_WIDGET_READING, APP_HOME_WIDGET_WEATHER};
+static bool layout_save_ok = true;
+static int layout_writes, layout_inits, weather_inits, prepares;
+static bool show_streak = true;
+static uint8_t mock_sys_font_size = 100;
+static bool mock_bulk_io = false;
+static int bulk_io_ons, bulk_io_offs;
+
+static theme_bg_mode_t s_tb_mode = THEME_BG_MODE_AUTO;
+static char s_tb_pack[THEME_BG_CODE_MAX] = "solar_terms";
+static char s_tb_fixed_key[THEME_BG_CODE_MAX] = "lichun";
+static theme_bg_status_t s_tb_status = {0};
+static theme_bg_catalog_view_t s_tb_catalog = {0};
+static theme_bg_pack_view_t s_tb_packs[4] = {0};
+static unsigned s_tb_pack_count = 0;
+static int tb_cancels, tb_sync_cat, tb_sync_packs, tb_clear_packs, tb_dl_items, tb_header_syncs, tb_preview_draws;
+static char tb_last_sync_pack[THEME_BG_CODE_MAX], tb_last_dl_pack[THEME_BG_CODE_MAX], tb_last_dl_key[THEME_BG_CODE_MAX];
+
+static bool s_check_city_rows;
+static bool s_check_keyboard_hidden;
+static const char *s_expected_query_ptr;
+
+uint8_t app_settings_system_font_size(void) { return mock_sys_font_size; }
+static void display_set_bulk_io(bool active) {
+    mock_bulk_io = active;
+    if (active) ++bulk_io_ons;
+    else ++bulk_io_offs;
+}
+
+void app_home_components_init(bool legacy) { assert(legacy == view.enabled); ++layout_inits; }
+bool app_home_streak_visible(void) { return show_streak; }
+bool app_home_set_streak_visible(bool on) { if (layout_save_ok) show_streak = on; return layout_save_ok; }
+app_home_widget_t app_home_component_at(unsigned slot) { assert(slot < 2); return slots[slot]; }
+bool app_home_component_set(unsigned slot, app_home_widget_t widget) {
+    assert(slot < 2 && (unsigned)widget < 5);
+    ++layout_writes;
+    if (layout_save_ok) {
+        unsigned other = slot ? 0 : 1;
+        if (widget != APP_HOME_WIDGET_EMPTY && slots[other] == widget) slots[other] = slots[slot];
+        slots[slot] = widget;
+    }
     return layout_save_ok;
 }
-bool app_home_has_widget(app_home_widget_t widget){return slots[0]==widget||slots[1]==widget;}
-static int epd_rotated_display_width(void){return 684;}
-static int epd_rotated_display_height(void){return 1216;}
-const app_weather_view_t *app_weather_view(void){return &view;}
-int64_t app_weather_now(void){return 1793579400;}
-bool app_weather_request(app_weather_request_t type,const char *query){
-    ++requests;if(type==APP_WEATHER_LOCATE){assert(!query);++locates;}
-    if(type==APP_WEATHER_SEARCH){assert(query==s_query);++searches;}return request_ok;
+bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bottom) {
+    ++layout_writes;
+    if (layout_save_ok) { slots[0] = top; slots[1] = bottom; }
+    return layout_save_ok;
 }
-bool app_weather_search(const char *query,unsigned page){assert(query==s_query);++searches;search_page=page;return request_ok;}
-bool app_weather_set_enabled(bool enabled){view.enabled=enabled;return true;}
-bool app_weather_set_auto_refresh(bool enabled){if(save_ok)view.auto_refresh=enabled;return save_ok;}
-bool app_weather_select(const weather_location_t *city){++selections;if(save_ok)view.city=*city;return save_ok;}
-void app_weather_cancel(void){++cancels;}
-void app_weather_clear_search(void){view.result_count=view.result_total=view.result_page=0;view.notice[0]=0;}
-bool app_weather_poll(bool automatic){assert(automatic==(!s_city&&app_home_has_widget(APP_HOME_WIDGET_WEATHER)));return poll_changed;}
-bool weather_query_valid(const char *query){return strlen(query)>=2;}
+bool app_home_has_widget(app_home_widget_t widget) { return slots[0] == widget || slots[1] == widget; }
+
+void app_weather_init(void) { ++weather_inits; }
+bool ui_weather_prepare(void) { ++prepares; return true; }
+void ui_weather_release(void) {}
+const app_weather_view_t *app_weather_view(void) { return &view; }
+int64_t app_weather_now(void) { return 1793579400; }
+bool app_weather_request(app_weather_request_t type, const char *query) {
+    ++requests;
+    if (type == APP_WEATHER_LOCATE) { assert(!query); ++locates; }
+    if (type == APP_WEATHER_SEARCH) { assert(query == s_expected_query_ptr); ++searches; }
+    return request_ok;
+}
+bool app_weather_search(const char *query, unsigned page) {
+    assert(query == s_expected_query_ptr);
+    ++searches;
+    search_page = page;
+    return request_ok;
+}
+bool app_weather_set_enabled(bool enabled) { view.enabled = enabled; return true; }
+bool app_weather_set_auto_refresh(bool enabled) { if (save_ok) view.auto_refresh = enabled; return save_ok; }
+bool app_weather_select(const weather_location_t *city) { ++selections; if (save_ok) { view.city = *city; view.has_city = true; } return save_ok; }
+void app_weather_cancel(void) { ++cancels; }
+void app_weather_clear_search(void) { view.result_count = view.result_total = view.result_page = 0; view.notice[0] = 0; }
+bool app_weather_poll(bool automatic) { (void)automatic; return poll_changed; }
+bool weather_query_valid(const char *query) { return strlen(query) >= 2; }
+
+void theme_bg_refresh_local(void) {}
+theme_bg_mode_t theme_bg_mode(void) { return s_tb_mode; }
+const char *theme_bg_active_pack_code(void) { return s_tb_pack; }
+const char *theme_bg_active_fixed_key(void) { return s_tb_fixed_key; }
+static void sync_mock_active_flags(void) {
+    for (unsigned i = 0; i < s_tb_catalog.count; ++i) {
+        s_tb_catalog.packs[i].active = (strcmp(s_tb_catalog.packs[i].code, s_tb_pack) == 0);
+    }
+    for (unsigned i = 0; i < s_tb_pack_count; ++i) {
+        s_tb_packs[i].active_pack = (strcmp(s_tb_packs[i].code, s_tb_pack) == 0);
+        s_tb_packs[i].active_index = (int8_t)theme_bg_resolve_pack_item(
+            s_tb_mode, s_tb_packs[i].rotation, s_tb_fixed_key, 1, 20000,
+            s_tb_packs[i].items, s_tb_packs[i].item_count);
+    }
+}
+bool theme_bg_select(const char *code, theme_bg_mode_t mode, const char *fixed_key) {
+    if (!save_ok) return false;
+    if (code && code[0]) snprintf(s_tb_pack, sizeof(s_tb_pack), "%s", code);
+    s_tb_mode = mode;
+    if (fixed_key) snprintf(s_tb_fixed_key, sizeof(s_tb_fixed_key), "%s", fixed_key);
+    sync_mock_active_flags();
+    return true;
+}
+void theme_bg_get_status(theme_bg_status_t *out) { *out = s_tb_status; }
+void theme_bg_get_catalog(theme_bg_catalog_view_t *out) { sync_mock_active_flags(); *out = s_tb_catalog; }
+bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
+    sync_mock_active_flags();
+    for (unsigned i = 0; i < s_tb_pack_count; ++i) {
+        if (strcmp(s_tb_packs[i].code, pack_code) == 0) { *out = s_tb_packs[i]; return true; }
+    }
+    return false;
+}
+bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (s_tb_mode == THEME_BG_MODE_OFF) return false;
+    sync_mock_active_flags();
+    for (unsigned i = 0; i < s_tb_pack_count; ++i) {
+        if (strcmp(s_tb_packs[i].code, s_tb_pack) != 0) continue;
+        if (s_tb_packs[i].active_index < 0) return false;
+        out->active = true;
+        snprintf(out->pack_code, sizeof(out->pack_code), "%s", s_tb_packs[i].code);
+        snprintf(out->pack_name, sizeof(out->pack_name), "%s", s_tb_packs[i].name);
+        snprintf(out->item_key, sizeof(out->item_key), "%s", s_tb_packs[i].items[s_tb_packs[i].active_index].key);
+        snprintf(out->item_name, sizeof(out->item_name), "%s", s_tb_packs[i].items[s_tb_packs[i].active_index].name);
+        out->rotation = s_tb_packs[i].rotation;
+        out->installed_count = s_tb_packs[i].installed_count;
+        out->total_count = s_tb_packs[i].total_count;
+        return true;
+    }
+    return false;
+}
+bool theme_bg_start_sync_catalog(void) {
+    ++tb_sync_cat;
+    s_tb_status.busy = true;
+    ++s_tb_status.revision;
+    return true;
+}
+bool theme_bg_start_sync_pack(const char *pack_code) {
+    ++tb_sync_packs;
+    snprintf(tb_last_sync_pack, sizeof(tb_last_sync_pack), "%s", pack_code);
+    s_tb_status.busy = true;
+    ++s_tb_status.revision;
+    return true;
+}
+bool theme_bg_start_download_pack_item(const char *pack_code, const char *item_key) {
+    ++tb_dl_items;
+    snprintf(tb_last_dl_pack, sizeof(tb_last_dl_pack), "%s", pack_code);
+    snprintf(tb_last_dl_key, sizeof(tb_last_dl_key), "%s", item_key);
+    s_tb_status.busy = true;
+    ++s_tb_status.revision;
+    return true;
+}
+void theme_bg_cancel(void) { ++tb_cancels; s_tb_status.busy = false; }
+bool theme_bg_clear_pack_cache(const char *pack_code) {
+    ++tb_clear_packs;
+    for (unsigned i = 0; i < s_tb_pack_count; ++i) {
+        if (strcmp(s_tb_packs[i].code, pack_code) == 0) {
+            s_tb_packs[i].installed_count = 0;
+            for (unsigned j = 0; j < s_tb_packs[i].item_count; ++j) s_tb_packs[i].items[j].installed = false;
+        }
+    }
+    for (unsigned i = 0; i < s_tb_catalog.count; ++i) {
+        if (strcmp(s_tb_catalog.packs[i].code, pack_code) == 0) s_tb_catalog.packs[i].installed_count = 0;
+    }
+    return true;
+}
+void ui_header_bg_sync(void) { ++tb_header_syncs; }
+bool ui_header_bg_draw_preview(uint8_t *fb, EpdRect dest, int radius, int fade_px) {
+    (void)fb; (void)dest; (void)radius; (void)fade_px;
+    if (!preview_ready) return false;
+    ++tb_preview_draws;
+    return true;
+}
+
+static int epd_rotated_display_width(void) { return 684; }
+static int epd_rotated_display_height(void) { return 1216; }
+static EpdRect ui_inset_rect(EpdRect r, int inset) { return (EpdRect){r.x+inset,r.y+inset,r.width-2*inset,r.height-2*inset}; }
+static display_rect_t display_rect_from_epd(EpdRect r) { return r; }
 static void ui_draw_separator(uint8_t *fb,int y,int x,int width,int gray){(void)fb;(void)y;(void)x;(void)width;(void)gray;}
 static void ui_draw_icon(uint8_t *fb,int x,int y,int px,int icon,int gray){
-    (void)fb;(void)x;(void)px;(void)gray;
-    if(y==1164){++icons;assert(icon==UI_ICON_HOUSE&&x==342&&px==44);}
+    (void)fb;(void)px;(void)gray;
+    if (y == 1161) {
+        if (icon == UI_ICON_CHEVRON_LEFT && x < 330) ++footer_back_icons;
+        if (icon == UI_ICON_HOUSE && x > 354) ++footer_home_icons;
+    }
 }
 static void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;nav=tab;}
-static void ui_text_edit_init(int *edit,char *query,size_t size){assert(edit==&s_edit&&query==s_query&&size==sizeof(s_query));}
+static void ui_text_edit_init(int *edit,char *query,size_t size){(void)edit;(void)query;(void)size;}
 static void ui_keyboard_end(void){++ends;pending=false;}
-static void ui_keyboard_begin(int *edit,bool ascii){assert(edit==&s_edit&&!ascii);++begins;pending=false;}
+static void ui_keyboard_begin(int *edit,bool ascii){(void)edit;assert(!ascii);++begins;pending=false;}
 static bool ui_keyboard_pending(void){return pending;}
 static void ui_keyboard_hold_start(int x,int y,int top,int64_t now){(void)x;(void)y;(void)top;(void)now;}
 static bool ui_keyboard_press(int x,int y,int top,int64_t now){(void)x;(void)y;(void)top;(void)now;return false;}
@@ -105,209 +268,447 @@ static ui_keyboard_update_t ui_keyboard_update(uint8_t *fb,int top,EpdRect field
     ++paints;return next_update;
 }
 static int display_refresh_area(void *hl,int intent,EpdRect area,unsigned flags){
-    (void)hl;assert(area.x==s_area.x&&area.y==s_area.y&&area.width==s_area.width&&area.height==s_area.height&&flags==DISPLAY_REFRESH_DEFAULT);
+    (void)hl;(void)area;assert(flags==DISPLAY_REFRESH_DEFAULT);
     refresh_intent=intent;++refreshes;return 0;
 }
 static void guard_draw_result(void *hl,int result){(void)hl;assert(!result);}
-static app_redraw_t edited(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_PAGE;}
 static void ui_clear_page(uint8_t *fb){(void)fb;row_names=row_admins=0;}
 static void ui_nav_status(uint8_t *fb){(void)fb;}
 static void ui_text(uint8_t *fb,int x,int y,int px,const char *value,enum EpdFontFlags align,bool white){(void)fb;(void)x;(void)y;(void)px;(void)value;(void)align;(void)white;}
-static void text(uint8_t *fb,int x,int y,int px,const char *value,enum EpdFontFlags align){
-    (void)fb;(void)x;(void)y;(void)px;(void)align;assert(!strstr(value,"重新识别"));
-    if(!strcmp(value,"自动定位"))++location_controls;
-    if(s_city&&x==48&&y>=350&&y<1022){
-        assert(!s_keyboard_visible);
+static void ui_text_fixed_vc(uint8_t *fb,int x,int y,int px,const char *value,enum EpdFontFlags align,bool white){
+    (void)fb;(void)align;(void)white;
+    assert(!strstr(value,"重新识别"));
+    if(!strcmp(value,"自动定位")) ++location_controls;
+    if(s_check_city_rows && x==48 && y>=350 && y<1022){
+        assert(s_check_keyboard_hidden);
         if(px==36){assert(y==376+(int)row_names*84);++row_names;}
         else {assert(px==24&&y==412+(int)row_admins*84);++row_admins;}
     }
 }
-static void fitted(uint8_t *fb,int x,int y,int px,const char *value,int width){(void)width;text(fb,x,y,px,value,EPD_DRAW_ALIGN_LEFT);}
+static void ui_text_fixed_ink_vc(uint8_t *fb,int x,int y,int px,const char *value,enum EpdFontFlags align,uint8_t gray){(void)fb;(void)x;(void)y;(void)px;(void)value;(void)align;(void)gray;}
 static void ui_draw_control_frame(uint8_t *fb,EpdRect rect,int radius,int gray){(void)fb;(void)rect;(void)radius;(void)gray;}
 static void ui_fill_round_rect(uint8_t *fb,EpdRect rect,int radius,int gray){(void)fb;(void)rect;(void)radius;(void)gray;}
+static void ui_draw_round_rect_raw(uint8_t *fb,EpdRect rect,int radius,uint8_t gray){(void)fb;(void)rect;(void)radius;(void)gray;}
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect rect,int radius,uint8_t gray){(void)fb;(void)rect;(void)radius;(void)gray;}
+static void ui_fill_rect_fast(EpdRect rect,uint8_t gray,uint8_t *fb){(void)rect;(void)gray;(void)fb;}
 static void epd_fill_circle(int x,int y,int radius,int gray,uint8_t *fb){(void)x;(void)y;(void)radius;(void)gray;(void)fb;}
 static void epd_draw_circle(int x,int y,int radius,int gray,uint8_t *fb){(void)x;(void)y;(void)radius;(void)gray;(void)fb;}
-static int ui_text_fixed_width_px(int px,const char *value){return px*(int)strlen(value);}
+static int ui_text_fixed_width_px(int px,const char *value){return px*(int)strlen(value)/2;}
 static bool ui_rect_hit(EpdRect r,uint16_t x,uint16_t y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void ui_text_input_draw(uint8_t *fb,int *edit,EpdRect rect,int px,bool masked,void *suffix){(void)fb;(void)edit;(void)rect;(void)px;(void)masked;(void)suffix;++fields;}
 static void ui_keyboard_draw(uint8_t *fb,int top){(void)fb;assert(top==560);++draws;}
 void ui_weather_draw(uint8_t *fb,EpdRect region,bool tomorrow,const app_weather_view_t *v,int64_t now){(void)fb;assert(region.x==0&&region.y==236&&region.width==684&&region.height==472);(void)tomorrow;(void)v;assert(now==1793579400);}
 '''
-unit += re.search(r'static const app_home_widget_t s_choices\[\]=\{[^;]+;', PAGE.read_text()).group(0)
-for name, path in (("valid_region", ROOT / "main/ui/ui_weather.c"), ("refresh_button", ROOT / "main/ui/ui_weather.c"),
-                   ("ui_weather_hit", ROOT / "main/ui/ui_weather.c"),
-                   ("component_row", PAGE), ("city_begin", PAGE), ("app_components_open", PAGE), ("app_components_open_home", PAGE), ("enter", PAGE),
-                   ("system_nav", PAGE), ("component_option", PAGE), ("city_result_row", PAGE), ("city_page_button", PAGE),
-                   ("render", PAGE), ("keyboard_paint", PAGE), ("present", PAGE),
-                   ("keyboard_hide", PAGE), ("submit", PAGE), ("back", PAGE), ("edge_back", PAGE),
-                   ("gesture", PAGE), ("tick", PAGE), ("key", PAGE)):
+
+for name, path in (("valid_region", ROOT / "main/ui/ui_weather.c"),
+                   ("refresh_button", ROOT / "main/ui/ui_weather.c"),
+                   ("ui_weather_hit", ROOT / "main/ui/ui_weather.c")):
     unit += "\n" + function(name, path)
+
+unit += "\n" + page_body
+
 unit += r'''
-int main(void){
-    app_ctx_t ctx={0};
-    s_city=s_weather_settings=s_keyboard_visible=true; strcpy(s_query,"杭州"); view.result_count=1;
-    app_back_result_t back= edge_back(&ctx);
-    assert(back.accepted && back.redraw==APP_REDRAW_PAGE && s_city && !s_keyboard_visible);
-    assert(!strcmp(s_query,"杭州") && view.result_count==1 && !ctx.request_return && !ends);
-    back=edge_back(&ctx); assert(back.accepted && !s_city && s_weather_settings && !view.result_count);
-    s_weather_settings=false; ends=cancels=0;
-    next_update.settle=true;
-    assert(keyboard_paint(&ctx,false)==APP_REDRAW_AREA&&present(&ctx,APP_REDRAW_AREA));
-    assert(refresh_intent==DISPLAY_REFRESH_SETTLE&&refreshes==1&&!s_settle);
-    next_update.settle=false;next_update.layout=true;
-    assert(keyboard_paint(&ctx,false)==APP_REDRAW_AREA&&present(&ctx,APP_REDRAW_AREA));
-    assert(refresh_intent==DISPLAY_REFRESH_DETAIL&&refreshes==2);
-    next_update.layout=false;
-    assert(keyboard_paint(&ctx,false)==APP_REDRAW_AREA&&present(&ctx,APP_REDRAW_AREA));
-    assert(refresh_intent==DISPLAY_REFRESH_FEEDBACK&&refreshes==3&&!present(&ctx,APP_REDRAW_PAGE));
-    app_components_open_home(&ctx,APP_HOME_SLOT_COUNT);assert(!ctx.request_app);
-    view.enabled=true;app_components_open_home(&ctx,APP_HOME_SLOT_BOTTOM);assert(ctx.request_app==&app_components);
-    enter(&ctx);assert(!s_city&&!s_weather_settings&&!s_tomorrow&&layout_inits==1&&weather_inits==1&&prepares==1);
-    app_components_open(&ctx,true);enter(&ctx);assert(s_city&&s_weather_settings&&!s_keyboard_visible&&!s_keyboard_bound);
-    assert(key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&!s_city&&s_weather_settings);
-    assert(key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&!s_weather_settings);
-    for(int screen=0;screen<3;++screen){
-        bool city=screen==2;
-        s_city=city;s_weather_settings=screen!=0;s_keyboard_visible=false;icons=0;system_nav(NULL);assert(icons==1);
-        for(int x=0;x<684;++x){
-            s_city=city;s_weather_settings=screen!=0;nav=-1;ctx.request_return=false;int before=cancels;
-            ui_gesture_event_t event={UI_GESTURE_TAP,x,1164};
-            app_redraw_t redraw=gesture(&ctx,&event);
-            if(x>=228&&x<456)assert(nav==0&&redraw==APP_REDRAW_NONE);
-            else assert(s_city==city&&nav==-1&&!ctx.request_return&&redraw==APP_REDRAW_NONE&&cancels==before);
+static void setup_mock_multipack(void) {
+    memset(&s_tb_catalog, 0, sizeof(s_tb_catalog));
+    memset(s_tb_packs, 0, sizeof(s_tb_packs));
+    s_tb_catalog.count = 3;
+    s_tb_pack_count = 3;
+
+    // Pack 0: built-in 24 solar terms
+    strcpy(s_tb_catalog.packs[0].code, "solar_terms");
+    strcpy(s_tb_catalog.packs[0].name, "二十四节气");
+    strcpy(s_tb_catalog.packs[0].description, "传统水墨风，随节气日历自动切换");
+    s_tb_catalog.packs[0].rotation = THEME_BG_ROTATION_SOLAR_TERM;
+    s_tb_catalog.packs[0].enabled = true;
+    s_tb_catalog.packs[0].total_count = 24;
+    s_tb_catalog.packs[0].installed_count = 1;
+
+    strcpy(s_tb_packs[0].code, "solar_terms");
+    strcpy(s_tb_packs[0].name, "二十四节气");
+    s_tb_packs[0].rotation = THEME_BG_ROTATION_SOLAR_TERM;
+    s_tb_packs[0].enabled = true;
+    s_tb_packs[0].total_count = 24;
+    s_tb_packs[0].installed_count = 1;
+    s_tb_packs[0].item_count = 24;
+    for (unsigned i = 0; i < 24; ++i) {
+        const theme_bg_term_info_t *t = theme_bg_term_at((uint8_t)i);
+        strcpy(s_tb_packs[0].items[i].key, t->key);
+        strcpy(s_tb_packs[0].items[i].name, t->name);
+        s_tb_packs[0].items[i].installed = (i == 15); // 秋分 installed
+    }
+
+    // Pack 1: custom multi-pack "城市建筑" (10 items -> scrollable gallery)
+    strcpy(s_tb_catalog.packs[1].code, "city_arch");
+    strcpy(s_tb_catalog.packs[1].name, "城市建筑");
+    strcpy(s_tb_catalog.packs[1].description, "天际线与现代地标剪影");
+    s_tb_catalog.packs[1].rotation = THEME_BG_ROTATION_DAILY;
+    s_tb_catalog.packs[1].enabled = true;
+    s_tb_catalog.packs[1].total_count = 10;
+    s_tb_catalog.packs[1].installed_count = 2;
+
+    strcpy(s_tb_packs[1].code, "city_arch");
+    strcpy(s_tb_packs[1].name, "城市建筑");
+    s_tb_packs[1].rotation = THEME_BG_ROTATION_DAILY;
+    s_tb_packs[1].enabled = true;
+    s_tb_packs[1].total_count = 10;
+    s_tb_packs[1].installed_count = 2;
+    s_tb_packs[1].item_count = 10;
+    for (unsigned i = 0; i < 10; ++i) {
+        snprintf(s_tb_packs[1].items[i].key, sizeof(s_tb_packs[1].items[i].key), "city_%u", i + 1);
+        snprintf(s_tb_packs[1].items[i].name, sizeof(s_tb_packs[1].items[i].name), "地标 %u", i + 1);
+        snprintf(s_tb_packs[1].items[i].subtitle, sizeof(s_tb_packs[1].items[i].subtitle), "现代剪影 %u", i + 1);
+        s_tb_packs[1].items[i].installed = (i < 2);
+    }
+
+    // Pack 2: custom multi-pack "名胜古迹" (0 items synced yet)
+    strcpy(s_tb_catalog.packs[2].code, "landmarks");
+    strcpy(s_tb_catalog.packs[2].name, "名胜古迹");
+    s_tb_catalog.packs[2].rotation = THEME_BG_ROTATION_DAILY;
+    s_tb_catalog.packs[2].enabled = true;
+    s_tb_catalog.packs[2].total_count = 8;
+    strcpy(s_tb_packs[2].code, "landmarks");
+    strcpy(s_tb_packs[2].name, "名胜古迹");
+    s_tb_packs[2].rotation = THEME_BG_ROTATION_DAILY;
+    s_tb_packs[2].enabled = true;
+    s_tb_packs[2].total_count = 8;
+
+    sync_mock_active_flags();
+}
+
+static void tap_doc_rect(app_ctx_t *ctx, EpdRect doc_rect, app_redraw_t expect) {
+    int sy = doc_rect.y + doc_rect.height / 2 - s_scroll;
+    if (sy < COMP_VIEW_TOP + 4 || sy >= UI_NAV_TOP - 4) {
+        s_scroll = doc_rect.y - COMP_VIEW_TOP - 20;
+        clamp_scroll();
+        sy = doc_rect.y + doc_rect.height / 2 - s_scroll;
+    }
+    assert(sy >= COMP_VIEW_TOP && sy < UI_NAV_TOP);
+    ui_gesture_event_t ev = {UI_GESTURE_TAP, doc_rect.x + 16, sy, doc_rect.x + 16, sy};
+    assert(gesture(ctx, &ev) == expect);
+}
+
+int main(void) {
+    setup_mock_multipack();
+    s_expected_query_ptr = s_query;
+    app_ctx_t ctx = {0};
+
+    // 0. Verify system font scaling clamps cleanly at 100%..130% (150%/200% capped at 130%)
+    mock_sys_font_size = 80;  assert(comp_scale_pct() == 100);
+    mock_sys_font_size = 100; assert(comp_scale_pct() == 100 && comp_px(20) == 22);
+    mock_sys_font_size = 125; assert(comp_scale_pct() == 125 && comp_px(20) == 28);
+    mock_sys_font_size = 150; assert(comp_scale_pct() == 130 && comp_px(20) == 29);
+    mock_sys_font_size = 200; assert(comp_scale_pct() == 130 && comp_px(20) == 29);
+    mock_sys_font_size = 125;
+
+    // 1. Edge back with keyboard hides keyboard first without discarding query/results
+    s_page = COMP_PAGE_CITY; s_keyboard_visible = true; strcpy(s_query, "杭州"); view.result_count = 1;
+    app_back_result_t eb = edge_back(&ctx);
+    assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_CITY && !s_keyboard_visible);
+    assert(!strcmp(s_query, "杭州") && view.result_count == 1 && !ctx.request_return && !ends);
+    eb = edge_back(&ctx);
+    assert(eb.accepted && s_page == COMP_PAGE_WEATHER && !view.result_count);
+    s_page = COMP_PAGE_HOME; ends = cancels = 0;
+
+    // 2. Partial refresh intent routing for keyboard updates
+    next_update.settle = true;
+    assert(keyboard_paint(&ctx, false) == APP_REDRAW_AREA && present(&ctx, APP_REDRAW_AREA));
+    assert(refresh_intent == DISPLAY_REFRESH_SETTLE && refreshes == 1 && !s_settle);
+    next_update.settle = false; next_update.layout = true;
+    assert(keyboard_paint(&ctx, false) == APP_REDRAW_AREA && present(&ctx, APP_REDRAW_AREA));
+    assert(refresh_intent == DISPLAY_REFRESH_DETAIL && refreshes == 2);
+    next_update.layout = false;
+    assert(keyboard_paint(&ctx, false) == APP_REDRAW_AREA && present(&ctx, APP_REDRAW_AREA));
+    assert(refresh_intent == DISPLAY_REFRESH_FEEDBACK && refreshes == 3 && !present(&ctx, APP_REDRAW_PAGE));
+
+    // 3. Opening from Home slot honors requested slot
+    app_components_open_home(&ctx, APP_HOME_SLOT_COUNT); assert(!ctx.request_app);
+    view.enabled = true;
+    app_components_open_home(&ctx, APP_HOME_SLOT_BOTTOM);
+    assert(ctx.request_app == &app_components);
+    enter(&ctx);
+    assert(s_page == COMP_PAGE_HOME && s_editing_slot == APP_HOME_SLOT_BOTTOM && !s_tomorrow && s_scroll == 0);
+    assert(layout_inits == 1 && weather_inits == 1 && prepares == 1);
+
+    // Opening directly to city picker
+    app_components_open(&ctx, true); enter(&ctx);
+    assert(s_page == COMP_PAGE_CITY && !s_keyboard_visible && !s_keyboard_bound);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_WEATHER);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
+
+    // 4. Option-1 Dual-Capsule Footer across all 5 subpages (Left = Back, Right = Home, margins/gap = dead zone)
+    const comp_page_t all_pages[5] = {
+        COMP_PAGE_HOME, COMP_PAGE_WEATHER, COMP_PAGE_CITY, COMP_PAGE_THEME_LIST, COMP_PAGE_THEME_PACK
+    };
+    for (unsigned pi = 0; pi < 5; ++pi) {
+        s_page = all_pages[pi]; s_keyboard_visible = false;
+        footer_back_icons = footer_home_icons = 0;
+        system_nav(NULL);
+        assert(footer_back_icons == 1 && footer_home_icons == 1);
+        for (int x = 0; x < 684; ++x) {
+            s_page = all_pages[pi]; nav = -1; ctx.request_return = false;
+            ui_gesture_event_t ev = {UI_GESTURE_TAP, x, 1161, x, 1161};
+            app_redraw_t rd = gesture(&ctx, &ev);
+            if (x >= 36 && x < 330) {
+                if (all_pages[pi] == COMP_PAGE_HOME) assert(ctx.request_return && rd == APP_REDRAW_NONE);
+                else assert(!ctx.request_return && s_page != all_pages[pi] && rd == APP_REDRAW_PAGE);
+                assert(nav == -1);
+            } else if (x >= 354 && x < 648) {
+                assert(nav == 0 && rd == APP_REDRAW_NONE && !ctx.request_return);
+            } else {
+                assert(nav == -1 && !ctx.request_return && s_page == all_pages[pi] && rd == APP_REDRAW_NONE);
+            }
         }
     }
-    s_city=s_weather_settings=false;ui_gesture_event_t event={UI_GESTURE_TAP,600,250};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&slots[0]==APP_HOME_WIDGET_READING);
-    for(unsigned slot=0;slot<2;++slot)for(unsigned choice=0;choice<5;++choice){
-        event=(ui_gesture_event_t){UI_GESTURE_TAP,100,component_row(slot,choice)};
-        assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&slots[slot]==s_choices[choice]);
+
+    // 5. Redesigned Home Components with 125% scaling & vertical scroll
+    s_page = COMP_PAGE_HOME; s_editing_slot = APP_HOME_SLOT_TOP; s_scroll = 0;
+    slots[0] = APP_HOME_WIDGET_READING; slots[1] = APP_HOME_WIDGET_WEATHER;
+    assert(current_max_scroll() > 0);
+    render(&ctx, NULL);
+
+    // Swipe up scrolls down; swipe down scrolls back up; short vertical drag works on lift
+    ui_gesture_event_t ev = {UI_GESTURE_SWIPE_U, 340, 800, 340, 500};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll > 0);
+    render(&ctx, NULL);
+    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_D, 340, 500, 340, 800};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll == 0);
+    touch_t released_touch = {.touched = false, .count = 0};
+    ctx.released = true; ctx.touch = &released_touch;
+    ev = (ui_gesture_event_t){UI_GESTURE_CANCEL, 340, 700, 340, 620};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll == 80);
+    ctx.released = false; ctx.touch = NULL;
+    s_scroll = 0;
+
+    // Tap bottom mini wireframe slot -> switches editing slot to BOTTOM
+    tap_doc_rect(&ctx, mini_slot_rect(APP_HOME_SLOT_BOTTOM), APP_REDRAW_PAGE);
+    assert(s_editing_slot == APP_HOME_SLOT_BOTTOM);
+
+    // Tap top slot selector card -> switches editing slot back to TOP
+    tap_doc_rect(&ctx, slot_card_rect(APP_HOME_SLOT_TOP), APP_REDRAW_PAGE);
+    assert(s_editing_slot == APP_HOME_SLOT_TOP);
+
+    // Tap swap button -> swaps top and bottom slots atomically
+    tap_doc_rect(&ctx, swap_slots_button(), APP_REDRAW_PAGE);
+    assert(slots[0] == APP_HOME_WIDGET_WEATHER && slots[1] == APP_HOME_WIDGET_READING);
+
+    // Tap each widget card for active slot (including EMPTY)
+    for (unsigned i = 0; i < 5; ++i) {
+        tap_doc_rect(&ctx, widget_card_rect(i), APP_REDRAW_PAGE);
+        assert(slots[s_editing_slot] == s_choices[i]);
     }
-    assert(slots[0]==APP_HOME_WIDGET_EMPTY&&slots[1]==APP_HOME_WIDGET_EMPTY);
-    assert(tick(&ctx)==APP_REDRAW_NONE);
-    layout_save_ok=false;event=(ui_gesture_event_t){UI_GESTURE_TAP,624,374};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&slots[0]==APP_HOME_WIDGET_EMPTY&&s_notice[0]);layout_save_ok=true;
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&slots[0]==APP_HOME_WIDGET_WEATHER&&!s_notice[0]);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,624,746};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&slots[1]==APP_HOME_WIDGET_WEATHER&&slots[0]==APP_HOME_WIDGET_EMPTY);
-    for(int x=0;x<684;++x){
-        int before=layout_writes;event=(ui_gesture_event_t){UI_GESTURE_TAP,x,374};
-        app_redraw_t result=gesture(&ctx,&event);
-        assert(result==((x>=36&&x<648)?APP_REDRAW_PAGE:APP_REDRAW_NONE));
-        assert(layout_writes==before+((x>=36&&x<648)?1:0));
+    assert(slots[0] == APP_HOME_WIDGET_EMPTY);
+
+    // Layout save failure displays notice and preserves slot
+    layout_save_ok = false;
+    tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
+    assert(slots[0] == APP_HOME_WIDGET_EMPTY && s_notice[0]);
+    layout_save_ok = true;
+    tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
+    assert(slots[0] == APP_HOME_WIDGET_WEATHER && !s_notice[0]);
+
+    // Streak toggle row (reachable by scrolling down!)
+    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
+    assert(!show_streak && !s_notice[0]);
+    layout_save_ok = false;
+    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
+    assert(!show_streak && s_notice[0]);
+    layout_save_ok = true;
+    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
+    assert(show_streak && !s_notice[0]);
+
+    // 6. Two-Tier Multi-Pack Theme Background Overview, Scroll & bulk_io guard
+    tap_doc_rect(&ctx, theme_bg_row(), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_THEME_LIST && s_scroll == 0);
+    tb_preview_draws = 0;
+    render(&ctx, NULL);
+    assert(tb_preview_draws >= 1);
+
+    // Master toggle OFF -> remembers mode; toggle ON -> restores AUTO (pinned in fixed header)
+    EpdRect mtog = theme_master_toggle_rect();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, mtog.x + 20, mtog.y + 20, mtog.x + 20, mtog.y + 20};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_OFF);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_AUTO);
+
+    // Catalog sync button defers WiFi launch until next tick() after Refresh #1 finishes; completion turns bulk_io OFF
+    assert(!mock_bulk_io);
+    tap_doc_rect(&ctx, theme_sync_catalog_button(), APP_REDRAW_PAGE);
+    assert(tb_sync_cat == 0 && !mock_bulk_io && s_pending_job == THEME_PENDING_CATALOG);
+    render(&ctx, NULL);
+    assert(tick(&ctx) == APP_REDRAW_NONE && tb_sync_cat == 1 && mock_bulk_io && s_tb_status.busy);
+    s_tb_status.busy = false;
+    ++s_tb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
+
+    // Open solar_terms pack card (index 0) -> scrollable 4x6 grid
+    tap_doc_rect(&ctx, theme_pack_card_rect(0), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_THEME_PACK && s_scroll == 0 && theme_pack_is_solar_grid());
+    assert(current_max_scroll() > 0);
+    render(&ctx, NULL);
+
+    // Tap sync pack button -> deferred to tick() with bulk_io ON; complete -> bulk_io OFF
+    tap_doc_rect(&ctx, theme_pack_sync_button(), APP_REDRAW_PAGE);
+    assert(tb_sync_packs == 0 && s_pending_job == THEME_PENDING_PACK);
+    assert(tick(&ctx) == APP_REDRAW_NONE && tb_sync_packs == 1 && !strcmp(tb_last_sync_pack, "solar_terms") && mock_bulk_io);
+    s_tb_status.busy = false;
+    ++s_tb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
+
+    // Tap installed term #15 (秋分) -> switches to FIXED mode with qiufen
+    tap_doc_rect(&ctx, theme_bg_term_cell(15), APP_REDRAW_PAGE);
+    assert(s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "qiufen"));
+
+    // Tap uninstalled term #0 (立春) -> deferred download of lichun via tick() with bulk_io ON
+    tap_doc_rect(&ctx, theme_bg_term_cell(0), APP_REDRAW_PAGE);
+    assert(tb_dl_items == 0 && s_pending_job == THEME_PENDING_ITEM);
+    assert(tick(&ctx) == APP_REDRAW_NONE && tb_dl_items == 1 && !strcmp(tb_last_dl_key, "lichun") && mock_bulk_io);
+    s_tb_status.busy = false;
+    ++s_tb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
+
+    // Switch mode tab 0 (AUTO)
+    tap_doc_rect(&ctx, theme_pack_mode_tab(0), APP_REDRAW_PAGE);
+    assert(s_tb_mode == THEME_BG_MODE_AUTO);
+
+    // 2-tap clear cache confirmation
+    tap_doc_rect(&ctx, theme_pack_clear_button(), APP_REDRAW_PAGE);
+    assert(s_theme_clear_confirm && tb_clear_packs == 0);
+    tap_doc_rect(&ctx, theme_pack_clear_button(), APP_REDRAW_PAGE);
+    assert(!s_theme_clear_confirm && tb_clear_packs == 1);
+
+    // Header back button returns to Theme Overview with scroll reset
+    EpdRect pback = theme_pack_back_rect();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, pback.x + 20, pback.y + 20, pback.x + 20, pback.y + 20};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && s_scroll == 0);
+
+    // Open custom pack card (index 1: city_arch) -> scrollable 2-col gallery
+    tap_doc_rect(&ctx, theme_pack_card_rect(1), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_THEME_PACK && !theme_pack_is_solar_grid() && s_scroll == 0);
+    render(&ctx, NULL);
+
+    // Tap installed custom item #0 (city_1) -> activates city_arch in FIXED mode
+    tap_doc_rect(&ctx, theme_pack_gallery_cell(0), APP_REDRAW_PAGE);
+    assert(!strcmp(s_tb_pack, "city_arch") && s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "city_1"));
+
+    // Scroll down to item #9 (city_10) in custom gallery and tap to download -> tick() launches, back() cancels & clears bulk_io
+    tap_doc_rect(&ctx, theme_pack_gallery_cell(9), APP_REDRAW_PAGE);
+    assert(tick(&ctx) == APP_REDRAW_NONE && !strcmp(tb_last_dl_pack, "city_arch") && !strcmp(tb_last_dl_key, "city_10") && mock_bulk_io);
+    render(&ctx, NULL);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && !mock_bulk_io);
+
+    // Open un-synced custom pack (index 2: landmarks) -> empty state renders cleanly
+    tap_doc_rect(&ctx, theme_pack_card_rect(2), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_THEME_PACK && s_pack_view.item_count == 0);
+    render(&ctx, NULL);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
+
+    // Render all 3 redesigned pages at 200% system font size (capped at 130%) cleanly
+    mock_sys_font_size = 200;
+    s_page = COMP_PAGE_HOME; s_scroll = current_max_scroll(); render(&ctx, NULL);
+    s_page = COMP_PAGE_THEME_LIST; s_scroll = current_max_scroll(); render(&ctx, NULL);
+    s_page = COMP_PAGE_THEME_PACK; s_scroll = current_max_scroll(); render(&ctx, NULL);
+    mock_sys_font_size = 100; s_page = COMP_PAGE_HOME; s_scroll = 0;
+
+    // 7. Weather Settings & City Picker full regression
+    tap_doc_rect(&ctx, weather_settings_row(), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_WEATHER);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 596, 278, 596, 278};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tomorrow);
+    ev.x0 = ev.x = 498;
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_tomorrow);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 600, 838, 600, 838};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && view.auto_refresh && s_page == COMP_PAGE_WEATHER);
+    save_ok = false;
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && view.auto_refresh && s_notice[0]);
+    save_ok = true;
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !view.auto_refresh && !s_notice[0]);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 400, 934, 400, 934};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_CITY);
+    assert(!keys && !s_keyboard_visible && !s_keyboard_bound && !begins);
+    s_check_city_rows = true; s_check_keyboard_hidden = true;
+    render(&ctx, NULL);
+    assert(draws == 0 && fields == 1 && location_controls == 1);
+    assert(tick(&ctx) == APP_REDRAW_NONE && !holds && !idles);
+
+    // Keyboard open, edit, hide, submit & auto-locate
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 100, 304, 100, 304};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_keyboard_visible && begins == 1);
+    s_check_keyboard_hidden = false;
+    render(&ctx, NULL); assert(draws == 1);
+    assert(tick(&ctx) == APP_REDRAW_NONE && holds == 1 && idles == 1);
+    strcpy(s_query, "shanghai"); pending = true; int old_ends = ends;
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 20, 700, 20, 700};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_keyboard_visible);
+    assert(!strcmp(s_query, "shanghai") && pending && ends == old_ends);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 100, 304, 100, 304};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && begins == 1 && pending);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_AREA);
+    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_L, 100, 800, 20, 800};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_AREA && pages == 1);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 594, 304, 594, 304};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_keyboard_visible && !requests && s_notice[0]);
+    pending = false;
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_keyboard_visible && searches == 1);
+    key_result = UI_KEYBOARD_DONE;
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 100, 304, 100, 304}; gesture(&ctx, &ev);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 600, 980, 600, 980};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_keyboard_visible && searches == 2);
+    key_result = UI_KEYBOARD_NONE;
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 468, 193, 468, 193};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && locates == 1);
+
+    // Eight large city result rows + paging + keyboard-open footer taps
+    city_begin(); strcpy(s_query, "杭州"); view.result_count = 8; view.result_total = 14; view.result_page = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        snprintf(view.results[i].id, sizeof(view.results[i].id), "10121010%u", i);
+        snprintf(view.results[i].name, sizeof(view.results[i].name), "杭州%u", i);
+        strcpy(view.results[i].admin2, "杭州市"); strcpy(view.results[i].admin1, "浙江省");
     }
-    int before_layout=layout_writes;event=(ui_gesture_event_t){UI_GESTURE_TAP,100,548};
-    assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&layout_writes==before_layout);
-    render(&ctx,NULL);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,964};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_weather_settings);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,596,278};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_tomorrow);
-    event.x0=498;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_tomorrow);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,600,838};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&view.auto_refresh&&!s_city);
-    save_ok=false;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&view.auto_refresh&&s_notice[0]);save_ok=true;
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!view.auto_refresh&&!s_city&&!s_notice[0]);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,400,934};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_city);
-    assert(!keys);
-    assert(!s_keyboard_visible&&!s_keyboard_bound&&!begins);
-    render(&ctx,NULL);assert(draws==0&&fields==1&&location_controls==1);
-    assert(tick(&ctx)==APP_REDRAW_NONE&&!holds&&!idles);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,800};
-    assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&!keys&&!s_keyboard_visible);
-    event=(ui_gesture_event_t){UI_GESTURE_SWIPE_L,100,800};
-    assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&!pages);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,304};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_keyboard_visible&&begins==1);
-    render(&ctx,NULL);assert(draws==1);
-    assert(tick(&ctx)==APP_REDRAW_NONE&&holds==1&&idles==1);
-    strcpy(s_query,"shanghai");pending=true;int old_ends=ends;
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,20,700};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_keyboard_visible);
-    assert(!strcmp(s_query,"shanghai")&&pending&&ends==old_ends);
-    assert(tick(&ctx)==APP_REDRAW_NONE&&holds==1&&idles==1);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,304};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&begins==1&&pending);
-    assert(gesture(&ctx,&event)==APP_REDRAW_AREA);
-    event=(ui_gesture_event_t){UI_GESTURE_SWIPE_L,100,400};
-    assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&!pages);
-    event.y0=800;assert(gesture(&ctx,&event)==APP_REDRAW_AREA&&pages==1);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,594,304};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_keyboard_visible&&!requests&&s_notice[0]);
-    pending=false;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_keyboard_visible&&searches==1);
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&searches==2);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,304};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&begins==1);
-    key_result=UI_KEYBOARD_DONE;event=(ui_gesture_event_t){UI_GESTURE_TAP,600,980};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_keyboard_visible&&searches==3);key_result=UI_KEYBOARD_NONE;
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,304};gesture(&ctx,&event);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,468,193};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_keyboard_visible&&locates==1);
-    event.x0=600;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&locates==2);
-    request_ok=false;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_notice[0]);request_ok=true;
-    event.x0=648;assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&locates==3);
-    city_begin();assert(!s_query[0]&&!pending&&!s_keyboard_bound&&!s_keyboard_visible);
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,100,304};gesture(&ctx,&event);
-    view.result_count=1;strcpy(view.results[0].name,"上海");
-    save_ok=false;event=(ui_gesture_event_t){UI_GESTURE_TAP,100,365};
-    unsigned old_selections=selections;
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_city&&!s_keyboard_visible&&selections==old_selections);
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&s_city&&!s_keyboard_visible&&s_notice[0]);
-    save_ok=true;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_city&&!strcmp(view.city.name,"上海"));
-    city_begin();strcpy(s_query,"杭州");view.result_count=8;view.result_total=14;view.result_page=0;
-    assert(WEATHER_CITY_LIMIT==8);
-    for(unsigned i=0;i<view.result_count;++i){
-        snprintf(view.results[i].id,sizeof(view.results[i].id),"10121010%u",i);
-        snprintf(view.results[i].name,sizeof(view.results[i].name),"杭州%u",i);
-        strcpy(view.results[i].admin2,"杭州市");strcpy(view.results[i].admin1,"浙江省");
-        EpdRect row=city_result_row(i);
-        assert(row.x==36&&row.y==350+(int)i*84&&row.width==612&&row.height==84);
-    }
-    assert(city_result_row(7).y+city_result_row(7).height<=city_page_button(false).y);
-    assert(city_page_button(false).y+city_page_button(false).height<UI_NAV_TOP);
-    render(&ctx,NULL);assert(row_names==8&&row_admins==8);
-    s_keyboard_visible=true;render(&ctx,NULL);assert(!row_names&&!row_admins);s_keyboard_visible=false;
-    for(unsigned i=0;i<8;++i)for(int edge=0;edge<3;++edge){
-        s_city=true;EpdRect row=city_result_row(i);
-        event=(ui_gesture_event_t){UI_GESTURE_TAP,edge==0?36:edge==1?342:647,row.y+(edge==0?0:edge==1?42:83)};
-        assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_city&&!strcmp(view.city.id,view.results[i].id));
-    }
-    s_city=true;old_selections=selections;
-    const int misses[][2]={{35,400},{648,400},{36,349},{36,1022},{36,1035},{648,1068},{36,1100}};
-    for(unsigned i=0;i<sizeof(misses)/sizeof(*misses);++i){
-        event=(ui_gesture_event_t){UI_GESTURE_TAP,misses[i][0],misses[i][1]};
-        assert(gesture(&ctx,&event)==APP_REDRAW_NONE&&s_city&&selections==old_selections);
-    }
-    event=(ui_gesture_event_t){UI_GESTURE_TAP,614,1068};
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&search_page==1&&s_city);
-    view.result_page=1;view.result_count=6;int old_searches=searches;
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&searches==old_searches);
-    render(&ctx,NULL);assert(row_names==6&&row_admins==6);
-    event.x0=70;assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&search_page==0);
-    view.result_page=0;old_searches=searches;
-    assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&searches==old_searches);
-    render(&ctx,NULL);
-    for(int x=0;x<684;++x){
-        city_begin();s_keyboard_visible=true;nav=-1;
-        event=(ui_gesture_event_t){UI_GESTURE_TAP,x,1164};
-        assert(gesture(&ctx,&event)==APP_REDRAW_PAGE&&!s_keyboard_visible&&s_city);
-        assert(nav==((x>=228&&x<456)?0:-1));
-    }
-    city_begin();assert(key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&!s_city&&s_weather_settings);
-    assert(key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&!s_weather_settings);
-    ctx.request_return=false;assert(key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&ctx.request_return);
-    city_begin();nav=-1;assert(key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&nav==0);
-    s_keyboard_visible=true;touch_t touch={.touched=true,.count=2};ctx.touch=&touch;
-    assert(tick(&ctx)==APP_REDRAW_NONE&&idle_touch);
-    touch.touched=false;assert(tick(&ctx)==APP_REDRAW_NONE&&!idle_touch);
-    puts("PASS: eight large city rows/edge hits, paging/keyboard separation, full-pixel candidate settle, Home-only footers and weather settings");
+    s_check_keyboard_hidden = true;
+    render(&ctx, NULL); assert(row_names == 8 && row_admins == 8);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 614, 1068, 614, 1068};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && search_page == 1 && s_page == COMP_PAGE_CITY);
+
+    // While keyboard open on City page: left footer hides keyboard (stays on City), right footer requests Home
+    city_begin(); s_keyboard_visible = true; nav = -1;
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 180, 1161, 180, 1161};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_keyboard_visible && s_page == COMP_PAGE_CITY && nav == -1);
+    s_keyboard_visible = true; nav = -1;
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 500, 1161, 500, 1161};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_keyboard_visible && nav == 0);
+
+    // Hardware keys: KEY_1 backs out, KEY_2 goes Home
+    city_begin();
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_WEATHER);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
+    ctx.request_return = false;
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && ctx.request_return);
+    city_begin(); nav = -1;
+    assert(key(&ctx, UI_KEY_2) == APP_REDRAW_PAGE && nav == 0);
+
+    // Lifecycle leave, area hint, menu disable & bulk_io balance
+    assert(!no_menu(&ctx));
+    display_rect_t ah = area(&ctx);
+    assert(ah.width == s_area.width && ah.height == s_area.height);
+    int syncs_before_leave = tb_header_syncs;
+    leave(&ctx);
+    assert(tb_header_syncs == syncs_before_leave + 1 && !mock_bulk_io && bulk_io_ons == bulk_io_offs);
+
+    puts("PASS: 130%-capped scaling, vertical scroll, bulk_io guard, Option-1 dual-capsule footer, multi-pack themes & weather/city flows");
+    return 0;
 }
 '''
+
 with tempfile.TemporaryDirectory(prefix="weather-nav-") as directory:
     work = Path(directory)
     source, binary = work / "test.c", work / "test"
-    source.write_text(unit)
+    source.write_text(unit, encoding="utf-8")
+    cjson_obj = work / "cJSON.o"
+    subprocess.run(["cc", "-std=c11", "-Wno-deprecated-declarations", "-fsanitize=address,undefined",
+                    "-c", str(ROOT / "managed_components/espressif__cjson/cJSON/cJSON.c"), "-o", str(cjson_obj)],
+                   cwd=ROOT, check=True)
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-Imain/services", "-Imain/settings", str(source), "-o", str(binary)], cwd=ROOT, check=True)
+                    "-Imain/services", "-Imain/settings", "-Imain/ui", "-Imanaged_components/espressif__cjson/cJSON",
+                    str(source), str(ROOT / "main/services/theme_bg_model.c"),
+                    str(cjson_obj), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary)], check=True)

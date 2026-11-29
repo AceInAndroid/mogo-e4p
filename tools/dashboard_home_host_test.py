@@ -73,8 +73,11 @@ static bool library_city;
 #include "home_components.h"
 #include "reading_journal_model.h"
 static reading_streak_view_t s_streak,streak_view;
+static bool show_streak=true;
+static int streak_queries;
+bool app_home_streak_visible(void){return show_streak;}
 reading_streak_view_t reading_journal_streak_view(const reading_journal_model_t *model,const reading_journal_date_t *today){
-    (void)model;(void)today;return streak_view;
+    (void)model;(void)today;++streak_queries;return streak_view;
 }
 static app_home_widget_t slots[2]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY};
 app_home_widget_t app_home_component_at(unsigned slot){assert(slot<2);return slots[slot];}
@@ -202,6 +205,15 @@ static int epd_rotated_display_height(void){return 1216;}
 
 static bool app_weather_request_stub(app_weather_request_t request,const char *query){(void)query;assert(request==APP_WEATHER_FETCH);++weather_requests;return true;}
 #define app_weather_request app_weather_request_stub
+#define UI_HEADER_BG_ACTIVE_HEIGHT 200
+#define UI_HEADER_BG_FADE_HOME_PX 80
+typedef struct {bool has_circle;int circle_cx,circle_cy,circle_r;unsigned rect_count;EpdRect rects[8];} ui_header_bg_protect_t;
+static bool header_bg_active_flag,header_bg_poll_flag;
+static int header_bg_apply_calls;
+static bool ui_header_bg_active(void){return header_bg_active_flag;}
+static bool ui_header_bg_poll(void){bool v=header_bg_poll_flag;header_bg_poll_flag=false;return v;}
+static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const ui_header_bg_protect_t *protect,int bottom_y,int fade_px){(void)fb;(void)area;(void)protect;(void)bottom_y;(void)fade_px;++header_bg_apply_calls;}
+static unsigned ui_reading_streak_spine_rects(const reading_streak_view_t *view,EpdRect rects[READING_STREAK_DAYS]){(void)view;memset(rects,0,sizeof(EpdRect)*READING_STREAK_DAYS);return READING_STREAK_DAYS;}
 '''
 unit += "\n" + function("valid_region", ROOT / "main/ui/ui_weather.c")
 unit += "\n" + function("refresh_button", ROOT / "main/ui/ui_weather.c")
@@ -211,7 +223,7 @@ unit += "\n" + function("ui_contrast_gray", ROOT / "main/ui/ui_kit.c")
 unit += "\n" + function("ui_inset_rect", ROOT / "main/ui/ui_kit.c")
 unit += doubles() + ui_doubles()
 for name in ("home_cover_generation_begin", "mini_frame", "mini_cancel", "home_region", "reading_cover_rect", "continue_card_rect", "continue_card_hit_rect", "continue_card_pressed",
-             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "redraw_widgets", "mini_select", "mini_presented", "render_root", "render", "present", "on_tick",
+             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "on_tick",
              "hit", "control", "horizontal_zone", "on_gesture", "main_page_visible"):
     unit += "\n" + function(name, HOME)
 unit += r'''
@@ -429,6 +441,12 @@ int main(void){
     present(&ctx,APP_REDRAW_AREA);assert(s_widget_dirty==1&&!s_streak_pending);
     assert(on_tick(&ctx)==APP_REDRAW_AREA&&s_area.y==168&&s_area.height==472);
     memcpy(before,framebuffer,sizeof(before));present(&ctx,APP_REDRAW_AREA);isolated(home_region(0));
+    show_streak=false;render(&ctx,ctx.fb);assert(framebuffer[117*684+36]==255&&framebuffer[18*684+24]==0);
+    int queries=streak_queries;streak_view.days=6;journal_changed=true;s_streak_pending=true;
+    assert(on_tick(&ctx)==APP_REDRAW_AREA&&s_area.y==168&&!s_streak_pending&&streak_queries==queries);
+    present(&ctx,APP_REDRAW_AREA);assert(on_tick(&ctx)==APP_REDRAW_NONE);
+    show_streak=true;assert(on_tick(&ctx)==APP_REDRAW_AREA&&s_area.y==62);present(&ctx,APP_REDRAW_AREA);
+    assert(framebuffer[117*684+36]==6);
     slots[0]=APP_HOME_WIDGET_READING;
     s_cover_next=0;s_current.cover=NULL;wait_cover=true;assert(on_tick(&ctx)==APP_REDRAW_NONE&&s_cover_next==0);
     wait_cover=false;assert(on_tick(&ctx)==APP_REDRAW_AREA&&cover_calls==2&&s_area.y==168&&s_area.height==472);

@@ -24,8 +24,8 @@ Home first paints its RAM deck or a placeholder. Automatic refresh waits for a c
 随机批次和各模式的当前选择在同一次运行的切页、阅读返回和模式切换之间保留；源更新只替换失效项、补齐空位及更新元数据。重启后重新抽取，不把随机批次写入NVS。组件布局和模式使用现有 `read_pico/home_regions` 一次事务保存，并随设置备份恢复。
 Keep the random batch and focus across navigation, reading returns and mode switches during one run. Reconcile source changes in place, replacing only missing members. Reboot resamples without persisting a batch. Layout and mode share one atomic `read_pico/home_regions` transaction and participate in settings backups.
 
-旧布局继续使用原来的 `0x1?` 两位编码。含迷你书库或最近模式时用v2编码：最高位置位；bits0–2和3–5是上下组件；bit6为最近模式。同类非空组件不重复，留白可重复。仅接受规范的42个字节值；旧备份仍能恢复，当前备份版本v39及尾块长度不变。新迷你布局不保证被旧固件识别。
-Legacy layouts keep their two-bit `0x1?` encoding. V2 sets bit7, uses bits0–2/3–5 for the slots and bit6 for recent mode. Only 42 canonical values are accepted, with unique nonempty widgets. Legacy backups remain readable, retaining v39 and existing tail lengths. Older firmware may not recognize a mini-library layout.
+旧布局继续使用原来的 `0x1?` 两位编码。含迷你书库或最近模式时用v2编码：最高位置位；bits0–2和3–5是上下组件；bit6为最近模式。同类非空组件不重复，留白可重复。题头打卡显示时保留全部42种原编码；隐藏时另用 `0x40 + 模式×25 + 下槽×5 + 上槽`（随机=0，最近=1），同样只接受21种合法槽位组合×2种模式。旧布局均恢复为显示；不增加 NVS 键或备份尾块长度。早期固件不识别隐藏编码，需降级时先开启题头再备份。
+Legacy layouts keep their two-bit `0x1?` encoding. V2 sets bit7, uses bits0–2/3–5 for the slots and bit6 for recent mode. All 42 existing values show the streak. Hidden layouts use a separate range: `0x40 + mode*25 + bottom*5 + top` (random=0, recent=1), with the same unique nonempty widgets. This adds no key or backup bytes. Enable the streak before backing up for a downgrade to firmware without the hidden encoding.
 
 ## 绘制与资源 / Drawing and resources
 

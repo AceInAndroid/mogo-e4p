@@ -9,6 +9,7 @@
 #include "boot_state.h"
 #include "time_service.h"
 #include "weather_service.h"
+#include "theme_bg_service.h"
 #include "storage_jobs.h"
 #include "ota_online.h"
 #include "ota_auto.h"
@@ -64,6 +65,7 @@ bool app_lifecycle_pause_for_lock(void) {
     app_weather_cancel_join();
     pico_ota_auto_cancel();
     app_time_service_cancel();
+    if (!theme_bg_quiesce(2000)) return false;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (!cloudzao_quiesce(2000)) return false;
 #endif

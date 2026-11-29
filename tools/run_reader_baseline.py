@@ -37,6 +37,7 @@ SUITES = {
     "dictionary": ["bash", "tools/run_dictionary_host_tests.sh"],
     "flash_fast": [sys.executable, "tools/flash_fast_host_test.py"],
     "weather": [sys.executable, "tools/weather_host_test.py"],
+    "theme_bg": [sys.executable, "tools/theme_bg_host_test.py"],
     "journal": [sys.executable, "tools/reading_journal_host_test.py"],
     "journal_reader": [sys.executable, "tools/reading_journal_reader_host_test.py"],
     "mini_library": [sys.executable, "tools/mini_library_host_test.py"],

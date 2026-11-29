@@ -35,6 +35,22 @@ const char *calendar_term(int year,int month,int which,int *day) {
     if(day)*day=calendar_term_days[year-2000][i];
     return calendar_terms[i];
 }
+int calendar_solar_term_for_date(int year,int month,int day) {
+    if(year<2000||year>2099||month<1||month>12||day<1||day>days_in_month(year,month))return -1;
+    int first=(month-1)*2;
+    int day0=calendar_term_days[year-2000][first];
+    int day1=calendar_term_days[year-2000][first+1];
+    // calendar_terms 从一月小寒(0)起排；转换为立春(0)..大寒(23)的季节顺序。
+    // calendar_terms starts at Xiaohan (0); convert to seasonal order Lichun (0)..Dahan (23).
+    int raw=day>=day1?first+1:day>=day0?first:(first+23)%24;
+    return (raw+22)%24;
+}
+int calendar_solar_term_from_utc(int64_t ms) {
+    if(ms<INT64_C(1704067200000)||ms>=INT64_C(4102416000000))return -1;
+    time_t civil=(time_t)(ms/1000+8*3600);struct tm tm={0};
+    if(!gmtime_r(&civil,&tm))return -1;
+    return calendar_solar_term_for_date(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday);
+}
 static const char *expand_tokens(const char *const *vocab,const uint16_t *offsets,
                                  const uint8_t *tokens,unsigned index,char *dst,size_t cap) {
     size_t used=0;
