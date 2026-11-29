@@ -94,7 +94,13 @@ static void ui_notepad_line(uint8_t *fb,int r,bool selecting,bool selected,bool 
     assert(r==9&&!strcmp(author,"Test")&&pct==100);++test_notepad_draws;
 }
 static bool s_cover_batch_present_pending,s_reader_tools_toggle,s_reader_footer_strong,s_reader_stable_frame;
-static bool s_shelf_selecting;
+static bool s_shelf_selecting, test_header_background;
+static unsigned test_header_applies;
+static EpdRect test_header_area;
+static bool ui_header_bg_active(void){return test_header_background;}
+static void ui_header_bg_apply(uint8_t *fb,EpdRect area,const void *protect){
+ assert(fb && !protect);test_header_area=area;++test_header_applies;
+}
 static EpdRect shelf_header_action_rect(int);
 static EpdRect shelf_manage_rect(void){return shelf_header_action_rect(0);}
 static EpdRect shelf_import_rect(void){return shelf_header_action_rect(1);}
@@ -292,6 +298,14 @@ int main(void){
    assert(trace_wave[trace_count-1]==E0470_FOLLOW_WAVEFORM&&!memcmp(&pushed_area,&button,sizeof(button)));
    assert(!s_shelf_feedback_pending&&!s_du_count&&test_body_draws==body_before);
  }
+ test_header_background=true;
+ for(int selecting=0;selecting<2;++selecting){
+   s_shelf_selecting=selecting;EpdRect button=shelf_import_rect();
+   assert(paint_control(&ctx,button)==APP_REDRAW_AREA);
+   assert(present(&ctx,APP_REDRAW_AREA)&&route==DIFF&&pushed_mode==(selecting?MODE_DU:MODE_GL16));
+   assert(test_header_applies==1&&!memcmp(&test_header_area,&button,sizeof(button)));
+ }
+ test_header_background=s_shelf_selecting=false;
  test_style=0;
  for(int repeat=0;repeat<80;++repeat){
    int row=repeat%9;EpdRect original=row_rect(row);s_pressed_control=repeat%2?row:-1;

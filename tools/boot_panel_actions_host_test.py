@@ -100,7 +100,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix='mogo-boot-panel-') as directory:
     work = Path(directory)
     (work/'freertos').mkdir()
-    (work/'esp_attr.h').write_text('#define RTC_NOINIT_ATTR\n')
+    (work/'esp_attr.h').write_text('#define RTC_NOINIT_ATTR\n#define IRAM_ATTR\n')
     (work/'esp_timer.h').write_text('#include <stdint.h>\nint64_t esp_timer_get_time(void);\n')
     (work/'freertos/FreeRTOS.h').write_text('typedef int portMUX_TYPE;\n#define portMUX_INITIALIZER_UNLOCKED 0\n#define portENTER_CRITICAL(p) ((void)(p))\n#define portEXIT_CRITICAL(p) ((void)(p))\n')
     (work/'freertos/task.h').write_text('')
