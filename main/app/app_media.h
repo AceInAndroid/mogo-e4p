@@ -10,6 +10,8 @@
 bool app_media_initial_mounted(void);
 /// 重试已保存字体，allow_probe 由主循环根据失效锁存决定；不绘制或呈现。
 /// Retry the saved face with probing permitted by the loop's invalidation latch; never paint or present.
+/// 返回 true 表示活动字体已变，旧字体的下一页预绘已失效。
+/// True means the active face changed and next-page prefetch from the previous face is invalid.
 bool app_media_retry_font(bool allow_probe);
 /// mounted 与 invalidated 由主循环持有，服务只在本次同步调用内借用；重挂节流归本模块。
 /// The loop owns mounted and invalidated, borrowed only during this call; this module owns remount throttling.

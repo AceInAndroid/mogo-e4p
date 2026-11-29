@@ -50,6 +50,7 @@ int ttf_font_open(const char *path) {
     return open_failed ? -1 : ESP_OK;
 }
 int ttf_font_open_builtin(void) { event('B'); builtin = font_ready = true; return ESP_OK; }
+void reader_prefetch_invalidate(void) { event('X'); }
 void ui_avatar_invalidate(void) { event('A'); }
 bool home_library_quiesce(unsigned timeout){assert(timeout==0);return true;}
 bool book_cover_jobs_quiesce(unsigned timeout_ms) { assert(timeout_ms == 0); event('Q'); return quiesce_ok; }
@@ -143,7 +144,7 @@ int main(void) {
     saved_builtin = false; open_failed = true;
     assert(!app_media_retry_font(true)); expect("IF");
     open_failed = false;
-    assert(app_media_retry_font(true)); expect("IF");
+    assert(app_media_retry_font(true)); expect("IFX");
     assert(!app_media_retry_font(true)); expect("I");
     // 固定种子驱动混合介质、USB、字体失败与页面回调，供旧新服务对比事件轨迹。
     // Seed mixed media, USB, font failures and page callbacks for old/new event-trace comparison.

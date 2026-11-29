@@ -16,6 +16,7 @@
 #include "theme_bg_service.h"
 #include "book/book_cover_jobs.h"
 #include "book/book_lock_collage.h"
+#include "book/reader_prefetch.h"
 #include "storage_jobs.h"
 #include "lock_style_images.h"
 #include "usb_storage.h"
@@ -38,7 +39,11 @@ bool app_media_retry_font(bool allow_probe) {
         if (allow_probe && err == ESP_ERR_INVALID_STATE) board_sd_start_probe();
         return false;
     }
-    return app_font_retry_active();
+    if (!app_font_retry_active()) return false;
+    // 此时推屏已交还预绘；重画前让旧字体的已绘行和整页同时失效，保留帧缓冲。
+    // Presentation has joined prefetch. Drop both partial and complete old-face pages before repaint, keeping the buffer.
+    reader_prefetch_invalidate();
+    return true;
 }
 
 // 先停文件使用者，再换字体；重挂只发生在失效后卡已回位、句柄都已放开时。

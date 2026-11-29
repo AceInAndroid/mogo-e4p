@@ -82,6 +82,7 @@ void app_device_settings_request_memory(bool return_to_origin) {
 bool reader_prefetch_trim(void) { return true; }
 void reader_prefetch_lock(void) {}
 void reader_prefetch_discard(void) {}
+void reader_prefetch_invalidate(void) {}
 void reader_prefetch_unlock(void) {}
 size_t ttf_font_cache_clear_all(void) { return 0; }
 size_t ui_font_cache_clear(void) { return 0; }

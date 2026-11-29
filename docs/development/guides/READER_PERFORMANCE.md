@@ -99,6 +99,9 @@ Page observation allocates nothing, performs no storage IO and retains no text b
 `prefetch` 编译完整的预绘模块，使用真实线程和受控行边界验证推屏期间借用、停止交还、部分页续画、代次失效、内存/任务创建失败及重复释放。页面负责输入优先级和插图排除；预绘模块在 `end` 返回前借用稳定的字体、章节与布局，调用方随后才能替换资源。
 `prefetch` compiles the complete prefetch module with real threads and controlled row boundaries, checking presentation-time borrowing, stop/handoff, partial-page continuation, generation invalidation, allocation/task failures and repeated release. The page owns input priority and illustration exclusions; fonts, chapter and layout remain stable until `end` returns, before callers replace resources.
 
+主循环重试 TF 字体时，只有活动字体实际改变才作废下一页预绘（含已画的行和已完成的整页），并复用原帧缓冲从头绘制。重试未换字体时照常续画或直接取用整页；这个规则与背景和翻页效果无关。
+When the UI retries a card font, an actual face change invalidates both partially drawn rows and completed next-page frames. The next draw starts over in the existing buffer. Retries that keep the face preserve both kinds of work, regardless of background or turn effect.
+
 横屏普通翻页仍与下一页预绘重叠；不会为水波纹额外生成扫描帧。`reader_feedback` 和 `present` 核对横屏正文/插图输出及回竖屏效果恢复，宿主不测实际连翻时延或光学效果。
 Ordinary landscape turns still overlap next-page prerendering and generate no additional ripple scan frames. `reader_feedback` and `present` check landscape text/image output and restored portrait effects, not hardware latency or optical quality.
 

@@ -49,7 +49,7 @@ static struct {bool active;} s_dictionary_selection;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;static const char *s_text="text";
 static bool s_toolbar,s_clear_confirm,s_landscape_notice_open;
 static uint32_t generation=1;
-static unsigned work,allocs;static bool fail_alloc,fail_draw,wallpaper,images;
+static unsigned face,requested_face,work,allocs;static bool fail_alloc,fail_draw,wallpaper,images;
 static size_t free_space=4u*1024u*1024u;
 static size_t fb_bytes(void){return 128;}
 static size_t book_layout_page_count(void){return 500;}
@@ -75,12 +75,20 @@ static int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect area,int px,bo
  if(gate_rows)--row_permits;
  pthread_mutex_unlock(&row_lock);
  cursor->generation=generation;cursor->page=page;cursor->started=true;
- assert(cursor->offset<36);fb[cursor->offset]=(uint8_t)(page+cursor->offset);++cursor->offset;++work;
+ assert(cursor->offset<36);fb[cursor->offset]=(uint8_t)(page+cursor->offset+face);++cursor->offset;++work;
  return cursor->offset==36;
 }
 static int s_px=48;
 '''
 unit += (root/'main/book/reader_prefetch.c').read_text() + '\n'
+unit+=r'''
+typedef struct { bool mounted; } board_sd_info_t;
+enum { ESP_ERR_NOT_FINISHED=1, ESP_ERR_INVALID_STATE=2 };
+static esp_err_t board_sd_get_info(board_sd_info_t *info){info->mounted=true;return 0;}
+static void board_sd_start_probe(void){assert(0);}
+static bool app_font_retry_active(void){bool changed=face!=requested_face;face=requested_face;return changed;}
+'''
+unit+=function('app_media_retry_font',root/'main/app/app_media.c')+'\n'
 for name in ['lock_draw','unlock_draw','invalidate_prep','kick_prep','reader_prefetch_idle']:
  unit+=function(name,book)+'\n'
 assert 'reader_prefetch_end(prep);' in function('present',book)
@@ -89,6 +97,27 @@ unit+=r'''
 static void destroy_worker(void){if(s_prep_task){vTaskDelete(s_prep_task);s_prep_task=NULL;}if(s_prep_done){vSemaphoreDelete(s_prep_done);s_prep_done=NULL;}if(s_draw_lock){vSemaphoreDelete(s_draw_lock);s_draw_lock=NULL;}}
 static void wait_row(unsigned count){pthread_mutex_lock(&row_lock);while(row_entries<count)pthread_cond_wait(&row_cond,&row_lock);pthread_mutex_unlock(&row_lock);}
 static void *end_presentation(void *unused){(void)unused;reader_prefetch_end(true);return NULL;}
+// 用每行像素区分当前字体；分别从半成品和完整帧触发真实的介质重试入口。
+// Mark each row with its face and exercise media retry on both partial and completed frames.
+static void check_face_retry(bool complete){
+ const size_t page=s_page+1;
+ fail_task=true; wallpaper=true;
+ assert(!kick_prep()); reader_prefetch_work_idle(page);
+ assert(s_prep_cursor.started&&!reader_prefetch_frame(page));
+ if(complete)assert(reader_prefetch_resume(page));
+ unsigned rows=work; uint8_t *buffer=s_next_fb;
+ assert(!app_media_retry_font(false));
+ assert(complete ? reader_prefetch_frame(page)==buffer : s_prep_cursor.offset>0);
+ requested_face+=40;
+ assert(app_media_retry_font(false));
+ assert(!reader_prefetch_frame(page)&&!reader_prefetch_resume(page));
+ reader_prefetch_work_idle(page);assert(work==rows);
+ assert(!kick_prep()); reader_prefetch_work_idle(page);assert(reader_prefetch_resume(page));
+ assert(work==rows+36&&reader_prefetch_frame(page)==buffer);
+ for(unsigned row=0;row<36;++row)assert(buffer[row]==(uint8_t)(page+row+face));
+ assert(!app_media_retry_font(false)&&reader_prefetch_frame(page)==buffer);
+ invalidate_prep();fail_task=false;wallpaper=false;
+}
 int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  free_space=BOOK_PREP_RESERVE;assert(!kick_prep()&&!s_next_fb&&!s_prep_task);
  free_space=4u*1024u*1024u;fail_alloc=true;assert(!kick_prep()&&!s_next_fb);fail_alloc=false;
@@ -119,7 +148,9 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  unsigned old=work;ctx.consumed=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.consumed=false;
  touch.touched=true;reader_prefetch_idle(&ctx);assert(work==old);touch.touched=false;
  ctx.request_app=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.request_app=false;
- destroy_worker();invalidate_prep();fail_task=true;assert(!kick_prep());fail_task=false;
+ destroy_worker();invalidate_prep();
+ check_face_retry(false);check_face_retry(true);
+ fail_task=true;assert(!kick_prep());fail_task=false;
  old=work;reader_prefetch_idle(&ctx);assert(work>old&&work<=old+8&&s_next_page==-1);
  ++generation;assert(!reader_prefetch_resume(s_prep_page));invalidate_prep();
  fail_task=true;assert(!kick_prep());fail_task=false;fail_draw=true;reader_prefetch_idle(&ctx);assert(s_prep_page==-1&&s_next_page==-1);fail_draw=false;
