@@ -3,26 +3,19 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.2.3 · 2026-11-29
 
-- 修复阅读字体从 TF 卡恢复后，翻页时同一页上下两部分偶尔粗细不一致的问题。/ Fix mixed-looking text weight within a page turn when the reading font becomes available on the TF card again.
-
-- EPUB 图片脚注不再把段落拆开：多看等格式的脚注图标显示为可点的行内标记，点按展开对应注释；普通插图不变。/ EPUB footnote icons now appear as tappable inline markers instead of breaking up paragraphs; ordinary illustrations are unchanged.
-
-- 首页、书架、文件与设置四个主界面新增顶部「主题背景」多系列支持（含默认二十四节气与云端自定义系列），并全面改版「首页组件」与「主题背景」设置页：支持在线同步云端目录及按系列或单张下载 684×200 灰度背景图至 TF 卡，提供节气日历自动轮转、按日轮换、固定单张与关闭四种模式；首页采用 80px 底缘余弦缓出（天气居上槽时收敛至 168px），其余主页面施加 20px 底缘柔边，复用 E0470 浅灰层次补偿曲线、4×4 有序抖动与 6px 紧缩前景护边；设置页跟随系统字号并封顶 130%、支持固定顶栏/双胶囊底栏间纵向滚动及实时顶部预览，并避免同步目录时的并发刷屏欠载。/ Add multi-pack "Theme Background" headers (default 24 Solar Terms plus cloud custom series) across Home, Shelf, Files and Settings, along with redesigned Home Components and Theme Background settings: sync cloud catalogs and download 684x200 grayscale PNGs per pack or item to the TF card, with offline solar-term rotation, daily rotation, fixed artwork or Off; composite with E0470 light-gray tone calibration, 4x4 Bayer dithering, a 6px foreground halo and runtime bottom fades (Home 80px fade, clamped to 168px when Weather occupies slot 0; 20px soft edge on other pages); redesigned settings cap system font scaling at 130% with vertical scrolling, dual-capsule footer, live preview and scan-safe catalog sync.
-
-- 首页「连续阅读」可在设置的组件库独立显示或隐藏，不占上下组件位，隐藏不影响阅读统计。/ Toggle the Home reading streak independently in the widget library; neither slot nor reading history is affected.
-
-- 修复全擦后未进书架就无法保存新阅读手账或导出配置的问题。机内阅读数据不可用时，备份不再误提示检查 TF 卡空间。/ After a chip erase, new journal entries and configuration backups no longer require opening the shelf first. Unavailable internal reading data is no longer reported as a TF space problem.
-
-- 阅读水波纹翻页提速：正文和栏位准备好后再上电，每拍不再重复写控制扩展器；保留原有 44 拍和灰阶波形。/ Reader ripple turns prepare text and bars before power-up and skip redundant expander writes on each tick. The 44 ticks and grayscale waveforms are unchanged.
+- 长按首页上、下任一组件进入组件库，即可设置主题背景。首页、书架、文件与设置页支持按日轮换或固定背景；首页的连续阅读组件也可独立隐藏。/ Long-press either Home widget to choose a theme background. Home, Shelf, Files and Settings support rotating or fixed backgrounds; the Home reading streak can be hidden independently.
+- 支持阅读无 DRM 的 AZW3 书籍。/ Read DRM-free AZW3 books.
+- 在目录选择阅读进度百分比，可直接跳到正文对应位置。/ Choose a percentage in the table of contents to jump to that point in the book.
+- 新增默认关闭的系统日志调试功能，可在「设置 → 电源管理 → 日志调试」开启，或通过 Wi-Fi 传书页下载已记录的日志。/ Turn on system logging under Settings → Power → Log Debugging, then download recorded logs from the Wi-Fi transfer page. Logging is off by default.
+- 阅读按键控制改版：中、左、右、上键均可独立设置单击、双击和长按，原有绑定保留；新增「上一章」「下一章」动作。/ Configure single, double and long presses separately for the middle, left, right and up keys. Existing bindings are preserved, and previous/next chapter are now available actions.
+- 加快跨章翻页和水波纹翻页，缩短从阅读页锁屏的等待时间。/ Speed up cross-chapter and ripple page turns, and shorten the wait when locking from the reader.
+- 通过快捷栏或按键开关前光时渐亮、渐暗；手动调节亮度与色温仍即时响应。/ The frontlight fades in or out when toggled from the quick panel or a key. Brightness and color-temperature adjustments remain immediate.
+- 修复 TF 卡字体恢复后同页字重不一、EPUB 图片脚注打断段落，以及整片擦除后未进书架就无法保存手账或导出配置的问题。/ Fix inconsistent text weight after TF font recovery, keep EPUB image footnotes inline and tappable, and allow saving journals or exporting settings before opening the shelf after a full erase.
 
 ## v1.2.2 · 2026-11-27
 
-- 阅读「按键控制」可按中、左、右、上键分别设置单击、双击和长按；原有绑定保留，新增手势默认不操作。半屏双列面板可直接选「上一章」「下一章」，在正文中按键换章。/ Reader Key Controls now offers independent single, double and hold actions on Middle, Left, Right and Up. Existing bindings stay intact; new gestures start unassigned. The half-height, two-column picker adds Previous and Next Chapter for use in the body.
-- 从快捷栏或按键开关前光，改为与解锁、锁屏相同的渐亮、渐暗；调节亮度和色温仍即时响应。/ Quick-panel and key toggles use the same fades as unlock and lock. Brightness and color temperature sliders still respond immediately.
-
-- 「设置 → 电源管理 → 日志调试」新增默认关闭的「系统日志」开关与二次确认清空入口：开启后自动将异常重启/崩溃现场、欠载降频、面板供电与字体扫描/切换诊断滚动记录到 TF 卡 `/logs/sys.log(.1)`（总上限 8 MB），并支持在 Wi-Fi 传书网页的「系统日志」页签一键合并下载。/ Add an opt-in "System log" toggle and two-tap clear control under Settings → Power → Log Debug (default off): when enabled, captures unexpected reboots/panics, clock fallbacks, panel power faults and font scan/switch diagnostics into rolling TF files `/logs/sys.log(.1)` (8 MB cap), downloadable from the new "System log" tab in Wi-Fi Transfer.
 - 阅读页横屏提示改为带「确认」按钮与「今后不再提示」选项的居中弹框；未勾选时每次横屏仍会提示，勾选确认后不再重复提示（随 v53 配置备份保存）。/ Replace the transient landscape reading notice with a centered confirmation dialog and an optional "Don't show again" toggle (persisted in v53 backups); leaving it unchecked prompts on each portrait-to-landscape switch.
 - 阅读按键控制新增「音量键反向」开关：默认上键上一页、下键下一页，开启反向后上键下一页、下键上一页（随 v53 配置备份保存）。/ Add a "Reverse volume keys" toggle in reader Key Settings to swap Volume Up/Down between previous and next page (persisted in v53 backups).
 - 阅读底部工具栏上方新增悬浮快捷章节跳转栏，可直接点按「上一章 / 下一章」并在中央查看当前章节标题，横竖屏自适应。/ Add a floating quick chapter-jump bar above the reader toolbar with direct Previous/Next chapter buttons and the current chapter title in both portrait and landscape.
