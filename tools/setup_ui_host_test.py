@@ -11,9 +11,16 @@ rows=[json.loads('['+line[1:-2]+']') for line in (root/'main/ui/locale_catalog.i
 keys=[r[0] for r in rows]
 assert keys==sorted(set(keys))
 formats=re.compile(r'%(?:%|[-+ #0]*\d*(?:\.\d+)?(?:hh|ll|[lhzjtL])?[diuoxXfFeEgGaAcsp])')
+# 数字后的百分号可直接接英文单词（如 “20% and”），不是 printf 的空格标志和 %a。
+# An English word after a literal percentage (e.g. “20% and”) is not a space-flagged %a conversion.
+def signature(text):
+    return formats.findall(re.sub(r'(?<=\d)%(?= [A-Za-z]{2,}\b)', '', text))
+
+assert signature('20% and retry: %d') == ['%d']
+assert signature('% a / %02d / %%') == ['% a', '%02d', '%%']
 chars=set('简体中文繁體中文English霞鹜新晰黑霞鶩新晰黑')
 for key,tw,en in rows:
-    assert formats.findall(key)==formats.findall(tw)==formats.findall(en),key
+    assert signature(key)==signature(tw)==signature(en),key
     for value in (key,tw,en):chars.update(value)
 # 核对交付的字库，不只检查生成器的输入。/ Inspect the shipped font, not just generator inputs.
 with TTFont(root/'main/assets/builtin.ttf') as font:

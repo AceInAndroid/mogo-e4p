@@ -3,13 +3,11 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
-
-- 重设计长按电源键弹出的「电源选项」页面：改为带图标与副说明的纵向「关机」「重启」卡片及底部「取消」胶囊，并加入按压即时局部反黑、滑出/中断复原以及松手后「正在关机… / 正在重启…」执行确认反馈。/ Redesign the long-press Power options screen with vertical Shutdown/Restart cards and a bottom Cancel pill, adding immediate local press inversion, snap-back on cancel/slip, and immediate "Powering off..." / "Restarting..." confirmation feedback before handoff.
-
-- 机内阅读存储无法挂载时，可在「保存与恢复」重新检查并长按确认重建，无需整机擦除；重建会清除机内书籍和阅读数据，不动 TF 卡、设置和屏幕标定。/ Recheck and explicitly rebuild unmountable reading storage without erasing the device; this clears internal books and reading data, not TF files, settings or calibration.
+## v1.2.4 · 2026-11-29
 
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.
+- 机内阅读存储无法挂载时，可在「保存与恢复」重新检查并长按确认重建，无需整机擦除；重建会清除机内书籍和阅读数据，不动 TF 卡、设置和屏幕标定。/ Recheck and explicitly rebuild unmountable reading storage without erasing the device; this clears internal books and reading data, not TF files, settings or calibration.
+- 重设计长按电源键弹出的「电源选项」页面：改为带图标与副说明的纵向「关机」「重启」卡片及底部「取消」胶囊，并加入按压即时局部反黑、滑出/中断复原以及松手后「正在关机… / 正在重启…」执行确认反馈。/ Redesign the long-press Power options screen with vertical Shutdown/Restart cards and a bottom Cancel pill, adding immediate local press inversion, snap-back on cancel/slip, and immediate "Powering off..." / "Restarting..." confirmation feedback before handoff.
 
 ## v1.2.3 · 2026-11-29
 
