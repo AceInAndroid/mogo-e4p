@@ -14,9 +14,9 @@ static int px, margins[4], line_spacing;
 static uint8_t stored_px, stored_margins[4], stored_line, stored_paragraph, stored_tracking, stored_indent;
 static int8_t stored_adjustment;
 static int layout_line, layout_paragraph, layout_slack, layout_tracking, layout_indent, layout_adjustment;
-static size_t span;
+static size_t span, mapped_offset;
 static bool locked, handed_back;
-static unsigned begins, ends, leads, builds, maps, writes, saves, failures;
+static unsigned begins, ends, leads, builds, maps, writes, saves, failures, fail_build_at;
 static bool statusbar, hide_images, vertical, images_visible, layout_vertical, mode_test;
 static bool book_styles, layout_styles, style_write_fails;
 
@@ -24,11 +24,11 @@ static void require_layout_access(void) { assert(locked && handed_back); }
 static void begin(void) { assert(!locked && !handed_back); locked = handed_back = true; ++begins; }
 static void end(void) { require_layout_access(); locked = handed_back = false; ++ends; }
 static void lead(void) { require_layout_access(); assert(layout_slack == margins[1]); ++leads; }
-static void persist(void) { assert(!locked && !handed_back && ends == 1 && writes); ++saves; }
+static void persist(void) { assert(!locked && !handed_back && ends == 1 && writes && span); ++saves; }
 static void write_setting(void) { assert(!locked && !handed_back && ends == 1 && builds); ++writes; }
 static bool build(void) {
     require_layout_access(); ++builds;
-    if (failures) { --failures; span = 0; return false; }
+    if (failures || builds == fail_build_at) { if (failures) --failures; span = 0; return false; }
     span = (size_t)(px * 2 + layout_tracking + layout_indent * 10 + layout_adjustment);
     if (mode_test) span += statusbar * 10 + hide_images * 20 + vertical * 30 + layout_styles * 50;
     return true;
@@ -39,7 +39,7 @@ static const reader_reflow_t reflow = {
 };
 
 size_t book_layout_page_start_offset(size_t page) { assert(!locked && !begins); return page * span; }
-size_t book_layout_page_for_offset(size_t offset) { require_layout_access(); assert(span); ++maps; return offset / span; }
+size_t book_layout_page_for_offset(size_t offset) { require_layout_access(); assert(span); ++maps; mapped_offset = offset; return offset / span; }
 void book_layout_set_spacing(unsigned line, unsigned paragraph) { require_layout_access(); layout_line = line; layout_paragraph = paragraph; }
 void book_layout_set_right_slack(int slack) { require_layout_access(); layout_slack = slack; }
 void book_layout_set_typography(int tracking) { require_layout_access(); layout_tracking = tracking; }
@@ -86,8 +86,8 @@ static void reset(void) {
     margins[2] = margins[3] = stored_margins[2] = stored_margins[3] = 0;
     stored_paragraph = layout_paragraph = 25; stored_tracking = 15; stored_indent = layout_indent = 2;
     stored_adjustment = layout_tracking = layout_adjustment = 0;
-    span = 100; locked = handed_back = false;
-    begins = ends = leads = builds = maps = writes = saves = failures = 0;
+    span = 100; mapped_offset = SIZE_MAX; locked = handed_back = false;
+    begins = ends = leads = builds = maps = writes = saves = failures = fail_build_at = 0;
     statusbar = images_visible = true;
     hide_images = vertical = layout_vertical = mode_test = false;
     book_styles = layout_styles = true; style_write_fails = false;
@@ -96,7 +96,7 @@ static void reset(void) {
 int main(void) {
     const int next[] = {18, 36, 6, 12};
     reset();
-    assert(reader_reflow_layout(&reflow, 59, next, 135, 50));
+    assert(reader_reflow_layout(&reflow, 59, next, 135, 50) == READER_REFLOW_APPLIED);
     assert(px == 59 && stored_px == 59 && !memcmp(margins, next, sizeof(next)));
     for (int i = 0; i < 4; ++i) assert(stored_margins[i] == next[i]);
     assert(position.chapter == 7 && position.page == 200 / span && maps == 1);
@@ -105,10 +105,12 @@ int main(void) {
 
     for (unsigned fail = 1; fail <= 2; ++fail) {
         reset(); failures = fail;
-        assert(!reader_reflow_layout(&reflow, 59, next, 135, 50));
+        assert(reader_reflow_layout(&reflow, 59, next, 135, 50) ==
+               (fail == 2 ? READER_REFLOW_LAYOUT_LOST : READER_REFLOW_UNCHANGED));
         assert(px == 48 && stored_px == 48 && margins[0] == 24 && margins[1] == 24 && !margins[2] && !margins[3]);
         assert(line_spacing == 130 && layout_line == 130 && layout_paragraph == 25 && layout_slack == 24);
-        assert(position.chapter == 7 && position.page == 2 && !maps && !writes && !saves);
+        assert(position.chapter == 7 && position.page == (fail == 2 ? 2 : 200 / span));
+        assert(maps == (fail == 1) && (fail == 2 || mapped_offset == 200) && !writes && !saves);
         assert(builds == 2 && leads == 2 && begins == 1 && ends == 1 && !locked && !handed_back);
         assert((span == 0) == (fail == 2));
     }
@@ -124,24 +126,28 @@ int main(void) {
         bad[i] = 97; assert(!reader_reflow_layout(&reflow, 48, bad, 130, 25));
     }
     assert(!begins && !writes && !saves);
-    reset(); assert(reader_reflow_layout(&reflow, 48, margins, 135, 50));
+    reset(); assert(reader_reflow_layout(&reflow, 48, margins, 135, 50) == READER_REFLOW_APPLIED);
     assert(margins[0] == 24 && margins[1] == 24 && writes == 7 && saves == 1);
 
-    reset(); assert(reader_reflow_typography(&reflow, 30));
+    reset(); assert(reader_reflow_typography(&reflow, 30) == READER_REFLOW_APPLIED);
     assert(stored_tracking == 30 && layout_tracking == 15 && position.page == 200 / span);
     assert(builds == 1 && maps == 1 && writes == 1 && saves == 1 && !leads && !locked);
-    reset(); assert(reader_reflow_indent(&reflow, 3, 10));
+    reset(); assert(reader_reflow_indent(&reflow, 3, 10) == READER_REFLOW_APPLIED);
     assert(stored_indent == 3 && stored_adjustment == 10 && layout_indent == 3 && layout_adjustment == 10);
     assert(position.page == 200 / span && builds == 1 && maps == 1 && writes == 2 && saves == 1 && !leads);
     for (unsigned fail = 1; fail <= 2; ++fail) {
         reset(); failures = fail;
-        assert(!reader_reflow_typography(&reflow, 30));
-        assert(stored_tracking == 15 && !layout_tracking && !writes && !saves && !maps);
-        assert(builds == 2 && ends == 1 && position.page == 2 && !locked);
+        assert(reader_reflow_typography(&reflow, 30) ==
+               (fail == 2 ? READER_REFLOW_LAYOUT_LOST : READER_REFLOW_UNCHANGED));
+        assert(stored_tracking == 15 && !layout_tracking && !writes && !saves && maps == (fail == 1));
+        assert(builds == 2 && ends == 1 && position.page == (fail == 2 ? 2 : 200 / span) && !locked);
+        assert(fail == 2 || mapped_offset == 200);
         reset(); failures = fail;
-        assert(!reader_reflow_indent(&reflow, 3, 10));
+        assert(reader_reflow_indent(&reflow, 3, 10) ==
+               (fail == 2 ? READER_REFLOW_LAYOUT_LOST : READER_REFLOW_UNCHANGED));
         assert(stored_indent == 2 && !stored_adjustment && layout_indent == 2 && !layout_adjustment);
-        assert(builds == 2 && ends == 1 && position.page == 2 && !writes && !saves && !maps && !locked);
+        assert(builds == 2 && ends == 1 && position.page == (fail == 2 ? 2 : 200 / span));
+        assert(!writes && !saves && maps == (fail == 1) && !locked && (fail == 2 || mapped_offset == 200));
     }
     reset();
     assert(!reader_reflow_typography(&reflow, -1) && !reader_reflow_typography(&reflow, 31));
@@ -156,14 +162,15 @@ int main(void) {
             images_visible = !hide_images;
             size_t offset = book_layout_page_start_offset(position.page);
             begin();
-            assert(reader_reflow_option_locked(&reflow, kind, previous, offset) == (fail == 0));
+            assert(reader_reflow_option_locked(&reflow, kind, previous, offset) ==
+                   (fail == 2 ? READER_REFLOW_LAYOUT_LOST : fail ? READER_REFLOW_UNCHANGED : READER_REFLOW_APPLIED));
             assert(locked && handed_back && !ends && !saves);
             assert(writes == (fail ? 2u : 1u) && builds == writes && leads == builds);
             bool value = kind == 0 ? statusbar : kind == 1 ? hide_images : vertical;
             assert(value == (fail ? previous : !previous));
             assert(images_visible == !hide_images && layout_vertical == vertical);
-            assert(position.chapter == 7 && position.page == (fail ? 2 : offset / span));
-            assert(maps == (fail ? 0u : 1u) && (span == 0) == (fail == 2));
+            assert(position.chapter == 7 && position.page == (fail == 2 ? 2 : offset / span));
+            assert(maps == (fail == 2 ? 0u : 1u) && (fail == 2 || mapped_offset == offset) && (span == 0) == (fail == 2));
             end();
         }
     for (int previous = 0; previous < 2; ++previous) for (unsigned fail = 0; fail <= 2; ++fail) {
@@ -172,20 +179,41 @@ int main(void) {
         failures = fail;
         size_t offset = book_layout_page_start_offset(position.page);
         begin();
-        assert(reader_reflow_option_locked(&reflow, 3, previous, offset) == !fail);
+        assert(reader_reflow_option_locked(&reflow, 3, previous, offset) ==
+               (fail == 2 ? READER_REFLOW_LAYOUT_LOST : fail ? READER_REFLOW_UNCHANGED : READER_REFLOW_APPLIED));
         assert(book_styles == (fail ? previous : !previous) && layout_styles == book_styles);
         assert(writes == (fail ? 0u : 1u) && builds == (fail ? 2u : 1u));
-        assert(position.page == (fail ? 2u : offset / span));
+        assert(position.page == (fail == 2 ? 2u : offset / span));
         assert((span == 0) == (fail == 2));
         end();
         reset(); mode_test = style_write_fails = true;
         book_styles = layout_styles = previous;
         offset = book_layout_page_start_offset(position.page);
         begin();
-        assert(!reader_reflow_option_locked(&reflow, 3, previous, offset));
+        assert(reader_reflow_option_locked(&reflow, 3, previous, offset) == READER_REFLOW_UNCHANGED);
         assert(book_styles == previous && layout_styles == previous && builds == 2 && writes == 1);
-        assert(position.page == 2 && !maps);
+        assert(position.page == offset / span && maps == 1 && mapped_offset == offset);
         end();
+    }
+    for (int previous = 0; previous < 2; ++previous) {
+        reset(); mode_test = style_write_fails = true; fail_build_at = 2;
+        book_styles = layout_styles = previous;
+        begin();
+        assert(reader_reflow_option_locked(&reflow, 3, previous, 200) == READER_REFLOW_LAYOUT_LOST);
+        assert(book_styles == previous && layout_styles == previous && builds == 2 && writes == 1);
+        assert(!span && !maps && !saves && position.page == 2 && locked && handed_back);
+        end();
+    }
+    // 单独调整字号、四边距、行距和段距，也覆盖单失败与双失败。/ Cover size, each margin and spacing independently on one or two failures.
+    for (unsigned setting = 0; setting < 7; ++setting) for (unsigned fail = 1; fail <= 2; ++fail) {
+        reset(); failures = fail;
+        int trial_margins[4]; memcpy(trial_margins, margins, sizeof(trial_margins));
+        if (setting >= 1 && setting <= 4) trial_margins[setting - 1] += 6;
+        assert(reader_reflow_layout(&reflow, setting == 0 ? 59 : px, trial_margins,
+                                    setting == 5 ? 135 : 130, setting == 6 ? 50 : 25) ==
+               (fail == 2 ? READER_REFLOW_LAYOUT_LOST : READER_REFLOW_UNCHANGED));
+        assert(!locked && !handed_back && !writes && !saves && builds == 2 && maps == (fail == 1));
+        assert(position.page == (fail == 2 ? 2 : 200 / span) && (fail == 2 || mapped_offset == 200));
     }
     puts("PASS: real setting/mode reflow, handoff/lock boundaries, anchored commits, failed restore and persistence");
 }

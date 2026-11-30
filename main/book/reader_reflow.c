@@ -10,21 +10,21 @@
 #include "book_layout.h"
 #include "settings.h"
 
-bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
+reader_reflow_result_t reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
                           const int next_margins[READER_REFLOW_MARGINS],
                           uint8_t next_line, uint8_t next_paragraph) {
     if (next_px < BOOK_READER_PX_MIN || next_px > BOOK_READER_PX_MAX ||
         next_line < 110 || next_line > 150 ||
         app_settings_book_paragraph_value(app_settings_book_paragraph_level(next_paragraph)) != next_paragraph)
-        return false;
+        return READER_REFLOW_UNCHANGED;
     bool margins_changed = false;
     for (int i = 0; i < READER_REFLOW_MARGINS; ++i) {
         if (next_margins[i] < READER_REFLOW_MARGIN_MIN || next_margins[i] > READER_REFLOW_MARGIN_MAX)
-            return false;
+            return READER_REFLOW_UNCHANGED;
         if (next_margins[i] != reflow->margins[i]) margins_changed = true;
     }
     if (next_px == *reflow->px && !margins_changed && next_line == app_settings_book_line_spacing() &&
-        next_paragraph == app_settings_book_paragraph_spacing()) return false;
+        next_paragraph == app_settings_book_paragraph_spacing()) return READER_REFLOW_UNCHANGED;
     size_t offset = book_layout_page_start_offset(reflow->position->page);
     int old_px = *reflow->px, old_margins[READER_REFLOW_MARGINS];
     memcpy(old_margins, reflow->margins, sizeof(old_margins));
@@ -39,7 +39,7 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
     // After the body band changes, recompute heading reservation and hanging slack from current margins.
     book_layout_set_right_slack(reflow->margins[READER_REFLOW_RIGHT]);
     reflow->refresh_lead();
-    bool ok = reflow->build();
+    bool ok = reflow->build(), restored = true;
     if (ok) reflow->position->page = book_layout_page_for_offset(offset);
     else {
         *reflow->px = old_px;
@@ -48,10 +48,12 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
         book_layout_set_spacing(old_line, old_paragraph);
         book_layout_set_right_slack(reflow->margins[READER_REFLOW_RIGHT]);
         reflow->refresh_lead();
-        (void)reflow->build();
+        restored = reflow->build();
     }
+    if (!ok && restored) reflow->position->page = book_layout_page_for_offset(offset);
     reflow->end();
-    if (!ok) return false;
+    if (!restored) return READER_REFLOW_LAYOUT_LOST;
+    if (!ok) return READER_REFLOW_UNCHANGED;
     app_settings_set_book_px((uint8_t)*reflow->px);
     app_settings_set_book_margin_left((uint8_t)reflow->margins[READER_REFLOW_LEFT]);
     app_settings_set_book_margin_right((uint8_t)reflow->margins[READER_REFLOW_RIGHT]);
@@ -60,52 +62,56 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
     app_settings_set_book_line_spacing(next_line);
     app_settings_set_book_paragraph_spacing(next_paragraph);
     reflow->save();
-    return true;
+    return READER_REFLOW_APPLIED;
 }
 
-bool reader_reflow_typography(const reader_reflow_t *reflow, int tracking_index) {
-    if (tracking_index < 0 || tracking_index >= APP_BOOK_TRACK_COUNT) return false;
+reader_reflow_result_t reader_reflow_typography(const reader_reflow_t *reflow, int tracking_index) {
+    if (tracking_index < 0 || tracking_index >= APP_BOOK_TRACK_COUNT) return READER_REFLOW_UNCHANGED;
     int old_index = app_settings_book_tracking();
-    if (tracking_index == old_index) return false;
+    if (tracking_index == old_index) return READER_REFLOW_UNCHANGED;
     size_t offset = book_layout_page_start_offset(reflow->position->page);
     reflow->begin();
     book_layout_set_typography(tracking_index + APP_BOOK_TRACK_MIN);
-    bool ok = reflow->build();
+    bool ok = reflow->build(), restored = true;
     if (ok) reflow->position->page = book_layout_page_for_offset(offset);
     else {
         book_layout_set_typography(old_index + APP_BOOK_TRACK_MIN);
-        (void)reflow->build();
+        restored = reflow->build();
     }
+    if (!ok && restored) reflow->position->page = book_layout_page_for_offset(offset);
     reflow->end();
-    if (!ok) return false;
+    if (!restored) return READER_REFLOW_LAYOUT_LOST;
+    if (!ok) return READER_REFLOW_UNCHANGED;
     app_settings_set_book_tracking((uint8_t)tracking_index);
     reflow->save();
-    return true;
+    return READER_REFLOW_APPLIED;
 }
 
-bool reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment) {
+reader_reflow_result_t reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment) {
     if (em < 0 || em > 3 || adjustment < -100 || adjustment > 100 ||
         (em == app_settings_book_indent() && adjustment == app_settings_book_indent_adjust()))
-        return false;
+        return READER_REFLOW_UNCHANGED;
     size_t offset = book_layout_page_start_offset(reflow->position->page);
     uint8_t old_em = app_settings_book_indent();
     int old_adjustment = app_settings_book_indent_adjust();
     reflow->begin();
     book_layout_set_first_line_indent((unsigned)em);
     book_layout_set_first_line_indent_adjust(adjustment);
-    bool ok = reflow->build();
+    bool ok = reflow->build(), restored = true;
     if (ok) reflow->position->page = book_layout_page_for_offset(offset);
     else {
         book_layout_set_first_line_indent(old_em);
         book_layout_set_first_line_indent_adjust(old_adjustment);
-        (void)reflow->build();
+        restored = reflow->build();
     }
+    if (!ok && restored) reflow->position->page = book_layout_page_for_offset(offset);
     reflow->end();
-    if (!ok) return false;
+    if (!restored) return READER_REFLOW_LAYOUT_LOST;
+    if (!ok) return READER_REFLOW_UNCHANGED;
     app_settings_set_book_indent((uint8_t)em);
     app_settings_set_book_indent_adjust((int8_t)adjustment);
     reflow->save();
-    return true;
+    return READER_REFLOW_APPLIED;
 }
 
 static void reader_reflow_set_option(int kind, bool value) {
@@ -119,21 +125,23 @@ static void reader_reflow_set_option(int kind, bool value) {
     }
 }
 
-bool reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset) {
-    if (kind < 0 || kind > 3) return false;
+reader_reflow_result_t reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset) {
+    if (kind < 0 || kind > 3) return READER_REFLOW_UNCHANGED;
     if (kind == 3) book_layout_set_book_styles(!previous);
     else reader_reflow_set_option(kind, !previous);
     // 模式改变正文区域或题头轴向，先重算题头再构建布局。
     // A mode changes the body area or heading axis, so refresh the heading before building.
     reflow->refresh_lead();
-    bool ok = reflow->build();
+    bool ok = reflow->build(), restored = true;
     if (ok && kind == 3) ok = app_settings_set_book_styles(!previous);
     if (ok) reflow->position->page = book_layout_page_for_offset(offset);
     else {
         if (kind == 3) book_layout_set_book_styles(previous);
         else reader_reflow_set_option(kind, previous);
         reflow->refresh_lead();
-        (void)reflow->build();
+        restored = reflow->build();
     }
-    return ok;
+    if (!restored) return READER_REFLOW_LAYOUT_LOST;
+    if (!ok) reflow->position->page = book_layout_page_for_offset(offset);
+    return ok ? READER_REFLOW_APPLIED : READER_REFLOW_UNCHANGED;
 }

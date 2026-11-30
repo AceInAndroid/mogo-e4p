@@ -227,3 +227,7 @@ The shutdown service owns asynchronous decoding and dual SD slots; settings owns
 | 锁屏 | 电源键短按后的锁页。浅睡按键或拿起回原页。 | Lock face after a short power-key press. |
 | 软睡 | `SOFT_SLEEP`：PMU 拉低 EN，再短按开机，不是硬复位。 | Soft sleep: PMU drops EN; a short press powers on without a hard reset. |
 | VCOM | 面板公共电压（绝对值 mV）。S31 出厂标定保存在 ESP NVS `panel/vcom`，产品页只读。 | Panel common voltage (absolute mV). S31 factory calibration is stored in ESP NVS `panel/vcom`; product pages are read-only. |
+
+## 浏览器传书退出 / Browser transfer exit
+
+`network_service` 通过既有承载控制门串行化停止任务与新会话；`wifi_transfer` 负责原子准入、请求取消与 HTTP 退场，页面仅维护待启动/扫描状态。上传保护、借用 STA 和拔卡交还见[网络承载说明](development/guides/NETWORK.md)。/ The bearer gate serializes stop tasks and new sessions. Transfer owns admission, cancellation and HTTP teardown; the page owns pending start/scan state. See the network guide for upload, borrowed-STA and media-loss rules.

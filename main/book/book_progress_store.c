@@ -154,6 +154,57 @@ esp_err_t progress_store_get(const char* path, uint8_t out[PROGRESS_CAP], size_t
     pthread_mutex_unlock(&store_lock);
     return e;
 }
+void progress_store_get_batch(size_t count, progress_store_path_fn path,
+                              progress_store_result_fn result, void* ctx) {
+    if (!count || !path || !result) return;
+    size_t* next = count <= SIZE_MAX / sizeof(*next) ? malloc(count * sizeof(*next)) : NULL;
+    if (!next) {
+        // 仅临时索引失败时退回单本读取，不改变缺失或坏桶的处理。/ Index OOM falls back to single reads with unchanged absence/corruption handling.
+        for (size_t i = 0; i < count; ++i) {
+            const char* owner = path(i, ctx);
+            if (!owner) break;
+            uint8_t data[PROGRESS_CAP];
+            size_t len = 0;
+            esp_err_t e = progress_store_get(owner, data, &len);
+            if (!result(i, e, e == ESP_OK ? data : NULL, len, ctx)) break;
+        }
+        return;
+    }
+    size_t heads[BUCKETS];
+    for (unsigned id = 0; id < BUCKETS; ++id) heads[id] = SIZE_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        const char* owner = path(i, ctx);
+        if (!owner) goto done;
+        unsigned id = bucket(owner);
+        next[i] = heads[id];
+        heads[id] = i;
+    }
+    for (unsigned id = 0; id < BUCKETS; ++id) {
+        if (heads[id] == SIZE_MAX) continue;
+        const char* owner = path(heads[id], ctx);
+        if (!owner) goto done;
+        block_t b = { 0 };
+        bool bak;
+        const char* root;
+        pthread_mutex_lock(&store_lock);
+        esp_err_t e = active(&root, false);
+        if (e == ESP_OK) e = load(root, id, &b, &bak);
+        pthread_mutex_unlock(&store_lock);
+        bool keep = true;
+        for (size_t i = heads[id]; keep && i != SIZE_MAX; i = next[i]) {
+            owner = path(i, ctx);
+            if (!owner) { keep = false; break; }
+            size_t pos = 0;
+            esp_err_t found = e == ESP_OK ? locate(&b, owner, &pos) : e;
+            keep = result(i, found, found == ESP_OK ? b.data + pos : NULL,
+                          found == ESP_OK ? row_len(b.data + pos) : 0, ctx);
+        }
+        free(b.data);
+        if (!keep) break;
+    }
+done:
+    free(next);
+}
 static esp_err_t discard(const char* path) {
     return !unlink(path) || errno == ENOENT ? ESP_OK : ESP_FAIL;
 }

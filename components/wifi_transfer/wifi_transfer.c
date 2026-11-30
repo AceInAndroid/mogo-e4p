@@ -1814,14 +1814,13 @@ static const char *title_root(const char *choice) {
     return NULL;
 }
 static bool recv_small_body(httpd_req_t *req, char *body, size_t cap) {
-    if (req->content_len + 1 > cap) return false;
-    size_t done = 0;
-    while (done < req->content_len) {
-        int got = httpd_req_recv(req, body + done, req->content_len - done);
-        if (got <= 0) return false;
-        done += got;
-    }
-    body[done] = 0;
+    if (!cap || req->content_len >= cap) return false;
+    body[0] = 0;
+    // 小请求与配网复用总时限和停止检查，不把慢正文算作不可退出的上传。
+    // Share provisioning's deadline and cancellation without treating a slow body as an upload.
+    if (receive_stopped(req) || !receive_credentials_body(body, req->content_len,
+            receive_body, receive_stopped, receive_now, req)) return false;
+    body[req->content_len] = 0;
     return true;
 }
 // 两种传书模式共用签名接口，沿用文件操作的忙碌与停止保护。
@@ -2527,12 +2526,26 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
 }
 
 /* ---- 生命周期 / Lifecycle ---- */
-bool wifi_transfer_try_stop_if_idle(void) {
+// 普通退出先关闭准入；HTTP 的同步等待由持门的网络任务完成。
+// Ordinary exit closes admission first; a bearer-gated network task performs the HTTP join.
+bool wifi_transfer_begin_stop_if_idle(bool keep_network) {
     portENTER_CRITICAL(&s_lock);
-    const bool accepted = !s_time_active && !s_config_busy && !s_connect_calling &&
-        admission_stop(&s_stopping, s_upload_active);
+    bool accepted;
+    if (keep_network) {
+        // 借用中的 STA 只关闭文件准入，不能抑制 IP 事件或在线对时。
+        // A borrowed STA closes only file admission; keep IP events and online time sync live.
+        accepted = s_status.mode == WIFI_TRANSFER_MODE_STA && !s_config_busy && !s_upload_active;
+        if (accepted) s_files_disabled = true;
+    } else {
+        accepted = !s_time_active && !s_config_busy && !s_connect_calling &&
+            admission_stop(&s_stopping, s_upload_active);
+    }
     portEXIT_CRITICAL(&s_lock);
-    if (!accepted) return false;
+    return accepted;
+}
+
+bool wifi_transfer_try_stop_if_idle(void) {
+    if (!wifi_transfer_begin_stop_if_idle(false)) return false;
     wifi_transfer_stop();
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
@@ -2666,7 +2679,12 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         (cfg->root_dir && strlen(cfg->root_dir) >= sizeof(s_root)) ||
         (cfg->mode != WIFI_TRANSFER_MODE_AP && cfg->mode != WIFI_TRANSFER_MODE_STA)) return ESP_ERR_INVALID_ARG;
     if (!claim_config()) return ESP_ERR_INVALID_STATE;
-    if (s_wifi || s_netif || s_http) { release_config(); return ESP_ERR_INVALID_STATE; }
+    portENTER_CRITICAL(&s_lock);
+    // 清理后的启动错误仍显示 ERROR；只按资源所有权判定是否尚在拆除。
+    // A cleaned-up start failure still reports ERROR; ownership identifies an unfinished teardown.
+    const bool tearing_down = s_stopping && s_status.owns_radio;
+    portEXIT_CRITICAL(&s_lock);
+    if (tearing_down || s_wifi || s_netif || s_http) { release_config(); return ESP_ERR_INVALID_STATE; }
     memory_peak_token_t peak = 0;
     esp_err_t reserve = admitted ? ESP_OK : memory_peak_try_begin(MEMORY_PEAK_WIFI, &peak);
     if (reserve == ESP_OK) reserve = ble_pt_network_acquire();

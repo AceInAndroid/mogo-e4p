@@ -212,6 +212,15 @@ static bool book_progress_load(const char* p,uint32_t n,book_progress_t* out){
     *out=(book_progress_t){0};return false;
 }
 static bool book_progress_load_handle(uintptr_t h,const char* p,uint32_t n,book_progress_t* out){assert(h==1);return book_progress_load(p,n,out);}
+typedef bool (*book_progress_query_fn)(size_t,const char**,uint32_t*,void*);
+typedef void (*book_progress_result_fn)(size_t,const book_progress_t*,void*);
+static void book_progress_load_batch(uintptr_t h,size_t count,book_progress_query_fn query,book_progress_result_fn result,void *ctx){
+    (void)h;
+    for(size_t i=0;i<count;++i){const char *path;uint32_t size;book_progress_t progress;
+        if(!query(i,&path,&size,ctx))break;
+        bool found=book_progress_load(path,size,&progress);result(i,found?&progress:NULL,ctx);
+    }
+}
 static bool book_progress_last_path(char* out,size_t cap){if(!test_recent_path[0])return false;snprintf(out,cap,"%s",test_recent_path);return true;}
 static bool book_metadata_supported(const char *path){const char *ext=strrchr(path,'.');return ext&&(!strcasecmp(ext,".epub")||!strcasecmp(ext,".mobi")||!strcasecmp(ext,".azw3"));}
 static unsigned author_reads;
@@ -469,7 +478,8 @@ book_shelf_cache_t *book_shelf_cache_open(const char *identity){(void)identity;r
 bool book_shelf_cache_lookup(const book_shelf_cache_t *cache,const char *path,uint32_t size,int64_t modified,char *name,size_t name_cap,char *author,size_t author_cap){(void)cache;(void)path;(void)size;(void)modified;(void)name;(void)name_cap;(void)author;(void)author_cap;return false;}
 bool book_shelf_cache_save(book_shelf_cache_t *cache,const book_shelf_entry_t *entries,int count){(void)cache;(void)entries;(void)count;return true;}
 void book_shelf_cache_close(book_shelf_cache_t *cache){(void)cache;}
-static void free_book(void){s_text=NULL;s_path[0]=0;}
+static unsigned test_reflow_closes;
+static void free_book(void){assert(!test_draw_locked);++test_reflow_closes;s_text=NULL;s_path[0]=0;}
 static void refresh_cached_progress(app_ctx_t* ctx);
 static void return_to_cached_shelf(app_ctx_t* ctx){(void)ctx;}
 static bool test_open_fail;
@@ -559,7 +569,7 @@ unit += "static bool reader_orientation_portrait(void){return false;}\nstatic bo
 unit += function("set_reader_view") + "\n"
 unit += function("ble_pt_action_for_usage", source.parents[2] / "components/ble_page_turner/src/ble_page_turner.c") + "\n"
 unit += f'\n#include "{source.parents[1] / "book/reader_reflow.h"}"\n'
-unit += "static const reader_reflow_t *reader_reflow_context(void);\n"
+unit += "static const reader_reflow_t *reader_reflow_context(void);\nstatic app_redraw_t reader_reflow_redraw(reader_reflow_result_t result);\n"
 from book_shelf_test_code import shelf_hooks, service_hooks, service_unhooks, shelf_checks
 unit += shelf_hooks
 unit += "\nbool book_shelf_hidden_read(nvs_handle_t, const char *);\n"
@@ -598,7 +608,8 @@ unit += service_hooks
 unit += re.search(r"#define BOOK_SCAN_DEPTH_LIMIT [^\n]+\ntypedef struct \{[^{}]+\} shelf_scan_frame_t;", scan_source.read_text()).group(0) + "\n"
 unit += "#define copy_text shelf_service_copy_text\n#define clean_filename shelf_service_clean_filename\n"
 unit += re.search(r"typedef struct \{[^{}]+\} shelf_backfill_t;", scan_source.read_text()).group(0) + "\n"
-for name in ("book_shelf_hidden_read", "copy_text", "clean_filename", "clean_author", "title_byline", "book_shelf_resolve_author", "book_shelf_catalog_reserve", "book_shelf_scan_dir", "shelf_backfill_visit",
+unit += re.search(r"typedef struct \{[^{}]+\} shelf_progress_t;", scan_source.read_text()).group(0) + "\n"
+for name in ("book_shelf_hidden_read", "copy_text", "clean_filename", "clean_author", "title_byline", "book_shelf_resolve_author", "book_shelf_catalog_reserve", "shelf_progress_query", "shelf_progress_result", "book_shelf_scan_dir", "backfill_slot", "backfill_contains", "shelf_backfill_visit",
              "book_shelf_scan_backfill", "book_shelf_scan_retries"):
     unit += function(name, scan_source) + "\n"
 unit += "#undef copy_text\n#undef clean_filename\n"
@@ -1274,6 +1285,17 @@ int main(void) {
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!open_error_input_owned(&ctx));
     test_idle_progress();
     test_close_progress();
+    // 连续失败必须解锁后关书，且不写空布局进度或准备插图。/ Double failures close after unlock without saving empty-layout progress or preparing images.
+    for(int kind=0;kind<5;++kind){
+        s_view=READING;s_text="body";strcpy(s_path,"/sdcard/books/reflow.epub");
+        s_page=2;s_px=48;test_reflow_failures=2;
+        int saved=test_save_calls,prepared=test_image_preparations,reflows=test_reflows;
+        unsigned closed=test_reflow_closes;
+        app_redraw_t result=kind==4?apply_reader_layout(&ctx,59,s_margin,130,50):apply_reader_option(&ctx,kind);
+        assert(result==APP_REDRAW_PAGE&&s_view==SHELF&&!s_text&&!test_draw_locked);
+        assert(test_reflow_closes==closed+1&&test_reflows==reflows+2);
+        assert(test_save_calls==saved&&test_image_preparations==prepared&&s_page==2);
+    }
     puts("book_ui_host_test: PASS");
 }
 '''

@@ -39,6 +39,8 @@ unit = r'''
 #include "html_text.h"
 #include "reader_session.h"
 #include "reader_session_layout.h"
+#include "book_policy.h"
+#define ui_tr(s) (s)
 #include "reader_chapter.h"
 #include "book_source.h"
 static reader_session_t s_reader_session = {.position = {.chapter = 3}, .book = {.path = "test"}};
@@ -154,7 +156,7 @@ static bool image_comic_grayscale(const uint8_t *data,size_t len,bool png,unsign
  ++comic_decodes;return book_image_grayscale(data,len,png,w,h,gray);
 }
 esp_err_t book_chapter_image_dimensions(size_t chapter,const char *src,unsigned *w,unsigned *h){
- assert(src);++header_reads;measured_chapter=chapter;*w=60;*h=20;return ESP_OK;
+ assert(src && !locked);++header_reads;measured_chapter=chapter;*w=60;*h=20;return ESP_OK;
 }
 static uint8_t ui_image_dither_gray(uint8_t g,int x,int y){(void)x;(void)y;assert(g==128);return g;}
 static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){
@@ -218,7 +220,7 @@ static void apply_chapter_lead(const char *title,const char *label,size_t skip,u
 }
 bool book_layout_build_blocks(const char *text,size_t len,const blk_t *blocks,size_t count,EpdRect r,int px){
  (void)text;(void)len;(void)blocks;(void)count;(void)r;(void)px;assert(locked);++reflows;++generation;
- if(dims_fn){int w=0,h=0;assert(dims_fn(dims_ctx,0,&w,&h)&&w==60&&h==20);}
+ assert(!dims_fn);
  if(reflow_failures){--reflow_failures;return false;}return true;
 }
 static size_t book_layout_page_count(void){return 2;}
@@ -230,13 +232,14 @@ static void free_book(void){
 }
 '''
 unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
-for name in ('inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at'):
+for name in ('inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'prepare_chapter_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'load_chapter_byte_target'):
     unit += '\n' + function(name)
 unit += r'''
 static void setup_images(int count){
  release_page_images();for(size_t i=0;i<s_image_count;++i)free(s_images[i]);free(s_images);
  s_images=calloc((size_t)count,sizeof(char*));s_image_count=(size_t)count;slot_count=count;
  for(int i=0;i<count;++i){char path[16];snprintf(path,sizeof(path),"%d",i);s_images[i]=strdup(path);slots[i].image=i;slots[i].y=i*12;slots[i].width=20;slots[i].height=10;}
+ s_reader_dims_ctx=(reader_dims_ctx_t){s_chapter,s_images,s_image_count};
  ++generation;alloc_fail_after=-1;hidden=false;read_failure=decode_failure=-1;reads=decodes=pixels=notices=0;whole_image=-1;
 }
 int main(void){
@@ -251,15 +254,8 @@ int main(void){
  setup_images(1);whole_image=0;prepare_inline_image();assert(!enhancements);
  marked_comic=true;setup_images(1);prepare_inline_image();assert(!enhancements);
  whole_image=0;++generation;prepare_inline_image();prepare_inline_image();assert(enhancements==1 && comic_decodes==1 && s_page_images[0].comic);
- reader_dims_ctx_t comic_dims={s_chapter,s_images,s_image_count};
  draw_reader_images(&fb,s_page,body);assert(comic_blits==1);
- unsigned before=reads;int cw=0,ch=0;
- assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==1&&reads==before);
  marked_comic=false;
- // 非漫画排版同样优先探测图片文件头，不整图解压。
- // Non-comic layout also probes image headers first without full image extraction.
- cw=ch=0;
- assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==2&&reads==before);
  setup_images(12);prepare_inline_image();assert(reads==12&&decodes==12&&s_page_image_count==12);
  draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&!notices);
  prepare_inline_image();assert(reads==12);
@@ -296,16 +292,17 @@ int main(void){
  html_text_t initial={.utf8=s_text,.len=s_text_len,.blocks=s_blocks,.count=s_block_count,.runs=s_runs,.run_count=s_run_count,.images=s_images,.image_count=s_image_count};
  reader_session_adopt_chapter(&s_reader_session,&initial);reader_bind_chapter();
  strcpy(s_chapter_heading_title,"old title");char *old_text=s_text;char **old_images=s_images;app_ctx_t ctx={0};
- s_reader_dims_ctx=(reader_dims_ctx_t){s_chapter,s_images,s_image_count};book_layout_set_image_dims(reader_image_dims,&s_reader_dims_ctx);
+ s_reader_dims_ctx=(reader_dims_ctx_t){s_chapter,s_images,s_image_count};
  load_error=1;assert(!load_chapter_at(&ctx,4,0,false,NULL,SIZE_MAX));
  assert(s_text==old_text&&s_images==old_images&&s_chapter==3&&s_page==1&&s_selected_toc==2&&!locked);
  load_error=0;reflow_failures=1;assert(!load_chapter_at(&ctx,4,0,false,NULL,SIZE_MAX));
  assert(reflows==2&&s_text==old_text&&s_images==old_images&&s_chapter==3&&s_page==1&&s_selected_toc==2&&!locked);
  assert(s_chapter_lead_skip==2&&s_chapter_lead_height==12&&!strcmp(s_chapter_heading_title,"old title"));
- assert(measured_chapter==3&&s_reader_dims_ctx.images==old_images);
+ assert(measured_chapter==4&&header_reads==1&&s_reader_dims_ctx.images==old_images);
  assert(load_chapter_at(&ctx,4,0,false,NULL,SIZE_MAX));
  assert(s_chapter==4&&!strcmp(s_text,"new\nIMG")&&s_page==0&&s_selected_toc==SIZE_MAX&&!locked);
- assert(measured_chapter==4&&s_reader_dims_ctx.images==s_images);
+ assert(measured_chapter==4&&header_reads==2&&s_reader_dims_ctx.images==s_images);
+ assert(s_blocks[1].image_width==60&&s_blocks[1].image_height==20);
  // 同章目录锚点和源偏移保留目录选择；末页加载仍落在最后一页。
  // Same-chapter anchors/source offsets retain TOC selection; last-page loads still select the last page.
  s_selected_toc=42;
@@ -315,6 +312,13 @@ int main(void){
  assert(s_page==1&&s_jump_offset==4&&s_selected_toc==42);
  assert(load_chapter_at(&ctx,4,0,true,NULL,SIZE_MAX));
  assert(s_page==1&&s_jump_offset==SIZE_MAX&&s_selected_toc==SIZE_MAX);
+ unsigned previous_probes=header_reads;
+ hidden=true;
+ assert(load_chapter_byte_target(&ctx,6,0,100,50,false));
+ assert(header_reads==previous_probes && !s_blocks[1].image_width);
+ hidden=false;
+ assert(load_chapter_byte_target(&ctx,7,0,100,50,false));
+ assert(header_reads==previous_probes+1 && measured_chapter==7 && s_blocks[1].image_width==60);
  reflow_failures=2;assert(!load_chapter_at(&ctx,5,0,false,NULL,SIZE_MAX));assert(!s_text&&s_view==SHELF&&!locked);
  assert(!dims_fn&&!s_reader_dims_ctx.images);
  free_book();release_page_images();
@@ -371,3 +375,26 @@ with tempfile.TemporaryDirectory() as folder:
                     '-I'+str(root/'tools/book_layout_stubs'),
                     '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'), str(c), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+# Link the actual EPUB and paginator, isolating their platform-specific host adapters.
+from test_book_epub import make_book
+import struct
+import sys
+with tempfile.TemporaryDirectory() as folder:
+    work = Path(folder)
+    def fixture(files):
+        files['OPS/text/pic.png'] = b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR' + struct.pack('>II', 80, 20)
+        files['OPS/text/wrapper.svg'] = '<svg><image href="pic.png"/></svg>'
+    make_book(work/'images.epub', fixture)
+    (work/'image_option.inc').write_text(function('apply_reader_option'))
+    flags = ['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-I'+str(work),'-Imain/book']
+    layout = ['-Itools/book_layout_stubs','-Itools/book_epub_stubs']
+    epub = ['-Itools/book_epub_stubs','-Itools/zip_host_stubs']
+    objects = []
+    for path, extra in [('tools/book_layout_host_test.c',layout+['-Dmain=layout_suite_main','-Wno-return-type']),('main/book/book_layout.c',layout),('main/book/book_hyphen_en.c',layout),('main/book/book_epub.c',epub+['-Dzip_extract=counted_extract']),('main/book/zip_reader.c',epub),('main/book/html_text.c',epub),('main/book/book_index_cache.c',epub),('main/image/book_image_header.c',epub),('tools/reader_image_dims_host_test.c',layout)]:
+        obj = work/f'{len(objects)}.o'
+        subprocess.run([*flags,*extra,'-c',path,'-o',str(obj)],cwd=root,check=True)
+        objects.append(str(obj))
+    gc = '-Wl,-dead_strip' if sys.platform=='darwin' else '-Wl,--gc-sections'
+    subprocess.run([*flags,*objects,gc,'-lz','-o',str(work/'dims')],check=True)
+    subprocess.run([str(work/'dims'),str(work/'images.epub')],check=True)

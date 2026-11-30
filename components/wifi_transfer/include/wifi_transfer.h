@@ -104,6 +104,9 @@ void wifi_transfer_stop(void);
 void wifi_transfer_memory_usage(size_t *internal_bytes, size_t *psram_bytes);
 /// 原子拒绝文件操作期间的停止；成功则已停服，由同一控制任务调用。/ Atomically refuse stopping during file operations; true means stopped. Owner task only.
 bool wifi_transfer_try_stop_if_idle(void);
+/// 仅关闭准入并取消小请求，不等待 HTTP；keep_network 保留 STA 事件，持门调用方随后分离或停止。
+/// Close admission and cancel small bodies without joining HTTP; keep_network preserves STA events. Gated caller must detach or stop next.
+bool wifi_transfer_begin_stop_if_idle(bool keep_network);
 /// 保留被业务借用的 STA，仅关闭文件服务器；拔卡时允许结束在途文件请求。
 /// Keep a borrowed STA, closing only HTTP; media loss may terminate file requests.
 bool wifi_transfer_detach_http(bool media_lost);

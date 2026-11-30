@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import selectors
 import shlex
 import shutil
 import signal
@@ -17,6 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
+    "development": [sys.executable, "tools/dev_host_test.py"],
     "home_reading": [sys.executable, "tools/home_reading_preview.py"],
     "calendar": [sys.executable, "tools/calendar_host_test.py"],
     "calendar_ui": [sys.executable, "tools/calendar_ui_host_test.py"],
@@ -138,6 +140,7 @@ SUITES = {
     "reflow": [sys.executable, "tools/reader_reflow_host_test.py"],
     "font_source": [sys.executable, "tools/ttf_font_source_host_test.py"],
     "english_layout": [sys.executable, "tools/english_layout_host_test.py"],
+    "font_runs": ["bash", "tools/run_font_run_host_test.sh"],
     "setup_raster": [sys.executable, "tools/setup_ui_raster_host_test.py"],
     "setup_ui": [sys.executable, "tools/setup_ui_host_test.py"],
     "font_download": [sys.executable, "tools/font_download_host_test.py"],
@@ -190,21 +193,48 @@ SUITES = {
 }
 
 
-def run(command, env, timeout):
-    # 超时结束整组子进程，避免遗留编译器或测试。/ Stop the process group on timeout so compilers and tests cannot linger.
-    start = time.monotonic()
+def run(command, env, timeout, silence_timeout=30):
+    # 分开计算总时限与无输出时限；终止整组子进程并保留已收到的日志。
+    # Separate wall and silence deadlines; terminate the process group and retain partial logs.
+    start = last_output = time.monotonic()
+    output = bytearray()
+    reason = None
     with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True,
-                          start_new_session=True) as process:
+                          stderr=subprocess.STDOUT, start_new_session=True) as process:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                now = time.monotonic()
+                remaining = min(start + timeout, last_output + silence_timeout) - now
+                if remaining <= 0:
+                    reason = "total" if now >= start + timeout else "silence"
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    output.extend(process.communicate()[0])
+                    break
+                if selector.select(remaining):
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if chunk:
+                        output.extend(chunk)
+                        last_output = time.monotonic()
+                    else:
+                        selector.unregister(process.stdout)
         try:
-            output, _ = process.communicate(timeout=timeout)
+            process.wait(timeout=max(0.01, min(start + timeout, last_output + silence_timeout) - time.monotonic()))
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _ = process.communicate()
-            return {"exit_code": 124, "seconds": time.monotonic() - start,
-                    "output": output + "\nTIMEOUT\n"}
-    return {"exit_code": process.returncode, "seconds": time.monotonic() - start,
-            "output": output}
+            reason = "total" if time.monotonic() >= start + timeout else "silence"
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+    text = output.decode(errors="replace")
+    if reason:
+        text += "\nTIMEOUT (" + reason + ")\n"
+    return {"exit_code": 124 if reason else process.returncode,
+            "seconds": time.monotonic() - start, "output": text}
 
 
 def toolchain(folder):
@@ -215,21 +245,29 @@ def toolchain(folder):
     if platform.system() == "Darwin" and "CC" not in env:
         developer = Path("/Library/Developer/CommandLineTools")
         candidate = developer / "usr/bin/clang"
+        if not candidate.exists():
+            raise RuntimeError("Command Line Tools missing; use tools/dev.py after installing CLT")
         if candidate.exists():
             compiler = [str(candidate)]
             env["DEVELOPER_DIR"] = str(developer)
-            if not env.get("SDKROOT"):
-                env["SDKROOT"] = subprocess.check_output(
-                    ["xcrun", "--show-sdk-path"], env=env, text=True).strip()
+    if platform.system() == "Darwin" and compiler[0].startswith("/Library/Developer/CommandLineTools/usr/bin/"):
+        env["DEVELOPER_DIR"] = "/Library/Developer/CommandLineTools"
+        sdk = run(["xcrun", "--show-sdk-path"], env, 10)
+        if sdk["exit_code"]:
+            raise RuntimeError("CLT SDK query failed:\n" + sdk["output"])
+        env["SDKROOT"] = sdk["output"].strip()
     if env.get("SDKROOT"):
         compiler += ["-isysroot", env["SDKROOT"]]
     compiler[0] = shutil.which(compiler[0]) or compiler[0]
+    if platform.system() == "Darwin" and compiler[0] in {"/usr/bin/cc", "/usr/bin/gcc", "/usr/bin/clang"}:
+        raise RuntimeError("System compiler entry points are forbidden for sanitizer regressions")
     source, binary = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
+    probe_start = time.monotonic()
     result = run(compiler + ["-fsanitize=address,undefined", str(source),
-                            "-o", str(binary)], env, 30)
+                            "-o", str(binary)], env, 10)
     if result["exit_code"] == 0:
-        result = run([str(binary)], env, 10)
+        result = run([str(binary)], env, max(0.01, 10 - (time.monotonic() - probe_start)))
     if result["exit_code"]:
         raise RuntimeError("Sanitizer compiler/runtime probe failed:\n" + result["output"])
     # 源码切片夹具没有翻译单元的 include；共享默认语言契约，不修改其断言。
@@ -260,9 +298,11 @@ def main():
         report = {"schema": 1, "compiler": compiler, "sanitizer_probe": "passed",
                   "platform": platform.platform(), "suites": {}}
         for name in args.suites or SUITES:
+            print(name + ": START", flush=True)
             result = run(SUITES[name], env, args.timeout)
             (args.output / (name + ".log")).write_text(result.pop("output"))
             report["suites"][name] = result
+            (args.output / "results.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
             print(name + ": " + ("PASS" if result["exit_code"] == 0 else "FAIL"), flush=True)
         (args.output / "results.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     return int(any(r["exit_code"] for r in report["suites"].values()))

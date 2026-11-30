@@ -18,9 +18,12 @@ MODEL = r'''
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
 #include "network_service.h"
 #include "cellular_service.h"
 typedef void esp_netif_t;
+bool network_service_stop_owned_wifi(uint32_t session_id, bool media_lost);
 enum { WIFI_TRANSFER_STOPPED, WIFI_TRANSFER_STARTING, WIFI_TRANSFER_READY,
        WIFI_TRANSFER_UPLOADING, WIFI_TRANSFER_ERROR };
 enum { WIFI_TRANSFER_MODE_AP, WIFI_TRANSFER_MODE_STA };
@@ -46,9 +49,53 @@ static struct {
 } s_switch;
 static cellular_service_status_t cellular;
 static wifi_transfer_status_t wifi;
+// 在取得控制门的边界注入失败发布，确定性覆盖重进检查的交错。
+// Publish failure at gate acquisition to deterministically cover the re-entry race.
+static bool inject_stop_failure_before_gate;
+static void before_gate_cas(void *ptr) {
+    if (ptr == &s_cellular_control && inject_stop_failure_before_gate) {
+        inject_stop_failure_before_gate = false;
+        atomic_store(&s_drop_wifi_session, wifi.session_id);
+    }
+}
+#undef atomic_compare_exchange_strong
+#define atomic_compare_exchange_strong(ptr, expected, desired) \
+    (before_gate_cas((void *)(ptr)), atomic_compare_exchange_strong_explicit( \
+        (ptr), (expected), (desired), memory_order_seq_cst, memory_order_seq_cst))
 static bool configured, deny_registration, fail_wifi, cell_recovers;
 static bool missing_wifi_netif, missing_cell_netif, fail_default;
 static bool deny_wifi_stop, attempt_during_start;
+static bool fail_stop_task, fail_stop_once, hold_wifi_stop, stop_entered, release_wifi_stop;
+static pthread_mutex_t stop_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t stop_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t stop_thread;
+static bool stop_thread_started;
+static void (*stop_entry)(void *);
+static void *stop_ctx;
+#define pdPASS 1
+static void *run_stop_task(void *unused) {
+    (void)unused; stop_entry(stop_ctx); return NULL;
+}
+static int xTaskCreate(void (*entry)(void *), const char *name, unsigned stack,
+                       void *ctx, unsigned priority, void *handle) {
+    assert(!strcmp(name, "wifi_stop") && stack >= 4096 && priority && !handle);
+    if (fail_stop_task) return 0;
+    assert(!stop_thread_started);
+    stop_entry = entry; stop_ctx = ctx;
+    assert(!pthread_create(&stop_thread, NULL, run_stop_task, NULL));
+    stop_thread_started = true;
+    return pdPASS;
+}
+static void vTaskDelete(void *task) { assert(!task); }
+static void join_stop_task(void) {
+    if (!stop_thread_started) return;
+    assert(!pthread_join(stop_thread, NULL));
+    stop_thread_started = false;
+}
+static struct timespec stop_deadline(void) {
+    struct timespec deadline; assert(!clock_gettime(CLOCK_REALTIME, &deadline));
+    deadline.tv_sec += 2; return deadline;
+}
 static bool temporary_cell, deny_temporary_stop;
 static esp_err_t nested_acquire_error, nested_disable_error;
 static int wifi_start_error;
@@ -110,7 +157,21 @@ static esp_err_t wifi_transfer_scan_admitted(wifi_transfer_network_t *out, size_
                                             memory_peak_token_t admitted) {
     assert(out && admitted); *count = 1; ++wifi_scans; return ESP_OK;
 }
-static void wifi_transfer_stop(void) { ++wifi_stops; wifi = (wifi_transfer_status_t){0}; }
+static void wifi_transfer_stop(void) {
+    // 等待型停服替身在收到释放信号前不返回，模拟 HTTP 等待在途 handler。
+    // A joining stop double waits for release, modeling HTTP waiting for an in-flight handler.
+    assert(!pthread_mutex_lock(&stop_mutex));
+    if (hold_wifi_stop) {
+        stop_entered = true; assert(!pthread_cond_broadcast(&stop_cond));
+        struct timespec deadline = stop_deadline();
+        while (!release_wifi_stop)
+            assert(!pthread_cond_timedwait(&stop_cond, &stop_mutex, &deadline));
+    }
+    assert(!pthread_mutex_unlock(&stop_mutex));
+    ++wifi_stops;
+    if (fail_stop_once) { fail_stop_once = false; wifi.state = WIFI_TRANSFER_ERROR; return; }
+    wifi = (wifi_transfer_status_t){0};
+}
 static void *wifi_transfer_netif(void) { return missing_wifi_netif ? NULL : &wifi_marker; }
 void *cellular_service_netif(void) { return missing_cell_netif ? NULL : &cell_marker; }
 void cellular_service_get_status(cellular_service_status_t *out) {
@@ -164,9 +225,13 @@ esp_err_t cellular_service_enable_admitted(memory_peak_token_t *admitted) {
     assert(admitted && *admitted);
     return cellular_service_set_enabled(true);
 }
+static bool wifi_transfer_begin_stop_if_idle(bool keep_network) {
+    (void)keep_network;
+    return !deny_wifi_stop && wifi.state != WIFI_TRANSFER_UPLOADING;
+}
 static bool wifi_transfer_try_stop_if_idle(void) {
-    if (deny_wifi_stop) return false;
-    wifi_transfer_stop(); return true;
+    if (!wifi_transfer_begin_stop_if_idle(false)) return false;
+    wifi_transfer_stop(); return wifi.state == WIFI_TRANSFER_STOPPED;
 }
 bool cellular_service_yield_idle(void) {
     assert(!cellular.ready && cellular.running);
@@ -185,6 +250,9 @@ void cellular_service_poll(bool allow_start) {
     if (cell_recovers && cell_starts) { cellular.state = CELLULAR_SERVICE_READY; cellular.ready = true; }
 }
 static void reset(network_route_t route, network_auto_priority_t priority) {
+    join_stop_task();
+    inject_stop_failure_before_gate = false;
+    fail_stop_task = fail_stop_once = hold_wifi_stop = stop_entered = release_wifi_stop = false;
     s_route = route; s_priority = priority; now_us = 0;
     atomic_store(&s_wifi_leases, 0); atomic_store(&s_cellular_leases, 0);
     atomic_store(&s_cellular_control, false);
@@ -211,6 +279,93 @@ static void reset(network_route_t route, network_auto_priority_t priority) {
 '''
 
 CASES = r'''
+static void async_page_stop(void) {
+    reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = false;
+    const wifi_transfer_cfg_t cfg = {.mode=WIFI_TRANSFER_MODE_AP};
+    uint32_t owner;
+    assert(network_service_start_local_wifi(&cfg, &owner) == ESP_OK && owner);
+    wifi.state = WIFI_TRANSFER_UPLOADING;
+    assert(!network_service_stop_owned_wifi(owner, false) && !stop_thread_started);
+    assert(!atomic_load(&s_cellular_control) && !wifi_stops);
+    wifi.state = WIFI_TRANSFER_READY;
+    hold_wifi_stop = true;
+    assert(network_service_stop_owned_wifi(owner, false));
+    assert(!pthread_mutex_lock(&stop_mutex));
+    struct timespec deadline = stop_deadline();
+    while (!stop_entered) assert(!pthread_cond_timedwait(&stop_cond, &stop_mutex, &deadline));
+    assert(!pthread_mutex_unlock(&stop_mutex));
+    // 调用已经返回，但停服仍在等待；启动、扫描、租约和轮询都不能越过控制门。
+    // The call returned while stop is still joining; start, scan, leases and poll cannot cross the gate.
+    assert(atomic_load(&s_cellular_control) && !wifi_stops);
+    uint32_t next = 99;
+    assert(network_service_start_local_wifi(&cfg, &next) == MEMORY_PEAK_BUSY && !next);
+    wifi_transfer_network_t found[WIFI_TRANSFER_SCAN_MAX]; size_t count = 0;
+    assert(network_service_scan_wifi(found, &count) == MEMORY_PEAK_BUSY);
+    unsigned stops;
+    network_lease_t lease;
+    assert(network_service_acquire(NETWORK_USE_OTA, &lease) != ESP_OK && !lease.active);
+    network_service_poll();
+    assert(!wifi_stops && !wifi_scans && wifi_starts == 1);
+    assert(!pthread_mutex_lock(&stop_mutex));
+    release_wifi_stop = true; assert(!pthread_cond_broadcast(&stop_cond));
+    assert(!pthread_mutex_unlock(&stop_mutex));
+    join_stop_task();
+    assert(!atomic_load(&s_cellular_control) && wifi_stops == 1 && !s_drop_wifi_session);
+    assert(network_service_start_local_wifi(&cfg, &next) == ESP_OK && next != owner);
+    assert(network_service_stop_owned_wifi(owner, false) && !stop_thread_started);
+    fail_stop_task = true;
+    assert(!network_service_stop_owned_wifi(next, false));
+    assert(!atomic_load(&s_cellular_control) && s_drop_wifi_session == next);
+    assert(network_service_start_local_wifi(&cfg, &owner) == MEMORY_PEAK_BUSY);
+    fail_stop_task = false; fail_stop_once = true;
+    network_service_poll(); join_stop_task();
+    assert(!atomic_load(&s_cellular_control) && s_drop_wifi_session == next);
+    network_service_poll(); join_stop_task();
+    assert(!atomic_load(&s_cellular_control) && !s_drop_wifi_session && !wifi.owns_radio);
+    assert(network_service_start_local_wifi(&cfg, &owner) == ESP_OK && owner != next);
+
+    // 失败恰在重进取门前发布，仍必须交回控制门，不能同步接手停服。
+    // A failure published just before re-entry takes the gate must not trigger a synchronous stop.
+    inject_stop_failure_before_gate = true;
+    stops = wifi_stops;
+    assert(network_service_start_local_wifi(&cfg, &next) == MEMORY_PEAK_BUSY && !next);
+    assert(!inject_stop_failure_before_gate && s_drop_wifi_session == owner);
+    assert(!atomic_load(&s_cellular_control) && wifi_stops == stops);
+    network_service_poll(); join_stop_task();
+    assert(!s_drop_wifi_session && !atomic_load(&s_cellular_control));
+    assert(network_service_start_local_wifi(&cfg, &owner) == ESP_OK);
+
+    // 创建失败后的 ready STA 不能在重试空隙获得新租约，其他 UI 入口也不能同步接手。
+    // A ready STA cannot gain leases between failed task creation and retry, nor can UI paths join it.
+    wifi.mode = WIFI_TRANSFER_MODE_STA; wifi.network_ready = true;
+    fail_stop_task = true; stops = wifi_stops;
+    assert(!network_service_stop_owned_wifi(owner, false) && s_drop_wifi_session == owner);
+    assert(network_service_acquire(NETWORK_USE_OTA, &lease) == MEMORY_PEAK_BUSY && !lease.active);
+    wifi.network_only = true;
+    assert(network_service_borrow_ready_wifi(&lease) == MEMORY_PEAK_BUSY && !lease.active);
+    assert(!atomic_load(&s_wifi_leases) && !network_service_stop_local_wifi());
+    assert(!network_service_pause_for_sleep());
+    assert(network_service_set_enabled(NETWORK_BEARER_WIFI, false) == MEMORY_PEAK_BUSY);
+    network_service_poll();
+    assert(!atomic_load(&s_cellular_control) && wifi_stops == stops && s_drop_wifi_session == owner);
+    fail_stop_task = false;
+    network_service_poll(); join_stop_task();
+    assert(!s_drop_wifi_session && !wifi.owns_radio && !atomic_load(&s_cellular_control));
+    assert(network_service_start_local_wifi(&cfg, &owner) == ESP_OK);
+
+    // 普通离页只分离被借用的 STA；已分离的重复退出不封住业务网络。
+    // Ordinary exit detaches borrowed STA; repeated exit after detachment leaves business networking usable.
+    wifi.mode = WIFI_TRANSFER_MODE_STA; wifi.network_ready = true;
+    assert(network_service_acquire(NETWORK_USE_OTA, &lease) == ESP_OK);
+    stops = wifi_stops;
+    assert(network_service_stop_owned_wifi(owner, false)); join_stop_task();
+    assert(wifi.network_only && wifi.network_ready && wifi_stops == stops);
+    assert(network_service_stop_owned_wifi(owner, false) && !stop_thread_started);
+    network_service_release(&lease);
+    assert(!wifi.owns_radio && !atomic_load(&s_cellular_control));
+}
+
 static void manual_weather_cellular(void) {
     network_lease_t lease, borrower;
     reset(NETWORK_ROUTE_CELLULAR, NETWORK_AUTO_WIFI_FIRST);
@@ -341,6 +496,7 @@ static void quiet_weather_ready_only(void) {
 }
 
 int main(void) {
+    async_page_stop();
     quiet_weather_ready_only();
     cloudzao_borrows_only_connected_sta();
     manual_weather_cellular();
@@ -883,18 +1039,19 @@ def main(cases=CASES, extra=""):
                      "cellular_can_start_for_lease", "select_bearer_netif",
                      "acquire_bearer", "stop_unused_business_wifi", "stop_unused_business_cellular_under_gate", "poll_switch_rollback",
                      "resume_under_gate", "network_service_resume_after_sleep", "network_service_pause_for_sleep",
-                     "stop_owned_wifi_under_gate", "network_service_poll",
+                     "stop_owned_wifi_under_gate", "stop_owned_wifi_task", "network_service_poll",
                      "network_service_get_status", "network_service_acquire", "network_service_borrow_ready_wifi",
                      "network_service_wait_ready", "network_service_wait_ready_cancelable",
                      "network_service_release", "remember_rollback",
                      "restore_cellular_after_wifi_error", "network_service_set_enabled",
                      "local_wifi", "network_service_start_local_wifi", "network_service_scan_wifi",
+                     "network_service_stop_local_wifi",
                      "network_service_stop_owned_wifi", "network_service_set_route"):
             unit += function(name, SOURCE) + "\n"
         source, binary = work / "test.c", work / "test"
         source.write_text(unit + extra + cases)
         subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                                  "-fsanitize=address,undefined", "-I" + str(work),
+                                  "-fsanitize=address,undefined", "-pthread", "-I" + str(work),
                                   "-Imain/services", "-Imain/services/cellular", "-Imain/ota", str(source),
                                   "-o", str(binary)], cwd=ROOT, env=env, check=True)
         subprocess.run([str(binary)], env=env, check=True)

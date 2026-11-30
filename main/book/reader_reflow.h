@@ -18,6 +18,12 @@ enum {
 #define READER_REFLOW_MARGIN_MIN 0
 #define READER_REFLOW_MARGIN_MAX 96
 
+typedef enum {
+    READER_REFLOW_UNCHANGED, ///< 未提交新设置，原布局可用 / No new settings committed; original layout usable
+    READER_REFLOW_APPLIED, ///< 新布局和设置已提交 / New layout and settings committed
+    READER_REFLOW_LAYOUT_LOST, ///< 新布局未提交且旧布局无法恢复 / New layout uncommitted and original layout unrecoverable
+} reader_reflow_result_t;
+
 typedef struct {
     reader_position_t *position; ///< 同步借用当前阅读位置 / Synchronously borrowed reader position
     int *px; ///< UI 持有的正文字号 / UI-owned body size
@@ -32,21 +38,22 @@ typedef struct {
 
 /// 指针与回调仅在同步调用内借用；调用方串行化 UI、章节和字体替换。
 /// Pointers and hooks are borrowed only synchronously; callers serialize UI, chapter and font replacement.
-/// 返回 true 表示新布局和设置已提交；失败尝试重建旧布局，沿用原有失败返回策略。
-/// True means new layout/settings committed; failure attempts to rebuild the old layout and retains the original failure result.
-bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
+/// 失败时按原字节偏移恢复旧布局；布局丢失时，调用方须在解锁和交还预绘后关书，且不得保存空布局进度。
+/// On failure restore the old layout at the original byte offset; on layout loss callers close after unlock/prefetch handoff without saving empty-layout progress.
+reader_reflow_result_t reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
                           const int next_margins[READER_REFLOW_MARGINS],
                           uint8_t next_line, uint8_t next_paragraph);
 /// 调用方先确认有正文；字距仍使用设置层原有索引与编码。
 /// Callers first confirm content exists; tracking retains the settings layer's existing index and encoding.
-bool reader_reflow_typography(const reader_reflow_t *reflow, int tracking_index);
-/// 调用方先确认有正文；缩进失败不写设置，也不隐式修正阅读位置。
-/// Callers first confirm content exists; failed indentation writes no settings and never implicitly corrects position.
-bool reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment);
+reader_reflow_result_t reader_reflow_typography(const reader_reflow_t *reflow, int tracking_index);
+/// 调用方先确认有正文；缩进失败不写设置，旧布局恢复成功时按原字节偏移定位。
+/// Callers first confirm content exists; failed indentation writes no settings and anchors a restored layout at the original byte offset.
+reader_reflow_result_t reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment);
 
 /// 调用方已校验正文和 kind（0状态栏、1隐藏图片、2竖排、3书内样式），并按原顺序获取锁、读取锚点、交还预绘。
 /// Caller validates content and kind (0 status bar, 1 hidden images, 2 vertical, 3 book styles), then locks, captures the anchor and hands prefetch back in that order.
 /// 锁内写设置并重排；失败恢复旧设置和布局；调用方负责解锁、提示及成功后的图片与进度处理。
 /// Write settings and reflow under the held lock; restore old settings/layout on failure. Caller unlocks, reports failure and handles images/progress on success.
+/// 布局丢失时调用方解锁后关书，不保存空布局进度。/ On layout loss callers close after unlocking without saving empty-layout progress.
 /// 书内样式先构建后保存，保存失败也恢复原布局。/ Book styles persist only after rebuilding and restore the layout on write failure too.
-bool reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset);
+reader_reflow_result_t reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset);

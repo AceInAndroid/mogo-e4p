@@ -216,8 +216,8 @@ int main(void){
   apply_reader_chrome_heights(96,73,false);
   bool success=fail==0;
   assert(!locked&&s_chrome_height[0]==(success?96:80)&&s_chrome_height[1]==(success?73:57));
-  assert(s_reader_session.position.page==(success?300/80:3));
-  assert(maps==(success)&&progress_saves==maps);
+  assert(s_reader_session.position.page==(fail==2?3:300/80));
+  assert(maps==(fail!=2)&&progress_saves==(unsigned)success);
   assert(builds==(success?1:2));assert(freed==(fail==2));
  }
  // 两种阅读模式、显隐双向、默认恢复及全部失败路径均保留当前位置和持久化边界。
@@ -237,8 +237,8 @@ int main(void){
   assert(s_reader_progress_bar==(success?next:previous)&&progress_bar==s_reader_progress_bar);
   assert(s_chrome_visible[0]==(success&&reset)&&s_chrome_visible[1]);
   assert(saved_visible[0]==s_chrome_visible[0]&&saved_visible[1]==s_chrome_visible[1]);
-  assert(builds==(reflow?(success?1:2):0)&&maps==(success&&reflow)&&progress_saves==maps);
-  assert(s_reader_session.position.page==(success&&reflow?300/80:3));
+  assert(builds==(reflow?(success?1:2):0)&&maps==(reflow&&fail!=2)&&progress_saves==(unsigned)(success&&reflow));
+  assert(s_reader_session.position.page==(reflow&&fail!=2?300/80:3));
   assert(s_jump_offset==(success&&reflow?SIZE_MAX:42));
   assert(freed==(reflow&&fail==2)&&s_view==(freed?SHELF:READING));
   if(!success&&!freed)assert(s_chrome_error[0]);
@@ -264,8 +264,8 @@ int main(void){
    assert(saved_visible[i]==s_chrome_visible[i]);
   }
   assert(!locked&&builds==(success?1:2));
-  assert(maps==(success)&&progress_saves==maps);
-  assert(s_reader_session.position.page==(success?300/80:3));
+  assert(maps==(fail!=2)&&progress_saves==(unsigned)success);
+  assert(s_reader_session.position.page==(fail==2?3:300/80));
   assert(s_jump_offset==(success?SIZE_MAX:42));
   assert(freed==(fail==2)&&s_view==(freed?SHELF:READING));
   if(!success&&!freed)assert(s_chrome_error[0]);
@@ -282,7 +282,7 @@ int main(void){
   assert(s_chrome_height[0]==(success?80:144)&&s_chrome_height[1]==(success?57:121));
   assert(s_chrome_visible[0]==success&&s_chrome_visible[1]==success);
   assert(saved_visible[0]==success&&saved_visible[1]==success);
-  assert(builds==(success?1:2)&&maps==(success));
+  assert(builds==(success?1:2)&&maps==(fail!=2));
   assert(freed==(fail==2));
  }
  s_chrome_visible[0]=s_chrome_visible[1]=true;

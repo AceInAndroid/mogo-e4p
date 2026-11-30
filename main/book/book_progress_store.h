@@ -12,6 +12,15 @@ void progress_key(const char* path, char key[11]);
 bool progress_record_valid(const char* key, const uint8_t* data, size_t len);
 /// 调用者先挂载内部卷；未找到与 I/O 或坏数据严格区分。/ Caller mounts first; distinguish absence from I/O and corruption.
 esp_err_t progress_store_get(const char* path, uint8_t out[PROGRESS_CAP], size_t* len);
+/// 路径按索引借用，NULL 终止；结果字节仅在回调期间有效，false 终止。
+/// Borrow indexed paths, stopping on NULL; result bytes live only during the callback, false stops.
+typedef const char* (*progress_store_path_fn)(size_t index, void* ctx);
+typedef bool (*progress_store_result_fn)(
+    size_t index, esp_err_t error, const uint8_t* data, size_t len, void* ctx);
+/// 每次只载入一个所需桶；分组分配失败时逐本查询，回调不持有存储锁。
+/// Load one requested bucket at a time; fall back to single gets on grouping OOM, callbacks run unlocked.
+void progress_store_get_batch(size_t count, progress_store_path_fn path,
+                              progress_store_result_fn result, void* ctx);
 /// data 为空时删除，只修改同路径记录。/ A null value removes only the matching owner.
 esp_err_t progress_store_put(const char* path, const uint8_t* data, size_t len);
 typedef esp_err_t (*progress_store_visitor)(

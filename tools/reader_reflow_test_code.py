@@ -13,4 +13,5 @@ def reflow_code(kind, *extra):
         code += function("reader_reflow_" + name, ROOT / "main/book/reader_reflow.c") + "\n"
     for name in ("reader_reflow_begin", "reader_reflow_build", "reader_reflow_context"):
         code += function(name, ROOT / "main/apps/app_book.c") + "\n"
+    code += function("reader_reflow_redraw", ROOT / "main/apps/app_book.c") + "\n"
     return code

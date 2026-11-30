@@ -3,6 +3,12 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 修复修改阅读排版或字体后，新旧布局都构建失败时残留无效阅读页的问题；保留已保存进度并返回书架。/ Return to the shelf with saved progress intact if both new and restored reader layouts fail.
+- 书架扫描改为按桶批量读取进度，减少大量书籍时重复读取同一进度文件。/ Batch shelf progress reads by bucket to reduce repeated reads in large libraries.
+- 传书页普通退出在后台等待慢 HTTP 请求退场，快速重进等待旧会话完成；上传中的退出保护保持有效。/ Stop slow HTTP sessions in the background on ordinary transfer-page exit and wait on re-entry, preserving upload exit protection.
+
 ## v1.2.4 · 2026-11-29
 
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.

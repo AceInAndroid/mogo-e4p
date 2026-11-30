@@ -110,6 +110,20 @@ static void esp_http_client_cleanup(esp_http_client_handle_t h) {
     --clients;
 }
 
+enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2 };
+static bool fail_buffer;
+static unsigned allocations;
+static void *buffer;
+static void *heap_caps_malloc(size_t n, unsigned caps) {
+    assert(!buffer && n == 4096 && caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    ++allocations;
+    return buffer = fail_buffer ? NULL : malloc(n);
+}
+static void heap_caps_free(void *p) {
+    assert(p == buffer);
+    free(p);
+    buffer = NULL;
+}
 #include "receive.inc"
 
 static int esp_http_client_open(esp_http_client_handle_t h, int size) {
@@ -123,6 +137,7 @@ static int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h) {
     return h->declared;
 }
 static int esp_http_client_read(esp_http_client_handle_t h, char* buf, int n) {
+    assert(buf == buffer && n <= FONT_CHUNK_BYTES);
     if (h->fault == 1) return -1;
     if (h->fault == 2) atomic_store(&cancelled, true);
     return (int)fread(buf, 1, (size_t)n, h->file);
@@ -173,7 +188,7 @@ static void run(font_job_state_t expected) {
     memset(seen_urls, 0, sizeof(seen_urls));
     atomic_store(&cancelled, false);
     assert(receive_font() == expected);
-    assert(!leases && !clients && access(PENDING "/font.part", F_OK) != 0);
+    assert(!buffer && !leases && !clients && access(PENDING "/font.part", F_OK) != 0);
 }
 
 int main(int argc, char** argv) {
@@ -212,6 +227,10 @@ int main(int argc, char** argv) {
     run(FONT_NEEDS_WIFI);
     assert(!requests);
     wifi = true;
+    fail_buffer = true;
+    run(FONT_FAILED);
+    assert(!requests);
+    fail_buffer = false;
 
     // 响应声明体积超过剩余空间时直接中止，不再尝试后续镜像。
     // Stop immediately on FONT_NO_SPACE without retrying remaining mirrors.
@@ -256,8 +275,9 @@ int main(int argc, char** argv) {
     plans[1] = (mirror_plan_t){ "valid.ttf", FONT_MIN_BYTES, 200, 4 };
     plans[2] = (mirror_plan_t){ "otf.ttf", FONT_MIN_BYTES, 200, 0 };
     plans[3] = (mirror_plan_t){ "valid.ttf", FONT_MIN_BYTES, 200, 0 };
+    allocations = 0;
     run(FONT_READY);
-    assert(requests == 4);
+    assert(requests == 4 && allocations == 1);
     for (int i = 0; i < 4; ++i) assert(!strcmp(seen_urls[i], mirrors[i]));
     assert(font_download_percent() == 100);
 

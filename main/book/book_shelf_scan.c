@@ -130,9 +130,32 @@ typedef struct {
     char path[BOOK_STORE_PATH_MAX];
 } shelf_scan_frame_t;
 
+typedef struct {
+    const book_shelf_scan_t *scan;
+    int first;
+} shelf_progress_t;
+static bool shelf_progress_query(size_t index, const char **path, uint32_t *size, void *ctx) {
+    shelf_progress_t *batch = ctx;
+    const book_shelf_scan_t *scan = batch->scan;
+    if (scan->cancel && scan->cancel(scan->cancel_ctx)) return false;
+    const book_shelf_entry_t *item = &(*scan->catalog.entries)[batch->first + index];
+    *path = item->path;
+    *size = item->size;
+    return true;
+}
+static void shelf_progress_result(size_t index, const book_progress_t *progress, void *ctx) {
+    shelf_progress_t *batch = ctx;
+    book_shelf_entry_t *item = &(*batch->scan->catalog.entries)[batch->first + index];
+    item->has_progress = progress != NULL;
+    item->pct = progress ? progress->pct : 0;
+    item->chapter = progress ? progress->chapter : 0;
+    item->recent = progress ? progress->last_open_s : 0;
+}
+
 void book_shelf_scan_dir(const book_shelf_scan_t *scan, const char *root, bool is_flash,
                          nvs_handle_t favorites, nvs_handle_t hidden,
                          bool *truncated, bool *unreadable, bool *skipped) {
+    const int first = *scan->catalog.count;
     if (*truncated) return;
     shelf_scan_frame_t *frames = heap_caps_calloc(BOOK_SCAN_DEPTH_LIMIT + 1, sizeof(*frames),
                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -198,26 +221,68 @@ void book_shelf_scan_dir(const book_shelf_scan_t *scan, const char *root, bool i
         item->search_match = book_search_match(item->name, scan->query);
         item->size = st.st_size;
         item->is_flash = is_flash;
-        book_progress_t p;
-        item->has_progress = scan->progress_checked
-            ? book_progress_load_handle((uintptr_t)scan->progress, item->path, item->size, &p)
-            : book_progress_load(item->path, item->size, &p);
-        item->pct = item->has_progress ? p.pct : 0;
-        item->chapter = item->has_progress ? p.chapter : 0;
-        item->recent = item->has_progress ? p.last_open_s : 0;
         item->favorite = favorites && scan->favorite_read(favorites, item->path);
         (*scan->catalog.entries)[(*scan->catalog.count)++] = candidate;
     }
     for (int i = 0; i <= depth; ++i)
         if (frames[i].dir) closedir(frames[i].dir);
     free(frames);
+    // 关闭目录后按桶填充本次新增条目；取消时不再做进度 I/O。/ Fill newly collected entries by bucket after closing directories; cancellation stops progress I/O.
+    if (*scan->catalog.count == first || (scan->cancel && scan->cancel(scan->cancel_ctx))) return;
+    nvs_handle_t progress = scan->progress;
+    if (!scan->progress_checked && nvs_open("rp_books", NVS_READONLY, &progress) != ESP_OK)
+        progress = 0;
+    shelf_progress_t batch = { .scan = scan, .first = first };
+    book_progress_load_batch((uintptr_t)progress, (size_t)(*scan->catalog.count - first),
+                              shelf_progress_query, shelf_progress_result, &batch);
+    if (!scan->progress_checked && progress) nvs_close(progress);
 }
 
 typedef struct {
     const book_shelf_scan_t *scan;
     nvs_handle_t favorites, hidden;
-    bool truncated;
+    bool truncated, linear;
+    int *slots; // 槽存条目下标加一；目录扩容后仍有效。 / One-based indices survive catalog relocation.
+    size_t capacity;
+    int indexed;
 } shelf_backfill_t;
+
+static size_t backfill_slot(const shelf_backfill_t *b, const char *path) {
+    uint32_t hash = UINT32_C(2166136261);
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+        hash = (hash ^ *p) * UINT32_C(16777619);
+    size_t slot = hash & (b->capacity - 1);
+    const book_shelf_entry_t *entries = *b->scan->catalog.entries;
+    while (b->slots[slot] && strcmp(entries[b->slots[slot] - 1].path, path))
+        slot = (slot + 1) & (b->capacity - 1);
+    return slot;
+}
+
+static bool backfill_contains(shelf_backfill_t *b, const char *path) {
+    const int count = *b->scan->catalog.count;
+    const book_shelf_entry_t *entries = *b->scan->catalog.entries;
+    if (!b->linear && count > 0 && (size_t)count > b->capacity / 2) {
+        size_t capacity = 16;
+        while (capacity / 2 < (size_t)count && capacity <= SIZE_MAX / sizeof(int) / 2)
+            capacity *= 2;
+        free(b->slots);
+        b->slots = capacity / 2 >= (size_t)count ? heap_caps_calloc(capacity, sizeof(int),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+        b->capacity = capacity;
+        b->indexed = 0;
+        b->linear = !b->slots;
+    }
+    if (!b->slots) {
+        for (int i = 0; i < count; ++i)
+            if (!strcmp(entries[i].path, path)) return true;
+        return false;
+    }
+    while (b->indexed < count) {
+        int i = b->indexed++;
+        b->slots[backfill_slot(b, entries[i].path)] = i + 1;
+    }
+    return b->slots[backfill_slot(b, path)] != 0;
+}
 
 static bool shelf_backfill_visit(const char *path, const book_progress_t *progress, void *ctx) {
     shelf_backfill_t *backfill = ctx;
@@ -225,8 +290,7 @@ static bool shelf_backfill_visit(const char *path, const book_progress_t *progre
     if (backfill->truncated) return false;
     if (scan->cancel && scan->cancel(scan->cancel_ctx)) return false;
     if (!book_file_path_supported(path)) return true;
-    for (int i = 0; i < *scan->catalog.count; ++i)
-        if (!strcmp((*scan->catalog.entries)[i].path, path)) return true;
+    if (backfill_contains(backfill, path)) return true;
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
         (uint64_t)st.st_size > UINT32_MAX || (uint32_t)st.st_size != progress->file_size)
@@ -265,6 +329,7 @@ bool book_shelf_scan_backfill(const book_shelf_scan_t *scan, bool *truncated) {
     const int before = *scan->catalog.count;
     shelf_backfill_t backfill = {.scan = scan, .favorites = favorites, .hidden = hidden};
     (void)book_progress_list(shelf_backfill_visit, &backfill);
+    free(backfill.slots);
     if (favorites) nvs_close(favorites);
     if (hidden) nvs_close(hidden);
     if (truncated && backfill.truncated) *truncated = true;

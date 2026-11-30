@@ -4494,15 +4494,20 @@ typedef struct {
 } reader_dims_ctx_t;
 static reader_dims_ctx_t s_reader_dims_ctx;
 
-// 排版统一先探测图片文件头；书源负责晚帧头与 SVG 包装的回退。/ Probe image headers first during layout; the source handles late frames and SVG wrappers.
-static bool reader_image_dims(void* ctx, int image, int* width, int* height) {
-    const reader_dims_ctx_t* c = (const reader_dims_ctx_t*)ctx;
-    if (!c || image < 0 || (size_t)image >= c->count) return false;
-    unsigned w = 0, h = 0;
-    if (book_chapter_image_dimensions(c->chapter, c->images[image], &w, &h) != ESP_OK || !w || !h) return false;
-    if (width) *width = (int)w;
-    if (height) *height = (int)h;
-    return true;
+// 候选章仍独占块，书源探测必须在绘制锁外。/ Probe candidate-owned blocks before taking the draw lock.
+static void prepare_chapter_image_dims(size_t chapter, html_text_t *content) {
+    if (app_settings_reader_hide_images()) return;
+    for (size_t i = 0; i < content->count; ++i) {
+        blk_t *block = &content->blocks[i];
+        if (block->image < 0 || (size_t)block->image >= content->image_count ||
+            (block->image_width && block->image_height)) continue;
+        unsigned w = 0, h = 0;
+        if (book_chapter_image_dimensions(chapter, content->images[block->image], &w, &h) == ESP_OK) {
+            block->image_width = w;
+            block->image_height = h;
+        }
+        vTaskDelay(1);
+    }
 }
 static void flush_ticket_stats(void) {
     uint32_t seconds = s_stats_pending_ms / 1000;
@@ -4650,12 +4655,12 @@ static void prepare_inline_image(void) {
     for (int i = 0; i < count; ++i) {
         int index = -1, width = 0, height = 0;
         if (!reader_image_slot(s_reader_session.position.page, i, &index, NULL, &width, &height) ||
-            index < 0 || (size_t)index >= s_image_count || width <= 0 || height <= 0) {
+            index < 0 || (size_t)index >= s_reader_dims_ctx.count || width <= 0 || height <= 0) {
             ESP_LOGW(TAG, "inline %d: slot i=%d width=%d height=%d", i, index, width, height);
             continue;
         }
         uint8_t *encoded = NULL; size_t size = 0; bool png = false;
-        esp_err_t err = book_chapter_image(s_reader_session.position.chapter, s_images[index], &encoded, &size, &png);
+        esp_err_t err = book_chapter_image(s_reader_dims_ctx.chapter, s_reader_dims_ctx.images[index], &encoded, &size, &png);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "inline %d %s: read %s", i, s_images[index], esp_err_to_name(err));
             free(encoded);
@@ -4745,6 +4750,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
         copy_text(s_message, sizeof(s_message), "加载失败，请检查存储卡后重试");
         return false;
     }
+    prepare_chapter_image_dims(chapter, &candidate.content);
     chapter_layout_undo_t undo = {
         .skip = s_chapter_lead_skip, .height = s_chapter_lead_height,
         .width = s_chapter_lead_width, .dims = s_reader_dims_ctx,
@@ -4760,7 +4766,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     // columns at the right vertically -- so drawing and reservation cannot drift apart.
     apply_chapter_lead(candidate.heading, candidate.label, candidate.lead_skip, candidate.lead_height);
     s_reader_dims_ctx = (reader_dims_ctx_t){chapter, candidate.content.images, candidate.content.image_count};
-    book_layout_set_image_dims(reader_image_dims, &s_reader_dims_ctx);
+    book_layout_set_image_dims(NULL, NULL);
     reader_chapter_result_t result = reader_chapter_apply_locked(&s_reader_session, &candidate,
                                                                 body_rect(), s_px, &rollback);
     if (result != READER_CHAPTER_APPLIED) {
@@ -4819,6 +4825,7 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
         copy_text(s_message, sizeof(s_message), "加载失败，请检查存储卡后重试");
         return false;
     }
+    prepare_chapter_image_dims(chapter, &candidate.content);
     chapter_layout_undo_t undo = {
         .skip = s_chapter_lead_skip, .height = s_chapter_lead_height,
         .width = s_chapter_lead_width, .dims = s_reader_dims_ctx,
@@ -4831,7 +4838,7 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
     invalidate_prep();
     apply_chapter_lead(candidate.heading, candidate.label, candidate.lead_skip, candidate.lead_height);
     s_reader_dims_ctx = (reader_dims_ctx_t){chapter, candidate.content.images, candidate.content.image_count};
-    book_layout_set_image_dims(reader_image_dims, &s_reader_dims_ctx);
+    book_layout_set_image_dims(NULL, NULL);
     reader_chapter_result_t result = reader_chapter_apply_locked(&s_reader_session, &candidate,
                                                                  body_rect(), s_px, &rollback);
     if (result != READER_CHAPTER_APPLIED) {
@@ -6312,6 +6319,16 @@ static bool on_system_overlay(app_ctx_t *ctx) {
     return on_system_overlay_opts(ctx, true);
 }
 
+static app_redraw_t reader_reflow_redraw(reader_reflow_result_t result) {
+    if (result == READER_REFLOW_LAYOUT_LOST) {
+        // 重排已解锁并交还预绘；保留已有进度，再按既有路径关书。/ Reflow unlocked and handed prefetch back; preserve progress before the existing close path.
+        free_book();
+        s_view = SHELF;
+        return APP_REDRAW_PAGE;
+    }
+    return result == READER_REFLOW_APPLIED ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+}
+
 static app_redraw_t apply_reader_layout(app_ctx_t* ctx, int next_px,
                                         const int next_margin[MARGIN_COUNT],
                                         uint8_t next_line, uint8_t next_para) {
@@ -6320,22 +6337,19 @@ static app_redraw_t apply_reader_layout(app_ctx_t* ctx, int next_px,
     READER_PERF_SCOPE(READER_PERF_ACTION);
 #endif
     (void)ctx;
-    return reader_reflow_layout(reader_reflow_context(), next_px, next_margin, next_line, next_para)
-        ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    return reader_reflow_redraw(reader_reflow_layout(reader_reflow_context(), next_px, next_margin, next_line, next_para));
 }
 
 static app_redraw_t apply_reader_typography(app_ctx_t* ctx, int tracking_index) {
     (void)ctx;
     if (!s_text) return APP_REDRAW_NONE;
-    return reader_reflow_typography(reader_reflow_context(), tracking_index)
-        ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    return reader_reflow_redraw(reader_reflow_typography(reader_reflow_context(), tracking_index));
 }
 
 static app_redraw_t apply_reader_indent(app_ctx_t* ctx, int em, int adjustment) {
     (void)ctx;
     if (!s_text) return APP_REDRAW_NONE;
-    return reader_reflow_indent(reader_reflow_context(), em, adjustment)
-        ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    return reader_reflow_redraw(reader_reflow_indent(reader_reflow_context(), em, adjustment));
 }
 
 static app_redraw_t reader_indent_finish(app_ctx_t *ctx,bool commit) {
@@ -6435,13 +6449,14 @@ static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
     lock_draw();
     size_t off = book_layout_page_start_offset(s_reader_session.position.page);
     invalidate_prep();
-    bool ok = reader_reflow_option_locked(reader_reflow_context(), kind, previous, off);
-    if (!ok) {
+    reader_reflow_result_t result = reader_reflow_option_locked(reader_reflow_context(), kind, previous, off);
+    if (result != READER_REFLOW_APPLIED) {
         copy_text(s_reader_notice, sizeof(s_reader_notice), "排版失败，请重试");
         s_reader_notice_until = esp_timer_get_time() / 1000 + 1800;
     }
     unlock_draw();
-    if (ok) {
+    if (result == READER_REFLOW_LAYOUT_LOST) (void)reader_reflow_redraw(result);
+    else if (result == READER_REFLOW_APPLIED) {
         release_page_images();
         prepare_inline_image();
         s_jump_offset = SIZE_MAX;
@@ -6472,6 +6487,7 @@ static app_redraw_t reader_return(app_ctx_t *ctx) {
 
 
 static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item_t* item) {
+    (void)ctx;
     if (!item || !strcmp(ttf_font_path(), item->path)) return APP_REDRAW_NONE;
     unsigned embedded_slots = 0;
     for (int slot = TTF_FONT_SLOT_SYSTEM + 1; slot < TTF_FONT_SLOTS; ++slot) {
@@ -6496,11 +6512,12 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
     size_t off = book_layout_page_start_offset(s_reader_session.position.page);
     lock_draw();
     invalidate_prep();
-    bool ok = reader_session_build_layout(&s_reader_session, reader_session_content(&s_reader_session), body_rect(), s_px);
+    bool ok = reader_reflow_build(), restored = false;
     if (ok) s_reader_session.position.page = book_layout_page_for_offset(off);
     else if (previous[0]) {
-        (void)ttf_font_open(previous);
-        (void)reader_session_build_layout(&s_reader_session, reader_session_content(&s_reader_session), body_rect(), s_px);
+        // 只有原字体确实恢复后才能重建旧布局，不能接受字体层的其他回退。/ Rebuild only after restoring the original face, rejecting other font-layer fallbacks.
+        restored = ttf_font_open(previous) == ESP_OK && !strcmp(ttf_font_path(), previous) && reader_reflow_build();
+        if (restored) s_reader_session.position.page = book_layout_page_for_offset(off);
     }
     unlock_draw();
     if (!ok) {
@@ -6509,7 +6526,7 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
                  (int)app_settings_book_fonts(), embedded_slots, item->path);
-        return APP_REDRAW_NONE;
+        return reader_reflow_redraw(restored ? READER_REFLOW_UNCHANGED : READER_REFLOW_LAYOUT_LOST);
     }
     app_settings_set_font_path(item->path);
     const bool nvs_matched = !strcmp(app_settings_font_path(), item->path);
@@ -6560,6 +6577,7 @@ static app_redraw_t apply_reader_chrome_layout(int header, int footer, bool prog
         if (reflow) {
             refresh_chapter_lead();
             restored = reader_reflow_build();
+            if (restored) s_reader_session.position.page = book_layout_page_for_offset(offset);
         }
     }
     unlock_draw();
@@ -6603,6 +6621,7 @@ static app_redraw_t apply_reader_chrome_visibility(bool header_visible, bool foo
         if (reflow) {
             refresh_chapter_lead();
             restored = reader_reflow_build();
+            if (restored) s_reader_session.position.page = book_layout_page_for_offset(offset);
         }
     }
     unlock_draw();

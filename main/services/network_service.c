@@ -159,7 +159,7 @@ static esp_err_t acquire_bearer(network_bearer_t bearer, network_use_t use, netw
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true))
         return MEMORY_PEAK_BUSY;
-    if (s_radios_paused) {
+    if (s_radios_paused || atomic_load(&s_drop_wifi_session)) {
         atomic_store(&s_cellular_control, false);
         return MEMORY_PEAK_BUSY;
     }
@@ -267,7 +267,8 @@ static void stop_unused_business_wifi(void) {
     if (!atomic_load(&s_wifi_owned_by_business) || atomic_load(&s_wifi_leases)) return;
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return;
-    if (!atomic_load(&s_wifi_leases) && atomic_load(&s_wifi_owned_by_business) && wifi_transfer_try_stop_if_idle())
+    if (!atomic_load(&s_drop_wifi_session) && !atomic_load(&s_wifi_leases) &&
+        atomic_load(&s_wifi_owned_by_business) && wifi_transfer_try_stop_if_idle())
         atomic_store(&s_wifi_owned_by_business, false);
     atomic_store(&s_cellular_control, false);
 }
@@ -358,6 +359,10 @@ void network_service_resume_after_sleep(void) {
 bool network_service_pause_for_sleep(void) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return false;
+    if (atomic_load(&s_drop_wifi_session)) {
+        atomic_store(&s_cellular_control, false);
+        return false;
+    }
     bool paused = s_radios_paused;
     if (!paused && !atomic_load(&s_wifi_leases) && !atomic_load(&s_cellular_leases) && wifi_transfer_pause_for_sleep()) {
         paused = cellular_service_pause_for_sleep();
@@ -375,9 +380,19 @@ bool network_service_pause_for_sleep(void) {
 static bool stop_owned_wifi_under_gate(uint32_t session_id, bool media_lost);
 
 void network_service_poll(void) {
+    // 普通离页重试也必须在任务内等待 HTTP，不能把等待移到 UI 的轮询。
+    // Deferred ordinary exits must join HTTP in a task too, never on the UI poll.
+    const uint32_t dropped = atomic_load(&s_drop_wifi_session);
+    if (dropped) (void)network_service_stop_owned_wifi(dropped, false);
     stop_unused_business_wifi();
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return;
+    // 停服失败后的重试只交给停服任务，UI 轮询不能接手同步回滚。
+    // Only the stop task retries failed teardown; UI polling must not take over a synchronous rollback.
+    if (atomic_load(&s_drop_wifi_session)) {
+        atomic_store(&s_cellular_control, false);
+        return;
+    }
     stop_unused_business_cellular_under_gate();
     resume_under_gate();
     if (s_radios_paused) {
@@ -387,9 +402,6 @@ void network_service_poll(void) {
     uint32_t lost = atomic_load(&s_drop_media_wifi_session);
     if (lost && stop_owned_wifi_under_gate(lost, true))
         (void)atomic_compare_exchange_strong(&s_drop_media_wifi_session, &lost, 0);
-    uint32_t dropped = atomic_load(&s_drop_wifi_session);
-    if (dropped && stop_owned_wifi_under_gate(dropped, false))
-        (void)atomic_compare_exchange_strong(&s_drop_wifi_session, &dropped, 0);
     if (!atomic_load(&s_wifi_leases)) wifi_transfer_recover_stuck_sta();
     wifi_transfer_status_t wifi;
     wifi_transfer_get_status(&wifi);
@@ -458,7 +470,7 @@ esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true))
         return MEMORY_PEAK_BUSY;
 
-    if (s_radios_paused) {
+    if (s_radios_paused || atomic_load(&s_drop_wifi_session)) {
         atomic_store(&s_cellular_control, false);
         return MEMORY_PEAK_BUSY;
     }
@@ -536,6 +548,12 @@ static esp_err_t local_wifi(const wifi_transfer_cfg_t *cfg, wifi_transfer_networ
                             uint32_t *session_id) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return MEMORY_PEAK_BUSY;
+    // 取得门后再读失败标记，覆盖停服任务刚发布重试并交还控制门的交错。
+    // Read retry state after taking the gate, including a stop task that just published failure and released it.
+    if (atomic_load(&s_drop_wifi_session)) {
+        atomic_store(&s_cellular_control, false);
+        return MEMORY_PEAK_BUSY;
+    }
     memory_peak_token_t peak = 0;
     esp_err_t err = s_radios_paused ? MEMORY_PEAK_BUSY : ESP_ERR_INVALID_STATE;
     if (!s_radios_paused && !atomic_load(&s_cellular_leases) && !atomic_load(&s_wifi_leases)) {
@@ -583,7 +601,8 @@ static esp_err_t local_wifi(const wifi_transfer_cfg_t *cfg, wifi_transfer_networ
 bool network_service_stop_local_wifi(void) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return false;
-    const bool stopped = !atomic_load(&s_wifi_leases) && wifi_transfer_try_stop_if_idle();
+    const bool stopped = !atomic_load(&s_drop_wifi_session) &&
+        !atomic_load(&s_wifi_leases) && wifi_transfer_try_stop_if_idle();
     if (stopped && s_switch.target == NETWORK_BEARER_WIFI) s_switch.target = NETWORK_BEARER_NONE;
     atomic_store(&s_cellular_control, false);
     return stopped;
@@ -609,14 +628,52 @@ static bool stop_owned_wifi_under_gate(uint32_t session_id, bool media_lost) {
     return stopped;
 }
 
+static void stop_owned_wifi_task(void *ctx) {
+    const uint32_t session_id = (uint32_t)(uintptr_t)ctx;
+    if (!stop_owned_wifi_under_gate(session_id, false))
+        atomic_store(&s_drop_wifi_session, session_id);
+    atomic_store(&s_cellular_control, false);
+    vTaskDelete(NULL);
+}
+
 bool network_service_stop_owned_wifi(uint32_t session_id, bool media_lost) {
     if (!session_id) return true;
     if (media_lost) wifi_transfer_block_local_files(session_id);
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return false;
-    const bool stopped = stop_owned_wifi_under_gate(session_id, media_lost);
-    atomic_store(&s_cellular_control, false);
-    return stopped;
+    if (media_lost) {
+        const bool stopped = stop_owned_wifi_under_gate(session_id, true);
+        atomic_store(&s_cellular_control, false);
+        return stopped;
+    }
+    wifi_transfer_status_t status;
+    wifi_transfer_get_status(&status);
+    uint32_t pending = session_id;
+    if (status.session_id != session_id || !status.owns_radio) {
+        (void)atomic_compare_exchange_strong(&s_drop_wifi_session, &pending, 0);
+        atomic_store(&s_cellular_control, false);
+        return true;
+    }
+    if (status.network_only && atomic_load(&s_wifi_leases)) {
+        const bool stopped = stop_owned_wifi_under_gate(session_id, false);
+        (void)atomic_compare_exchange_strong(&s_drop_wifi_session, &pending, 0);
+        atomic_store(&s_cellular_control, false);
+        return stopped;
+    }
+    if (!wifi_transfer_begin_stop_if_idle(atomic_load(&s_wifi_leases) != 0)) {
+        atomic_store(&s_cellular_control, false);
+        return false;
+    }
+    (void)atomic_compare_exchange_strong(&s_drop_wifi_session, &pending, 0);
+    // 控制门移交停服任务，HTTP 退场前禁止启动、扫描或取得新租约。
+    // Hand the bearer gate to the stop task; no start, scan or new lease until HTTP has joined.
+    if (xTaskCreate(stop_owned_wifi_task, "wifi_stop", 4096,
+                    (void *)(uintptr_t)session_id, 5, NULL) != pdPASS) {
+        atomic_store(&s_drop_wifi_session, session_id);
+        atomic_store(&s_cellular_control, false);
+        return false;
+    }
+    return true;
 }
 
 void network_service_drop_owned_wifi(uint32_t session_id, bool media_lost) {
@@ -679,6 +736,10 @@ esp_err_t network_service_borrow_ready_wifi(network_lease_t *lease) {
     *lease = (network_lease_t){0};
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return MEMORY_PEAK_BUSY;
+    if (atomic_load(&s_drop_wifi_session)) {
+        atomic_store(&s_cellular_control, false);
+        return MEMORY_PEAK_BUSY;
+    }
     wifi_transfer_status_t wifi = {0};
     wifi_transfer_get_status(&wifi);
     esp_err_t error = ESP_ERR_INVALID_STATE;

@@ -28,7 +28,7 @@
 
 ## 构建、测试、刷机与发布
 
-- **构建与本机环境**：使用 ESP-IDF v6.1，`esp32s31` 为 preview 目标，构建必须带 `--preview`（`sdkconfig.defaults` 为产品配置，`sdkconfig.ci` 仅叠加警告；CI 不替代真机验证）。本机构建与宿主回归必须先遵循 [本机环境硬约束](docs/ONBOARDING.md#本机环境硬约束--local-environment-hard-rules)：固定 IDF v6.1 / Python 3.13 路径禁裸跑 `idf.py`；macOS 禁用系统 clang/cc/gcc，使用 CLT、限时 sanitizer 探针与 `tools/run_reader_baseline.py`，无输出超 30 秒即停止并留日志，禁全局关闭 sanitizer；环境检查失败不得跑全量回归、冷构建或刷机。
+- **构建与本机环境**：使用 ESP-IDF v6.1，`esp32s31` 为 preview 目标，构建必须带 `--preview`（`sdkconfig.defaults` 为产品配置，`sdkconfig.ci` 仅叠加警告；CI 不替代真机验证）。本机构建与宿主回归必须先遵循 [本机环境硬约束](docs/ONBOARDING.md#本机环境硬约束--local-environment-hard-rules)：固定 IDF v6.1 / Python 3.13，优先项目级 `tools/dev.py doctor/build/test`，禁裸跑 `idf.py`；macOS 禁用系统 clang/cc/gcc，使用 CLT、限时 sanitizer 探针与 `tools/run_reader_baseline.py`，无输出超 30 秒即停止并留日志，禁全局关闭 sanitizer；环境检查失败不得跑全量回归、冷构建或刷机。
 - **本地刷机**：优先使用本仓 [mogo-e4p-flash](.agents/skills/mogo-e4p-flash/SKILL.md) 与 `python3 tools/flash_fast.py flash --yes`（默认及上限 180 秒，末尾 10 秒用于安全清理与恢复；使用官方 S31 RAM stub，不回退 ROM 读取、不硬编码活动槽、不自动退回整机擦写、不刷旧包；skill 仅放本仓 `.agents/skills/`，不安装全局）。开发构建阶段可先 `prepare --build-dir` 登记构建。每次刷机、超时准备或整机恢复均须用户明确授权，设计或测试工具不代表刷机授权。
 - **本地版本与产物**：日常本地测试沿用当前正式发布的固件版本号，用日期和说明区分，不另增 rc 编号；本地包放忽略构建目录，严禁覆盖 `flash/` 中已发布的固定下载文件。联网 OTA 不同版本专项测试须先获明确授权。
 - **正式发布**：完整遵循 [正式发布契约](docs/development/guides/RELEASE.md)——正式标签前先提交准确的中文 OTA 日志（≤383 字节），核对当前 `origin`，以同源产物同步 GitHub Release、官网刷机、TF 下载与 OTA 草稿，遵守不可覆盖已发布附件与管理员审核边界。调用治理不授予发布权限。

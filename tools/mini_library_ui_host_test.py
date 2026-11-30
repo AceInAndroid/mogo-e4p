@@ -52,6 +52,7 @@ int main(int argc,char **argv){
   v.recent=true;assert(ui_mini_library_hit(r,&v,620,r.y+435).action==UI_MINI_NONE);
   assert(ui_mini_library_hit(r,&v,342,r.y-1).action==UI_MINI_NONE);
   if(n){assert(ui_mini_library_hit(r,&v,342,r.y+184).action==UI_MINI_OPEN);assert(ui_mini_library_hit(r,&v,612,r.y+400).action==UI_MINI_NONE);}
+  if(selected+1==(n?n:1))fprintf(stderr,"Mini-library raster and hit checks complete for slot %u, %u books\n",slot,n);
  }
  for(unsigned i=0;i<5;++i)assert(hits[i]);
  EpdRect r={0,640,684,472};allowed_top=640;allowed_bottom=UI_NAV_CLEAN_END;

@@ -226,4 +226,5 @@ int main(void){
     listed=0;assert(!book_progress_list(record_list_visit,NULL) && !listed);
     assert(!rmdir("progress") && !chdir("/") && !rmdir(work));
     puts("book progress: legacy v1/v2, interrupted bucket/root promotion, cleanup retry, 601 FAT rows and zero per-book NVS keys passed");
+    return 0;
 }

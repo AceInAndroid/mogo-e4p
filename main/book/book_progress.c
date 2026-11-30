@@ -127,6 +127,47 @@ bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
     return ok;
 }
 typedef struct {
+    uintptr_t handle;
+    book_progress_query_fn query;
+    book_progress_result_fn result;
+    void* ctx;
+    const char* path;
+    uint32_t size;
+} batch_t;
+static const char* batch_path(size_t index, void* ctx) {
+    batch_t* b = ctx;
+    if (!b->query(index, &b->path, &b->size, b->ctx) || !path_valid(b->path)) return NULL;
+    return b->path;
+}
+static bool batch_result(size_t index, esp_err_t error, const uint8_t* data, size_t len, void* ctx) {
+    batch_t* b = ctx;
+    uint8_t old[RECORD_CAP];
+    if (error != ESP_OK) {
+        char key[11];
+        progress_key(b->path, key);
+        error = legacy((nvs_handle_t)b->handle, key, b->path, old, &len);
+        data = old;
+    }
+    book_progress_t value;
+    bool found = error == ESP_OK && data && len >= HEADER_SIZE + 2 && len <= RECORD_CAP &&
+                 decode(data, &value) && value.file_size == b->size;
+    b->result(index, found ? &value : NULL, b->ctx);
+    return true;
+}
+void book_progress_load_batch(uintptr_t handle, size_t count, book_progress_query_fn query,
+                              book_progress_result_fn result, void* ctx) {
+    if (!count || !query || !result) return;
+    batch_t batch = { .handle = handle, .query = query, .result = result, .ctx = ctx };
+    if (!batch_path(0, &batch)) return;
+    if (book_store_prepare_data() == ESP_OK)
+        progress_store_get_batch(count, batch_path, batch_result, &batch);
+    else {
+        // 卷不可用时仍借用旧句柄续读，不反复挂载。/ Preserve legacy resume on an unavailable volume without repeated mount attempts.
+        for (size_t i = 0; i < count && batch_path(i, &batch); ++i)
+            (void)batch_result(i, ESP_ERR_NOT_FOUND, NULL, 0, &batch);
+    }
+}
+typedef struct {
     book_progress_visit_fn visit;
     void* ctx;
     bool stopped;

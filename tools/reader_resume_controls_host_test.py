@@ -77,6 +77,8 @@ static bool book_layout_build_blocks(const char *text,size_t len,const void *blo
  if(failed_reflows){--failed_reflows;return false;}layout_span=r.height;return true;
 }
 static void save_progress(void){++saves;}
+static unsigned reflow_closes;
+static void free_book(void){assert(!draw_locked);++reflow_closes;s_text=NULL;}
 static unsigned excerpt_repositions;
 static void reader_excerpt_reposition(void){++excerpt_repositions;}
 static size_t book_chapter_count(void){return 2;}
@@ -135,6 +137,9 @@ int main(void){
  assert(apply_reader_indent(&ctx,3,12)==APP_REDRAW_NONE&&indent==2&&adjustment==-7&&layout_indent==2&&layout_adjustment==-7&&saves==1);
  assert(book_layout_page_start_offset(s_page)==anchor&&!draw_locked);
  assert(apply_reader_indent(&ctx,2,101)==APP_REDRAW_NONE&&saves==1);
+ failed_reflows=2;
+ assert(apply_reader_indent(&ctx,3,12)==APP_REDRAW_PAGE&&s_view==SHELF&&!s_text);
+ assert(!draw_locked&&reflow_closes==1&&saves==1&&indent==2&&adjustment==-7);
 
  // Reopen/resume preserve their return origin; bar preferences are global and unchanged.
  for(int hidden=0;hidden<2;++hidden){

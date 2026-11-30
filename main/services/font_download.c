@@ -12,6 +12,7 @@
 #include "board_sd.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,6 +25,7 @@
 #define FONT_NOMINAL_BYTES 7666968u
 #define FONT_MIN_BYTES (4u * 1024u * 1024u)
 #define FONT_MAX_BYTES (24u * 1024u * 1024u)
+#define FONT_CHUNK_BYTES 4096u
 #define FONT_HTTP_TIMEOUT_MS 10000
 
 // 国内 CTAN 镜像均经 HTTPS 直出 200，按优先级顺序自动回退；路径不带版本号，
@@ -101,7 +103,7 @@ static bool validate_ttf_file(FILE* file, uint32_t file_size) {
     return read_be32(magic) == 0x5F0F3CF5u;
 }
 
-static font_job_state_t download_from_mirror(const char* url, struct ifreq* iface, uint64_t free_bytes) {
+static font_job_state_t download_from_mirror(const char* url, struct ifreq* iface, uint64_t free_bytes, char* buf) {
     esp_http_client_handle_t http = NULL;
     FILE* file = NULL;
     bool own_temp = false;
@@ -133,10 +135,9 @@ static font_job_state_t download_from_mirror(const char* url, struct ifreq* ifac
     if (!file) goto done;
     own_temp = true;
     uint32_t total = 0;
-    char buf[4096];
     while (total < expected && !atomic_load(&cancelled)) {
         unsigned n = expected - total;
-        if (n > sizeof(buf)) n = sizeof(buf);
+        if (n > FONT_CHUNK_BYTES) n = FONT_CHUNK_BYTES;
         int got = esp_http_client_read(http, buf, (int)n);
         if (got <= 0 || atomic_load(&cancelled) || fwrite(buf, 1, (size_t)got, file) != (size_t)got)
             goto done;
@@ -190,12 +191,14 @@ static font_job_state_t receive_font(void) {
     struct ifreq iface = { 0 };
     esp_netif_t* sta = wifi_transfer_netif();
     font_job_state_t result = FONT_FAILED;
-    if (sta && esp_netif_get_netif_impl_name(sta, iface.ifr_name) == ESP_OK) {
+    char* buf = heap_caps_malloc(FONT_CHUNK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf && sta && esp_netif_get_netif_impl_name(sta, iface.ifr_name) == ESP_OK) {
         for (unsigned i = 0; i < MIRROR_COUNT && !atomic_load(&cancelled); ++i) {
-            result = download_from_mirror(mirrors[i], &iface, card.free_bytes);
+            result = download_from_mirror(mirrors[i], &iface, card.free_bytes, buf);
             if (result == FONT_READY || result == FONT_NO_SPACE || result == FONT_CANCELLED) break;
         }
     }
+    heap_caps_free(buf);
     network_service_release(&lease);
     return atomic_load(&cancelled) ? FONT_CANCELLED : result;
 }

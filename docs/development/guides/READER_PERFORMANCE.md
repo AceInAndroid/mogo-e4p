@@ -210,3 +210,17 @@ python3 tools/summarize_reader_memory.py serial.log --output build/reader-memory
 
 重复进出应比较相同书籍、字体、位置及背景下的 `reader_exit` 与常驻缓存范围，并结合完整堆空闲量、最大连续块、任务退出后的调度时机判断；汇总工具仅报告首末值和范围，不自动宣称泄漏或已回收全部资源。首次启动后开书与同一位置再次打开需分开采集，并记录重启、字体加载、设置与文件散列；重开书不会主动清除字体缓存，不能称为完全冷缓存。
 For repeated entry/exit, compare `reader_exit` and retained-cache ranges with the same book, font, position and background, alongside heap free/largest blocks and scheduling after task deletion. The summary reports first/last values and ranges without claiming leaks or complete reclamation. Capture first open after boot separately from reopening the same position, recording restart, font loading, settings and file hashes. Reopening does not forcibly clear font caches and is not a fully cold-cache run.
+
+## 重排恢复与进度读取 / Reflow recovery and progress reads
+
+`reader_reflow` 区分未修改、应用成功与布局丢失。新布局失败后恢复原设置并重建，恢复成功按原字节锚点定位；两次构建均失败时，页面先解锁并交还预绘，再关闭无效阅读会话返回书架，不用空布局覆盖已存进度。字体切换也检查原字体与原布局是否确实恢复。`reflow` 和 `controls` 注入构建失败并检查页面恢复顺序。
+`reader_reflow` distinguishes unchanged, applied and lost-layout results. Failed changes restore settings and rebuild at the original byte anchor. If both builds fail, the page unlocks and hands prefetch back before closing the invalid session and returning to the shelf, preserving saved progress. Font switches also verify actual face/layout restoration. `reflow` and `controls` inject failures and check page recovery order.
+
+每次 `book_shelf_scan_dir()` 收集条目并关闭目录后，按既有 32 个进度桶批量查询新增书籍；每次只持有一桶及每本一个 `size_t` 的分组索引，索引分配失败回退逐本查询。完整路径、文件大小、旧 NVS 和坏桶备份规则不变；不同根目录调用独立成批，历史补入仍单独枚举。`book` 中的批量回归用真实目录与进度文件比较 100/500/1000 本结果并统计整桶读取次数。此计数不表示设备端耗时或整个书架所有阶段的加速比例。
+After each `book_shelf_scan_dir()` closes its directories, newly collected books are queried by the existing 32 progress buckets. Only one bucket and one `size_t` grouping index per book are retained; index allocation failure falls back to individual queries. Full-path/size checks, legacy NVS and corrupt-bucket backup rules remain intact. Separate root scans form separate batches; history backfill still enumerates independently. The `book` batch regression compares 100/500/1000 books using real directories/progress files and counts full bucket reads. These counts do not establish device timing or a speedup for every shelf phase.
+
+书架元数据缓存加载后，在 PSRAM 建立临时路径索引。命中时仍核对完整路径、大小和修改时间，重复记录沿用文件顺序。历史补入使用独立索引记录书架条目下标，可跨目录数组扩容。两处均在索引分配失败时使用线性查找。
+The catalog cache indexes validated records in PSRAM and checks the complete path, size and modification time in file order. History backfill indexes catalog positions across reallocations. Both paths retain linear lookup on index allocation failure.
+
+章节分页按有序字体区段二分查找，起点相同时使用最后一个区段。字体下载任务跨镜像复用 4 KiB PSRAM 缓冲区，任务栈仍为 8 KiB。实际 TLS 调用的最低剩余栈需在设备上测量。
+Pagination uses binary search over ordered font runs and selects the last run at an equal offset. The font installer reuses a 4 KiB PSRAM buffer across mirrors on its 8 KiB task stack. TLS stack high-water measurements require a device.

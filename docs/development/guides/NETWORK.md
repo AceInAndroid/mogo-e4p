@@ -65,3 +65,7 @@ NT26 每帧发送前先清除旧 ACK，再启用 SRDY 上升沿中断；发送�
 NT26 接收回调只有在事件成功入队后才把 DMA 缓冲所有权交给主任务；队列满时直接在 ISR 归还该缓冲，不分配内存。描述符错误导致暂停时，在任务上下文确认 CPU 持有的缓冲全部归还后恢复 DMA；中断中不执行重挂和 FIFO 清理。模组启动的对象、事件组或任务分配失败时安全返回，停止时由唯一所有者清理资源。
 
 移动网络设置随后台状态变化自动更新，区分正在连接、未检测到 SIM 卡、注册被拒、连接失败和已连接；信号未知不显示为零。只有 UART 数据握手完成并取得本接口 IP 地址后才判定已连接，单纯注册到运营商不代表天气或 OTA 已可用。未插卡或注册失败时保留 AT 查询通道，不启动 DHCP，也不把失败改回连接中；修正卡状态后可关闭再开启移动网络重试。自动联网模式在终止错误后尝试另一种可用承载，强制 Wi-Fi 或 4G 时保留用户选择并报错。
+### 普通退出与慢请求 / Ordinary exit and slow requests
+
+普通离页由 `wifi_transfer_begin_stop_if_idle()` 原子关闭新请求准入，上传中的退出仍被拒绝。`network_service` 将既有承载控制门交给一次性停服任务，由该任务等待 HTTP 退出并释放门；任务创建或停服失败按会话编号重试，页面重新进入时保留待启动/扫描状态。被业务借用的 STA 仅停文件服务，继续保留网络事件。拔卡仍同步交还文件请求后清理存储。小正文接收复用配网的 15 秒总时限和停止检查，已阻塞的 socket 接收须等当前调用返回。
+Ordinary exits atomically close admission through `wifi_transfer_begin_stop_if_idle()` and still refuse to exit during uploads. `network_service` hands its existing bearer gate to a one-shot stop task that joins HTTP and releases the gate. Task creation/stop failures retry by session ID, and page re-entry retains pending start/scan requests. A business-borrowed STA retains network events while only file serving stops. Media loss still joins file requests synchronously before storage cleanup. Small bodies share provisioning's 15-second deadline/cancellation checks; an already blocked socket receive must return before observing cancellation.

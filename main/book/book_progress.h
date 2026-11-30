@@ -54,6 +54,17 @@ bool book_progress_load(const char* path, uint32_t size, book_progress_t* out);
 /// Read internal FAT first; borrow a legacy NVS handle for fallback, or pass 0 for FAT only.
 bool book_progress_load_handle(uintptr_t handle, const char* path, uint32_t size, book_progress_t* out);
 
+/// 按索引借用路径和大小；false 表示取消，路径在批次期间必须稳定且有效。
+/// Borrow indexed paths and sizes; false cancels, paths must remain valid and stable throughout the batch.
+typedef bool (*book_progress_query_fn)(size_t index, const char** path, uint32_t* size, void* ctx);
+/// 按索引接收结果；NULL 表示无匹配进度，记录仅在回调期间有效。
+/// Receive indexed results; NULL means no matching progress, values live only during the callback.
+typedef void (*book_progress_result_fn)(size_t index, const book_progress_t* progress, void* ctx);
+/// 批量查询沿用单本校验和旧 NVS 回退；借用句柄，0 仅查 FAT，结果顺序不保证。
+/// Batch with single-load validation and legacy NVS fallback; borrow the handle, 0 is FAT-only, result order is unspecified.
+void book_progress_load_batch(uintptr_t handle, size_t count, book_progress_query_fn query,
+                              book_progress_result_fn result, void* ctx);
+
 /// 遍历回调：progress 只在回调期间有效，返回 false 提前结束。
 /// Visit callback: progress is valid only for the duration of the call; return false to stop early.
 typedef bool (*book_progress_visit_fn)(const char* path, const book_progress_t* progress, void* ctx);

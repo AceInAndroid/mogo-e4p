@@ -37,6 +37,8 @@ typedef struct {
 struct book_shelf_cache {
     char path[160];
     book_shelf_cache_record_t *records;
+    uint16_t *slots;
+    uint32_t mask;
     uint32_t count;
 };
 
@@ -48,6 +50,23 @@ static uint64_t cache_hash_update(uint64_t hash, const void *data, size_t size) 
 
 static uint64_t cache_hash(const void *data, size_t size) {
     return cache_hash_update(UINT64_C(1469598103934665603), data, size);
+}
+
+// 索引按文件顺序插入；开放寻址保留同路径记录的原始匹配顺序。
+// Insert in file order so linear probing retains the original order of duplicate paths.
+static void cache_index_build(book_shelf_cache_t *cache) {
+    if (!cache->count) return;
+    uint32_t capacity = 2;
+    while (capacity < cache->count * 2) capacity *= 2;
+    cache->slots = heap_caps_calloc(capacity, sizeof(*cache->slots), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!cache->slots) return;
+    cache->mask = capacity - 1;
+    for (uint32_t i = 0; i < cache->count; ++i) {
+        const char *path = cache->records[i].path;
+        uint32_t slot = cache_hash(path, strlen(path)) & cache->mask;
+        while (cache->slots[slot]) slot = (slot + 1) & cache->mask;
+        cache->slots[slot] = (uint16_t)(i + 1);
+    }
 }
 
 static bool cache_record_strings_valid(const book_shelf_cache_record_t *record) {
@@ -95,7 +114,10 @@ book_shelf_cache_t *book_shelf_cache_open(const char *identity) {
             for (uint32_t i = 0; i < header.count && valid; ++i)
                 valid = cache_record_strings_valid(&cache->records[i]);
             valid = valid && hash == header.checksum;
-            if (valid) cache->count = header.count;
+            if (valid) {
+                cache->count = header.count;
+                cache_index_build(cache);
+            }
         }
     }
     fclose(file);
@@ -111,8 +133,16 @@ bool book_shelf_cache_lookup(const book_shelf_cache_t *cache, const char *path, 
                              int64_t modified, char *name, size_t name_cap,
                              char *author, size_t author_cap) {
     if (!cache || !path) return false;
+    uint32_t slot = cache->slots ? cache_hash(path, strlen(path)) & cache->mask : 0;
     for (uint32_t i = 0; i < cache->count; ++i) {
-        const book_shelf_cache_record_t *record = &cache->records[i];
+        uint32_t index = i;
+        if (cache->slots) {
+            uint16_t entry = cache->slots[slot];
+            if (!entry) return false;
+            index = entry - 1;
+            slot = (slot + 1) & cache->mask;
+        }
+        const book_shelf_cache_record_t *record = &cache->records[index];
         if (record->size != size || record->modified != modified || strcmp(record->path, path)) continue;
         if (name && name_cap) snprintf(name, name_cap, "%s", record->name);
         if (author && author_cap) snprintf(author, author_cap, "%s", record->author);
@@ -172,6 +202,7 @@ bool book_shelf_cache_save(book_shelf_cache_t *cache, const book_shelf_entry_t *
 
 void book_shelf_cache_close(book_shelf_cache_t *cache) {
     if (!cache) return;
+    free(cache->slots);
     free(cache->records);
     free(cache);
 }

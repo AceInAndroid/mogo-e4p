@@ -283,6 +283,7 @@ int main(int argc,char **argv){
     size_t old=live;assert(ui_weather_prepare()&&live-old==684u*472u/2u);
     assert(ui_weather_prepare()&&live-old==684u*472u/2u);
     packed_backgrounds(f,before);
+    fprintf(stderr,"Weather packed background checks complete\n");
     equivalent_halo(f,before);
     const int codes[]={100,305,101,400,501,302,507,502,404,104,999};
     const int scene_codes[]={100,305,101,400,501,302,507,404,104};
@@ -332,6 +333,7 @@ int main(int argc,char **argv){
             view.forecast.stale=false;view.notice[0]=0;
             view.has_city=false;ui_weather_draw(f,region,false,&view,0);outside(f,before,region);
             view.has_city=true;
+            fprintf(stderr,"Weather raster checks complete for rotation %u, region %u\n",rotation,slot);
         }
     }
     if(argc==3)previews(f,argv[2]);

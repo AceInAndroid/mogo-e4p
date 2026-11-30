@@ -7,7 +7,7 @@
  * CloudZao 使用独立接收入口，不将云端客户端归为浏览器传书模式。
  * CloudZao has a separate receive entry and is not a browser transfer mode.
  *
- * 冻结：按用户双模式要求提供热点与已有WiFi；离开传书时停服，配网后已连接的 STA 保持在线；深睡/断电会中断传输。
+ * 冻结：按用户双模式要求提供热点与已有WiFi；离开传书时关闭准入并异步停服，配网后已连接的 STA 保持在线；深睡/断电会中断传输。
  * render只画快照；内置存储单文件上限由book_store提供，不格式化TF卡。
  * 上传并发扫描曾欠载，页内增加预填余量；离页停服后恢复，不改波形或像素时钟。
  * 用户要求设备端配网：停服后扫描选网，ASCII密码只在连接保存时写入，离开输入页即清空。
@@ -22,7 +22,9 @@
  * 正在上传时禁止主动切页；USB 退出必须先断开电脑再启动本机重新挂载。
  * 用户要求多网络：附近列表标记已保存，独立列表可连接、改密码和逐个遗忘；六行复用底部说明空间。
  * User-requested multi-network UI marks saved nearby entries and provides connect/edit/forget management; six rows reclaim footer space.
- * Frozen: AP/STA transfer stops on exit while a provisioned connected STA stays online; deep sleep or power loss interrupts transfer.
+ * 用户授权修复慢请求退出：普通离页先关闭准入，网络任务等待 HTTP 退场；上传仍禁退出，拔卡仍等待文件退场。
+ * User-authorized slow-request exit fix: ordinary exit closes admission before a network task joins HTTP; uploads block exit and media loss still joins file requests.
+ * Frozen: AP/STA transfer closes admission on exit and stops asynchronously while a provisioned connected STA stays online; deep sleep or power loss interrupts transfer.
  * Render only paints snapshots; book_store defines the flash file limit. Never format the TF card.
  * Concurrent uploads underrun scan queues; increase prefill until service exit without changing waveforms or pixel clocks.
  * User-requested device provisioning scans while stopped; save ASCII passwords only on connect and clear input on leaving the editor.
@@ -1548,6 +1550,7 @@ static app_redraw_t network_ui_tick(app_ctx_t* ctx) {
         wifi_transfer_cfg_t cfg = {.mode = WIFI_TRANSFER_MODE_STA, .network_only = true,
                                    .use_selected_wifi = s_use_selected_wifi};
         esp_err_t err = start_owned_session(&cfg);
+        if (memory_peak_is_busy(err)) { s_network_connect_pending = true; return APP_REDRAW_NONE; }
         if (err != ESP_OK) {
             const char *hint = memory_peak_hint(err);
             const char *message = !s_use_selected_wifi && s_saved_configured && err == ESP_ERR_NOT_FOUND
@@ -1583,6 +1586,9 @@ static app_redraw_t network_ui_tick(app_ctx_t* ctx) {
     // This prevents the hosted radio from competing with the UI cache at init.
     ttf_font_cache_clear();
     esp_err_t err = network_service_scan_wifi(s_networks, &s_network_count);
+    // 异步停服期间保留扫描请求，等待控制门释放后继续配网。
+    // Keep the scan pending during asynchronous teardown and provision once the gate is released.
+    if (memory_peak_is_busy(err)) { s_scan_pending = true; return APP_REDRAW_NONE; }
     s_scan_error = err;
     if (err != ESP_OK) {
         s_network_count = 0;
@@ -2349,6 +2355,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             err = start_owned_session(&cfg);
             if (err == ESP_OK) s_free = book_store_free_bytes(&s_root);
         }
+        // 快速重进等待旧会话退场，沿用已有繁忙重试，不显示永久启动失败。
+        // Rapid re-entry retries existing busy admission until the previous session has stopped.
+        if (memory_peak_is_busy(err)) { s_start_pending = true; return APP_REDRAW_NONE; }
         s_status.mode = s_mode;
         if (err != ESP_OK) { s_status.state = WIFI_TRANSFER_ERROR; s_status.last_error = err; }
         if (err == ESP_OK) prepare_qr();

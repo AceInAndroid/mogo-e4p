@@ -54,7 +54,8 @@ static uint8_t line_spacing=130;
 static int s_px=36,s_margin[4]={24,24,0,0},s_reader_slider=-1;
 static int s_reader_preview_px,s_reader_preview_margin[4],s_reader_preview_line;
 static int s_reader_preview_para,s_reader_preview_tracking;
-static bool fail_layout;
+static bool fail_layout,draw_locked;
+static unsigned failed_reflows,freed;
 static uint8_t s_book_tracking=15,s_book_para=25;
 static unsigned writes,saves,builds,invalidations;
 static char s_text_storage[1],*s_text=s_text_storage;
@@ -82,14 +83,16 @@ static EpdRect body_rect_for_tracking(int tracking){
 static EpdRect body_rect(void){return body_rect_for_tracking(s_book_tracking);}
 static size_t book_layout_page_start_offset(size_t page){return page*100;}
 static size_t book_layout_page_for_offset(size_t off){return off/100;}
-static void lock_draw(void){}
-static void unlock_draw(void){}
+static void lock_draw(void){assert(!draw_locked);draw_locked=true;}
+static void unlock_draw(void){assert(draw_locked);draw_locked=false;}
+static void free_book(void){assert(!draw_locked);++freed;s_text=NULL;}
 static void invalidate_prep(void){++invalidations;}
 static void refresh_chapter_lead(void){}
 static void book_layout_set_typography(int pixels){typography=pixels;}
 static bool book_layout_build_blocks(const char *text,size_t length,const void *blocks,size_t count,EpdRect rect,int px){
  assert(text==s_text&&length==s_text_len&&blocks==s_blocks&&count==s_block_count);
- assert(rect.width==636&&px==s_px);++builds;return !fail_layout;
+ assert(rect.width==636&&px==s_px&&draw_locked);++builds;
+ if(failed_reflows){--failed_reflows;return false;}return !fail_layout;
 }
 static void save_progress(void){++saves;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
@@ -154,11 +157,12 @@ static ui_gesture_t gesture;
 static app_ctx_t drag_ctx;
 static void reset_drag(int slider){
  ui_gesture_reset(&gesture);touch=(app_touch_t){0};drag_ctx=(app_ctx_t){.touch=&touch};
+ s_view=READING;s_text=s_text_storage;
  s_reader_panel=slider==0?READER_PANEL_FONT_SETTINGS:READER_PANEL_LAYOUT_SETTINGS;
  s_reader_slider=-1;s_reader_slider_feedback_pending=false;crop=reader_slider_refresh_rect(slider);
  s_book_tracking=15;stored_tracking=207;typography=0;s_px=36;line_spacing=130;s_book_para=25;
  for(int i=0;i<4;++i)s_margin[i]=24;
- paints=pushes=layout_calls=0;builds=writes=saves=0;
+ paints=pushes=layout_calls=0;builds=writes=saves=freed=failed_reflows=0;
 }
 static app_redraw_t feed(int64_t ms,int contacts,int x,int y){
  const bool was_touched=touch.touched;
@@ -208,8 +212,14 @@ static void drag_cases(void){
  assert(!writes&&!saves&&!builds&&pushes==2&&s_book_tracking==15);
 
  reset_drag(7);feed(0,1,342,cy);feed(5,1,470,cy);tick(7,true);
- fail_layout=true;assert(feed(10,0,0,0)==APP_REDRAW_AREA);fail_layout=false;
+ failed_reflows=1;assert(feed(10,0,0,0)==APP_REDRAW_AREA);
  assert(builds==2&&!writes&&!saves&&pushes==2&&s_book_tracking==15);
+
+ // 双失败结束预览并重绘书架，不再绘制滑杆或保存进度。/ A double failure ends the preview and redraws the shelf without slider painting or progress writes.
+ reset_drag(7);feed(0,1,342,cy);feed(5,1,470,cy);tick(7,true);
+ failed_reflows=2;
+ assert(feed(10,0,0,0)==APP_REDRAW_PAGE&&s_view==SHELF&&!s_text&&!draw_locked&&freed==1);
+ assert(builds==2&&!writes&&!saves&&pushes==1&&s_book_tracking==15);
 
  reset_drag(7);feed(0,1,342,cy);feed(5,1,470,cy);tick(7,true);
  drag_ctx.request_app=true;assert(feed(10,0,0,0)==APP_REDRAW_NONE);
@@ -275,9 +285,8 @@ int main(void){
  for(int start=0;start<APP_BOOK_TRACK_COUNT;++start){
   s_book_tracking=start;stored_tracking=192+start;typography=start+APP_BOOK_TRACK_MIN;
   unsigned old_writes=writes,old_saves=saves,old_builds=builds;
-  fail_layout=true;
+  failed_reflows=1;
   assert(apply_reader_typography(&ctx,(start+1)%APP_BOOK_TRACK_COUNT)==APP_REDRAW_NONE);
-  fail_layout=false;
   assert(s_book_tracking==start&&stored_tracking==192+start);
   assert(typography==start+APP_BOOK_TRACK_MIN&&s_page==2);
   assert(writes==old_writes&&saves==old_saves&&builds==old_builds+2);

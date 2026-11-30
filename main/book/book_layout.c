@@ -283,14 +283,21 @@ static uint8_t slot_at(size_t off) {
     const blk_t* block = block_at(off);
     if (block == NULL || block->run_count == 0 || off < block->offset) return TTF_FONT_SLOT_SYSTEM;
     size_t rel = off - block->offset;
-    size_t last = block->run_first + block->run_count;
-    if (last > s_run_count) last = s_run_count;
-    uint8_t slot = TTF_FONT_SLOT_SYSTEM;
-    for (size_t i = block->run_first; i < last; ++i) {
-        if (s_runs[i].offset > rel) break;
-        slot = s_runs[i].slot;
+    size_t first = block->run_first;
+    if (first >= s_run_count) return TTF_FONT_SLOT_SYSTEM;
+    size_t count = s_run_count - first;
+    if (count > block->run_count) count = block->run_count;
+    // 查找首个起点大于 rel 的段。/ Equal starts belong to the last run at that offset.
+    size_t lo = first, hi = first + count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+#ifdef BOOK_LAYOUT_RUN_PROBE
+        BOOK_LAYOUT_RUN_PROBE();
+#endif
+        if (s_runs[mid].offset <= rel) lo = mid + 1;
+        else hi = mid;
     }
-    return slot;
+    return lo == first ? TTF_FONT_SLOT_SYSTEM : s_runs[lo - 1].slot;
 }
 
 // 装载失败或没装载的槽一律退回系统字体：拿一张空字体去量宽会得到零。
@@ -622,12 +629,18 @@ static void resolve_image_rect(void) {
 // 按插图区域等比缩放、不超过区域高、不放大——与参考实现同一套规则。
 // Aspect-fit to the illustration region, never taller than it, never upscaled, matching the
 // reference implementations.
-static bool image_display_size(int image, int* out_w, int* out_h) {
+static bool image_display_size(const blk_t* block, int* out_w, int* out_h) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    if (!s_dims_fn) return false;
     int w = 0, h = 0;
-    if (!s_dims_fn(s_dims_ctx, image, &w, &h) || w <= 0 || h <= 0) return false;
+    if (s_dims_fn) {
+        if (!s_dims_fn(s_dims_ctx, block->image, &w, &h) || w <= 0 || h <= 0) return false;
+    } else {
+        if (!block->image_width || !block->image_height ||
+            block->image_width > INT_MAX || block->image_height > INT_MAX) return false;
+        w = (int)block->image_width;
+        h = (int)block->image_height;
+    }
     int64_t cw = s_image_rect.width, ch = s_image_rect.height;
     if (cw <= 0 || ch <= 0) return false;
     if (w > cw) { h = (int)((int64_t)h * cw / w); w = (int)cw; }
@@ -1015,7 +1028,7 @@ static bool build_vertical(size_t len) {
             // 首页题头占的就是顶部这一条，插图不能在题头上开画。
             // The first page's heading owns the top band, so an illustration may not start there.
             bool heading_band = s_count == 1 && s_lead_height > 0;
-            if (image_display_size(block->image, &img_w, &img_h)) {
+            if (image_display_size(block, &img_w, &img_h)) {
                 if ((used || heading_band) && !append_page(off)) return false;
                 if (!record_page_image(block->image, 0, img_w, img_h)) return false;
                 off = block->offset + block->len;
@@ -1128,7 +1141,7 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
             used += pending_gap;
             pending_gap = 0;
             int img_w = 0, img_h = 0;
-            if (image_display_size(block->image, &img_w, &img_h)) {
+            if (image_display_size(block, &img_w, &img_h)) {
                 // 图是页面流里的一个块：放得下就留在本页，文字接着图下面排；放不下才翻页。
                 // An image is one block in the page flow: keep it on this page when it fits and
                 // let the text continue below it; only start a new page when it does not fit.

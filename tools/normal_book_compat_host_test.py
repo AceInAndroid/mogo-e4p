@@ -5,6 +5,7 @@
 English: Unsupported history sources must not occupy ordinary shelf, Home or open requests.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,8 @@ static unsigned revision=1,s_progress_revision;
 static int reserves,sorts;
 static int nvs_open(const char *ns,int mode,nvs_handle_t *h){(void)ns;assert(mode==0);*h=1;return ESP_OK;}
 static void nvs_close(nvs_handle_t h){assert(h==1);}
-static bool shelf_hidden_read_handle(nvs_handle_t h,const char *p){assert(h==1);(void)p;return false;}
+static const char *hidden_path;
+static bool shelf_hidden_read_handle(nvs_handle_t h,const char *p){assert(h==1);return hidden_path && !strcmp(p,hidden_path);}
 static bool favorite_read_handle(nvs_handle_t h,const char *p){assert(h==1);(void)p;return false;}
 static int book_progress_list(book_progress_visit_fn visit,void *ctx){for(int i=0;i<5;++i)if(!visit(records[i].path,&records[i].progress,ctx))break;return ESP_OK;}
 static bool book_progress_last_path(char *out,size_t cap){snprintf(out,cap,"%s",last);return *last;}
@@ -74,7 +76,9 @@ typedef struct {shelf_entry_t **entries;int *count;size_t *capacity;} book_shelf
 typedef struct book_shelf_cache book_shelf_cache_t;
 typedef struct {book_shelf_catalog_t catalog;const char *query;bool (*cancel)(void*);void *cancel_ctx;int (*category_add)(const char*);bool (*favorite_read)(nvs_handle_t,const char*);bool (*hidden_read)(nvs_handle_t,const char*);nvs_handle_t progress;bool progress_checked;book_shelf_cache_t *cache;bool metadata;} book_shelf_scan_t;
 static bool book_shelf_cache_lookup(const book_shelf_cache_t *cache,const char *path,uint32_t size,int64_t modified,char *name,size_t name_cap,char *author,size_t author_cap){(void)cache;(void)path;(void)size;(void)modified;(void)name;(void)name_cap;(void)author;(void)author_cap;return false;}
-typedef struct {const book_shelf_scan_t *scan;nvs_handle_t favorites,hidden;bool truncated;} shelf_backfill_t;
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static void *heap_caps_calloc(size_t n,size_t size,int caps){assert(caps==3);return calloc(n,size);}
 static bool shelf_reserve(void){++reserves;return s_count<8;}
 static bool book_shelf_catalog_reserve(const book_shelf_catalog_t *catalog){assert(catalog->count==&s_count);return shelf_reserve();}
 static book_shelf_scan_t shelf_scan_context(app_ctx_t *ctx){(void)ctx;return (book_shelf_scan_t){.catalog={&s_shelf,&s_count,NULL},.query=s_query,.favorite_read=favorite_read_handle,.hidden_read=shelf_hidden_read_handle};}
@@ -87,8 +91,10 @@ static void sort_shelf(app_ctx_t *ctx){(void)ctx;++sorts;s_visible_count=s_count
 '''
 for name in ('app_book_request_open','app_book_request_open_from_home','app_book_request_resume'):
     unit += function(name, reader) + '\n'
-for name in ('clean_author','title_byline','book_shelf_resolve_author','shelf_backfill_visit', 'book_shelf_scan_backfill'):
-    unit += function(name, ROOT / 'main/book/book_shelf_scan.c') + '\n'
+scan_source = ROOT / 'main/book/book_shelf_scan.c'
+unit += re.search(r'typedef struct \{[^{}]+\} shelf_backfill_t;', scan_source.read_text()).group(0) + '\n'
+for name in ('clean_author','title_byline','book_shelf_resolve_author','backfill_slot','backfill_contains','shelf_backfill_visit', 'book_shelf_scan_backfill'):
+    unit += function(name, scan_source) + '\n'
 for name in ('shelf_backfill_read_books', 'refresh_cached_progress'):
     unit += function(name, reader) + '\n'
 unit += r'''
@@ -115,6 +121,24 @@ int main(int argc,char **argv){
   for(int repeat=0;repeat<5;++repeat){++revision;refresh_cached_progress(&ctx);assert(s_count==2);}
   for(int i=0;i<s_count;++i)assert(book_file_path_supported(s_shelf[i].path)&&s_shelf[i].has_progress&&s_shelf[i].pct==42);
   assert(s_shelf[0].size==1&&s_shelf[1].size==1);
+ }else if(!strcmp(argv[2],"mixed")){
+  copy_text(s_shelf[0].path,sizeof(s_shelf[0].path),"prefix.txt");
+  s_shelf[0].pct=91;
+  s_count=1;
+  records[0]=before[1];
+  snprintf(records[1].path,288,"%s/cache/third.MOBI",argv[1]);
+  hidden_path=records[1].path;
+  snprintf(records[2].path,288,"%s/books/missing.txt",argv[1]);
+  records[3]=before[0];
+  records[4]=records[0];records[4].progress.pct=17;
+  bool truncated=false;
+  assert(shelf_backfill_read_books(&truncated)&&!truncated&&s_count==3);
+  assert(!strcmp(s_shelf[0].path,"prefix.txt")&&s_shelf[0].pct==91);
+  assert(!strcmp(s_shelf[1].path,before[1].path)&&s_shelf[1].pct==42);
+  assert(!strcmp(s_shelf[2].path,before[0].path));
+  assert(!shelf_backfill_read_books(&truncated)&&!truncated&&s_count==3);
+  puts("PASS: mixed history preserves prefix and visit order, skips hidden and missing books, keeps first duplicate");
+  return 0;
  }else if(!strcmp(argv[2],"home")){
   for(int i=2;i<5;++i){
    memset(&s_current,0,sizeof(s_current));memset(s_recent,0,sizeof(s_recent));strcpy(last,records[i].path);scan_books();
@@ -149,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix='normal-book-compat-') as directory:
     c.write_text(unit)
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function','-Wno-sign-compare',
                     '-fsanitize=address,undefined','-I'+str(ROOT/'main/book'),str(c),'-o',str(exe)],check=True)
-    for case in ['shelf','home','request']:
+    for case in ['shelf','home','request','mixed']:
         result = subprocess.run([str(exe),str(tmp),case],capture_output=True,text=True)
         if '--expect-fail' in sys.argv:
             assert result.returncode != 0 and 'Assertion' in result.stderr, result.stdout+result.stderr
