@@ -10,6 +10,11 @@
  * the menu handle, on_exit/on_enter, present, lock, delayed SD font load.
  * Page state and refresh cadence stay in main/apps/; gesture recognition is shared.
  *
+ * 冻结（用户2026-11-30修订）：慢 SD 先进入可交互首页，首帧后三秒内等待；
+ * 每轮输入与导航优先，取消、超时、开书或介质失败均不再自动续读。
+ * Frozen (user revision 2026-11-30): slow SD boot resume yields to interactive
+ * Home for three seconds after its first frame. Input/navigation wins each turn;
+ * cancellation, timeout and open/media failures never re-arm the request.
  * 冻结（用户2026-11-25修订）：为支持不靠触摸逐层退出，返回、返回主页、手动全刷和前光开关在普通页面优先于同一按键手势的原生动作。
  * 其余绑定不影响页外操作：主页面左右键循环、中键长按全刷，书架中键短按切换分页；系统覆盖层和独占流程保留输入所有权。
  * 中键长按不再补发短按；全局双击绑定时等待第二次抬手。阅读保留自己的返回来源；菜单把手按下即触发。
@@ -713,6 +718,7 @@ static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_st
 }
 
 void app_loop_run(const app_loop_config_t* config) {
+    app_boot_resume_t pending_resume = config->pending_resume;
     s_presented_main = NULL;
     memset(&s_last_frame, 0, sizeof(s_last_frame));
     app_navigation_reset_contact();
@@ -775,6 +781,8 @@ void app_loop_run(const app_loop_config_t* config) {
     app_present(&ctx, current, APP_REDRAW_FULL);
     rp_boot_mark("frame");
     pico_boot_ready();
+    if (current != app_home_page()) app_boot_resume_cancel(&pending_resume);
+    app_boot_resume_start(&pending_resume, esp_timer_get_time() / 1000);
     system_log_set_context(current->title, "loop");
     system_log_critical("BOOT_READY", "page=%s", current->title);
     ESP_LOGI(TAG, "UI ready on %s", current->title);
@@ -864,6 +872,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
                         menu_pressed = UI_MENU_HIT_NONE;
                     }
+                    if (!touch_blocked && touch.touched) app_boot_resume_cancel(&pending_resume);
                     app_input_ingest_touch_frame(&ctx, &latest, &touch, ESP_OK, &was_touched,
                                        (int64_t)f.t_ms, &last_input_ms, &pressed, &released);
                     // 缺帧后的抬手不能提交连续调节。/ A lift after a sample gap must not commit a continuous adjustment.
@@ -980,6 +989,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
                 menu_pressed = UI_MENU_HIT_NONE;
             }
+            if (err == ESP_OK && !touch_blocked && touch.touched) app_boot_resume_cancel(&pending_resume);
             app_input_ingest_touch_frame(&ctx, &latest, &touch, err, &was_touched,
                                frame_ms, &last_input_ms, &pressed, &released);
             if (sample_interrupted) panel_key_cancel(&key_hold);
@@ -1015,6 +1025,7 @@ void app_loop_run(const app_loop_config_t* config) {
             bool media_changed;
             TD_TIME("media_poll", media_changed = app_media_poll(&ctx, current, &media_mounted, &media_invalidated));
             if (media_changed) {
+                app_boot_resume_cancel(&pending_resume);
                 up_key_cancel(&up_key);
                 power_dialog_open = false;
                 power_shown_pressed = UI_POWER_ACTION_NONE;
@@ -1212,6 +1223,8 @@ void app_loop_run(const app_loop_config_t* config) {
                 TD_TIME("pmu_poll", key_action = device_power_take_key_action());
             }
             if (key_action != DEVICE_POWER_KEY_NONE) {
+                if (quick_lock_requested || ctx.now_ms >= s_lock_ignore_until_ms)
+                    app_boot_resume_cancel(&pending_resume);
                 last_input_ms = ctx.now_ms;
                 bool quick_was_open = app_quick_layer_is_open();
                 if (quick_was_open) {
@@ -1400,9 +1413,15 @@ void app_loop_run(const app_loop_config_t* config) {
                 app_present(&ctx, current, APP_REDRAW_FULL);
             }
         }
-        if (ctx.user_activity) { last_input_ms = ctx.now_ms; ctx.user_activity = false; }
+        if (ctx.user_activity) {
+            app_boot_resume_cancel(&pending_resume);
+            last_input_ms = ctx.now_ms; ctx.user_activity = false;
+        }
         uint32_t ble_input = ble_pt_input_serial();
-        if (ble_input != last_ble_input) { last_ble_input = ble_input; last_input_ms = ctx.now_ms; }
+        if (ble_input != last_ble_input) {
+            app_boot_resume_cancel(&pending_resume);
+            last_ble_input = ble_input; last_input_ms = ctx.now_ms;
+        }
         unsigned requested_idle = app_settings_auto_lock_minutes();
         // 纯联网不续期无操作计时；文件传书会话与联网 OTA 仍阻止自动锁屏。
         // Network-only WiFi must not renew idle time; file sessions and online OTA still block automatic lock.
@@ -1447,7 +1466,9 @@ void app_loop_run(const app_loop_config_t* config) {
         // Return requests win; ordinary requests still prioritize page switches.
         // USB MSC 持有 TF 卡时禁止任何页面切换；必须先安全停止并重新挂载。
         // Never navigate while USB MSC owns the card; stop and remount it first.
+        if (ctx.request_return || ctx.request_app || ctx.request_menu) app_boot_resume_cancel(&pending_resume);
         if (usb_storage_active()) {
+            app_boot_resume_cancel(&pending_resume);
             ctx.request_return = false;
             ctx.request_app = NULL;
             ctx.request_menu = false;
@@ -1480,6 +1501,17 @@ void app_loop_run(const app_loop_config_t* config) {
             last_weather_poll_ms = ctx.now_ms;
             if (app_home_has_widget(APP_HOME_WIDGET_WEATHER)) app_weather_background_poll();
             else app_weather_background_pause();
+        }
+        // 输入和页面回调处理完毕，同轮用户请求始终优先。/ Input and page callbacks settle before resume; user requests win.
+        if (pending_resume.pending && app_boot_resume_poll(&pending_resume, esp_timer_get_time() / 1000,
+                current != app_home_page() || just_transitioned || power_dialog_open || menu_open ||
+                quick_input_owned || app_quick_layer_is_open() || ctx.request_return ||
+                ctx.request_app || ctx.request_menu || usb_storage_active())) {
+            // 导航先激活系统字体，阅读入口再激活阅读字体；保留首次正文全刷。
+            // Navigation activates the system face, then reader entry activates its reading
+            // face through the existing resume path. Preserve the first-reader full refresh.
+            display_request_full_refresh();
+            ctx.request_app = app_at(1);
         }
         if (!power_dialog_open && (ctx.request_return || ctx.request_app || ctx.request_menu)) {
             if (ui_click_feedback_release(ctx.fb, &click_area))

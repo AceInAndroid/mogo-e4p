@@ -141,6 +141,7 @@ idf_component_register(
         "settings/home_components.c"
         "services/haptics.c"
         "app/app_loop.c"
+        "app/app_boot_resume.c"
         "app/app_lifecycle.c"
         "app/app_input.c"
         "app/app_edge_feedback.c"

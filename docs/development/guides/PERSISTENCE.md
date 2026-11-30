@@ -63,6 +63,10 @@ v48–v55 validate data and WiFi capacity before writing; later I/O can still fa
 
 按键「返回」使用新动作编号 10；旧试验编号 7 仍保留不用。包含新绑定的配置备份须由支持该动作的固件恢复。/ One-level Back uses new action ID 10; retired ID 7 remains reserved. Backups containing this binding require compatible firmware.
 
+进度桶写入临时文件并完成 `fflush`/`fsync` 后，以最多 1,024 字节缓冲逐字节核对预期头部、负载及精确 EOF，再沿用备份与重命名替换顺序；不再为验证分配第二份整桶数据，PRG1 格式保持兼容。/ After flushing and syncing a temporary progress bucket, compare its expected header, payload and exact EOF with a buffer capped at 1,024 bytes before the existing backup/rename promotion. Verification no longer allocates a second bucket; PRG1 remains compatible.
+
+在文件页移动或重命名阅读背景文件及其父目录时，同步更新背景路径；移出 `/sdcard/pictures/` 恢复默认白底。文件操作成功但设置写入失败时显示既有保存失败提示，不撤销已完成的文件移动。/ Moving or renaming a background or its parent in Files updates the background path; moving outside `/sdcard/pictures/` restores white. A settings write failure after a successful file operation shows the existing save-failure notice without undoing the file move.
+
 ## 容量怎么判断 / Interpreting Capacity
 
 32 KiB NVS 有 8 页，每页 126 个 32 字节条目；IDF v6.1 留 1 页用于回收，空分区的 `available_entries` 上限是 **882**，不是 `free_entries` 的 1008。命名空间、WiFi/蓝牙、校准和启动记录也占用这些条目。更新已有标量不会永久增加键数，但替换时仍需写入余量；字符串还受页内连续空间限制。不能用备份文件大小或 TF 剩余空间判断能否恢复。

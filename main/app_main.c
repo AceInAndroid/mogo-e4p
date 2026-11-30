@@ -33,7 +33,6 @@
 #include "board_sd.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include <sys/stat.h>
 #include "app_registry.h"
 #include "display.h"
 #include "epd_highlevel.h"
@@ -241,29 +240,23 @@ void app_main(void) {
     rp_boot_mark("lock");
     const app_desc_t *first = app_home_page();
     pico_resume_t resume = {0};
+    app_boot_resume_t pending_resume = {0};
     if (pico_boot_take_resume(&resume)) {
         if (!resume.reader) first = app_at(resume.tab);
         else {
-            // 挂载等待有界；恢复入口已消费，无卡或资源失败不会反复自动开书。
-            // Bound mount waiting after consuming the checkpoint; absent media or failed resources cannot auto-open in a loop.
-            if (!strncmp(resume.path, "/sdcard/", 8)) {
-                board_sd_info_t info;
-                for (unsigned wait = 0; wait < 150 && board_sd_get_info(&info) == ESP_ERR_NOT_FINISHED; ++wait)
-                    vTaskDelay(pdMS_TO_TICKS(20));
-            }
+            // 慢 SD 先进入可交互首页，主循环持有一次性副本。/ Pending SD enters interactive Home; the loop owns the one-shot copy.
             if (!strncmp(resume.path, "/flash/books/", 13) && !book_store_flash_ready()) {
                 book_store_root_t roots[BOOK_STORE_ROOT_MAX]; int count;
                 (void)book_store_roots(roots, &count);
             }
-            struct stat st;
-            if (!stat(resume.path, &st) && S_ISREG(st.st_mode) &&
-                app_book_request_resume(resume.path)) first = app_at(1);
+            if (app_boot_resume_prepare(&pending_resume, resume.path)) first = app_at(1);
         }
     }
     char interrupted[PICO_BOOT_PATH_MAX];
     if (pico_boot_interrupted_book(interrupted, sizeof(interrupted))) first = &app_boot_recovery;
     if (first == app_home_page() && !pico_boot_recovery() && app_setup_step() != SETUP_DONE)
         first = app_setup_start(APP_SETUP_RESUME);
+    if (first != app_home_page() || pico_boot_recovery()) app_boot_resume_cancel(&pending_resume);
     if(resuming && !lock_pin_enabled()) {
         if(first==app_at(1) && resume.reader)app_font_activate_reading();
         else app_font_activate_system();
@@ -281,5 +274,6 @@ void app_main(void) {
         // 用户修订：深睡一次性恢复上次阅读或主页面；异常启动安全回首页。
         // User revision: resume the last reader/main tab once after deep sleep; abnormal starts safely enter Home.
         .first_app = first,
+        .pending_resume = pending_resume,
     });
 }

@@ -7,6 +7,7 @@ English: Real file-page rendering, touch boundaries and font regressions with op
 import argparse
 from pathlib import Path
 import platform
+import re
 import subprocess
 import tempfile
 
@@ -127,6 +128,99 @@ static const char *esp_err_to_name(esp_err_t err){(void)err;return "ERROR";}
     return code
 
 
+
+def moves_unit():
+    settings = ROOT / "main/settings/settings.c"
+    code = r"""
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef int esp_err_t;
+enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_NOT_FOUND,ESP_ERR_NOT_SUPPORTED};
+typedef int app_redraw_t;
+enum {APP_REDRAW_PAGE};
+#define TREE_PATH_MAX 288u
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static const char *physical_root;
+static bool rename_fails,nvs_fails,metadata_ok=true;
+static int rename_calls,nvs_calls,book_moves,book_clears,notifications,leaves,keyboard_ends;
+static void mapped_path(const char *path,char out[1024]){
+ assert(!strncmp(path,"/sdcard",7)&&(!path[7]||path[7]=='/'));
+ assert(snprintf(out,1024,"%s%s",physical_root,path+7)<1024);
+}
+static int mapped_stat(const char *path,struct stat *st){char p[1024];mapped_path(path,p);return stat(p,st);}
+static DIR *mapped_opendir(const char *path){char p[1024];mapped_path(path,p);return opendir(p);}
+static int mapped_rename(const char *old_path,const char *new_path){
+ ++rename_calls;if(rename_fails){errno=EIO;return -1;}
+ char old[1024],next[1024];mapped_path(old_path,old);mapped_path(new_path,next);return rename(old,next);
+}
+#define stat(path,st) mapped_stat(path,st)
+#define opendir(path) mapped_opendir(path)
+#define rename(old,next) mapped_rename(old,next)
+static void *heap_caps_malloc(size_t size,int caps){assert(caps==3);return malloc(size);}
+static bool nvs_put_str(const char *key,const char *value){
+ assert(!strcmp(key,"bk_bg")&&strlen(value)<288);++nvs_calls;return !nvs_fails;
+}
+static char s_system_font[160],s_font[160],s_wallpaper[288];
+static const char *app_settings_system_font_path(void){return s_system_font;}
+static const char *app_settings_font_path(void){return s_font;}
+static const char *app_settings_wallpaper_path(void){return s_wallpaper;}
+static void app_settings_set_system_font_path(const char *path){assert(strlen(path)<160);strcpy(s_system_font,path);}
+static void app_settings_set_font_path(const char *path){assert(strlen(path)<160);strcpy(s_font,path);}
+static void app_settings_set_wallpaper_path(const char *path){assert(strlen(path)<288);strcpy(s_wallpaper,path);}
+static void app_font_activate_system(void){}
+static size_t test_strlcpy(char *dst,const char *src,size_t cap){size_t n=strlen(src);assert(n<cap);memcpy(dst,src,n+1);return n;}
+#define strlcpy test_strlcpy
+static esp_err_t book_progress_move_path(const char *old_path,const char *new_path){
+ assert(old_path[0]&&new_path[0]);++book_moves;return metadata_ok?ESP_OK:ESP_FAIL;
+}
+static esp_err_t book_title_clear(const char *path){assert(path[0]);++book_clears;return ESP_OK;}
+static void book_store_notify_changed(void){++notifications;}
+static void ui_keyboard_end(void){++keyboard_ends;}
+static bool ui_keyboard_pending(void){return false;}
+typedef struct {bool mounted;} board_sd_info_t;
+static board_sd_info_t s_sd;
+static void board_sd_get_info(board_sd_info_t *sd){sd->mounted=true;}
+static char s_message[96],s_dir[288],s_editor[121],s_editor_ext[16],s_editor_notice[96];
+"""
+    text = FILES.read_text()
+    for pattern in (r"^typedef struct .* file_item_t;", r"^typedef enum .* file_view_t;"):
+        code += re.search(pattern, text, re.M)[0] + "\n"
+    code += "static file_item_t s_selected;\nstatic file_view_t s_view;\n"
+    code += "static void leave_move(bool changed){assert(changed);++leaves;s_view=FILE_VIEW_LIST;}\n"
+    for pattern in (r"^static char s_book_background\[\d+\];", r'^#define NVS_KEY_BOOK_BACKGROUND .*'):
+        code += re.search(pattern, settings.read_text(), re.M)[0] + "\n"
+    for name in ("app_settings_book_background_path", "app_settings_set_book_background_path"):
+        code += host.function(name, settings) + "\n"
+    for name in ("file_tree_same_or_below", "target_available", "file_tree_move"):
+        code += host.function(name, ROOT / "main/apps/file_tree.c") + "\n"
+    for name in ("copy_utf8", "is_book_path", "sibling_path", "migrate_book_state", "rebased_path",
+                 "moved_settings_fit", "sync_moved_settings", "notify_moved_tree", "move_selected", "save_rename"):
+        code += host.function(name, FILES) + "\n"
+    return code + (ROOT / "tools/file_ui_moves_host_test.c").read_text()
+
+
+def run_moves():
+    with tempfile.TemporaryDirectory(prefix="files-moves-") as directory:
+        work = Path(directory)
+        env, compiler = toolchain(work)
+        (work / "test.c").write_text(moves_unit())
+        subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-sign-compare",
+                       "-fsanitize=address,undefined", "-g", str(work / "test.c"), "-o", str(work / "test")],
+                       env=env, check=True)
+        (work / "sdcard").mkdir()
+        subprocess.run([str(work / "test"), str(work / "sdcard")], env=env, check=True)
+
+
 def run(output, source=None, cloudzao_configured=False, *, require_black=True):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="files-raster-") as directory:
@@ -177,6 +271,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    run_moves()
     if args.output:
         run(args.output.resolve())
         run(args.output.resolve() / "cloudzao", cloudzao_configured=True)

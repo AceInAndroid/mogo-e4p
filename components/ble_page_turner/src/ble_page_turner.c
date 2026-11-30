@@ -41,6 +41,7 @@
 #include "host/ble_uuid.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
+#include "esp_bt.h"
 #include "nimble/nimble_port_freertos.h"
 #include "os/os_mbuf.h"
 #include "store/config/ble_store_config.h"
@@ -203,6 +204,10 @@ static uint32_t s_scan_cancel_ms;
 // cancel, rather than hammering it every tick.
 static uint32_t s_pending_at;
 static atomic_bool s_running;
+// 生命周期锁保护；已完成阶段不能再次执行，尤其 host 已释放的同步对象。
+// Lifecycle-gated teardown: never repeat completed stages against released host objects.
+enum { BLE_STOP_IDLE, BLE_STOP_HOST, BLE_STOP_DEINIT, BLE_STOP_CONTROLLER };
+static atomic_uint s_stop_stage;
 // 链路是否已经建立（GAP 层）。与 s_connected 分开：后者还要求服务发现做完。重连必须以
 // 这个为准——否则发现没走完时会把一条好链路反复拆掉重建，表现就是"连上一会儿又掉"。
 // Whether the GAP link exists. Separate from s_connected, which also requires discovery to have
@@ -1877,34 +1882,64 @@ static esp_err_t start_locked(memory_peak_token_t *peak) {
 }
 
 static esp_err_t stop_locked(void) {
-    if (!s_running) return ESP_OK;
-    ble_pt_scan_stop();
-    ble_pt_disconnect();
-    // 让断开走完再拆 host；bond 留在 NVS，下次 start() 重新载入。
-    // Let the disconnect settle before tearing the host down; bonds stay in NVS for the next start().
-    vTaskDelay(pdMS_TO_TICKS(200));
-    const int stopped = nimble_port_stop();
-    if (stopped != 0) return ESP_FAIL;
-    const esp_err_t error = nimble_port_deinit();
-    if (error != ESP_OK) return error;
-    s_running = false;
-    s_connected = s_connecting = s_scanning = s_link_up = false;
-    s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-    s_stable_since = 0;
-    s_held_usage = 0;
-    s_mtu = BLE_PT_MTU_DFLT;
-    s_mtu_tried = false;
-    portENTER_CRITICAL(&s_ring_lock);
-    memset(&s_keys, 0, sizeof(s_keys));
-    memset(&s_raws, 0, sizeof(s_raws));
-    portEXIT_CRITICAL(&s_ring_lock);
+    if (!s_running && !s_stop_stage) return ESP_OK;
+    if (s_stop_stage == BLE_STOP_IDLE) {
+        ble_pt_scan_stop();
+        ble_pt_disconnect();
+        // 待断连稳定再停宿主，保留 NVS 配对信息。/ Let the disconnect settle before stopping the host; bonds stay in NVS.
+        vTaskDelay(pdMS_TO_TICKS(200));
+        const int stopped = nimble_port_stop();
+        if (stopped != 0) {
+            ESP_LOGW(TAG, "host stop failed: %d", stopped);
+            return ESP_FAIL;
+        }
+        s_stop_stage = BLE_STOP_HOST;
+        s_running = false;
+        s_connected = s_connecting = s_scanning = s_link_up = false;
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        s_stable_since = 0;
+        s_held_usage = 0;
+        s_mtu = BLE_PT_MTU_DFLT;
+        s_mtu_tried = false;
+        portENTER_CRITICAL(&s_ring_lock);
+        memset(&s_keys, 0, sizeof(s_keys));
+        memset(&s_raws, 0, sizeof(s_raws));
+        portEXIT_CRITICAL(&s_ring_lock);
+    }
+    // 沿用 IDF v6.1 nimble_port_deinit 公共 API 顺序，并记录阶段以便续清理。/ Same public API order as IDF v6.1 nimble_port_deinit, with resumable stages.
+    esp_err_t error;
+    if (s_stop_stage == BLE_STOP_HOST) {
+        error = esp_nimble_deinit();
+        if (error != ESP_OK) {
+            ESP_LOGW(TAG, "host deinit failed: %s", esp_err_to_name(error));
+            return error;
+        }
+        s_stop_stage = BLE_STOP_DEINIT;
+    }
+#if CONFIG_BT_CONTROLLER_ENABLED
+    if (s_stop_stage == BLE_STOP_DEINIT) {
+        error = esp_bt_controller_disable();
+        if (error != ESP_OK) {
+            ESP_LOGW(TAG, "controller disable failed: %s", esp_err_to_name(error));
+            return error;
+        }
+        s_stop_stage = BLE_STOP_CONTROLLER;
+    }
+    error = esp_bt_controller_deinit();
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "controller deinit failed: %s", esp_err_to_name(error));
+        return error;
+    }
+#endif
+    s_stop_stage = BLE_STOP_IDLE;
     return ESP_OK;
 }
 
 esp_err_t ble_pt_start(void) {
     if (!lifecycle_take(0)) return MEMORY_PEAK_BUSY;
     memory_peak_token_t peak = 0;
-    esp_err_t error = s_running ? ESP_OK : memory_peak_try_begin(MEMORY_PEAK_BLE, &peak);
+    esp_err_t error = s_stop_stage ? stop_locked() : ESP_OK;
+    if (error == ESP_OK && !s_running) error = memory_peak_try_begin(MEMORY_PEAK_BLE, &peak);
     if (error == ESP_OK) error = start_locked(&peak);
     memory_peak_finish(peak);
     lifecycle_give();
@@ -1924,13 +1959,16 @@ esp_err_t ble_pt_stop_for_sleep(uint32_t timeout_ms) {
     // teardown and restore it afterwards. The main loop restarts the stack after unlock and
     // poll() reconnects to it at once; otherwise the disconnect inside stop() clears the target
     // and the user has to connect by hand.
+    if (!lifecycle_take(timeout_ms > 2000 ? 2000 : timeout_ms)) return ESP_ERR_TIMEOUT;
     char target[sizeof(s_reconnect_addr)];
     snprintf(target, sizeof(target), "%s", s_reconnect_addr);
-    const esp_err_t error = ble_pt_stop(timeout_ms);
-    if (error == ESP_OK && target[0]) {
+    const esp_err_t error = stop_locked();
+    // 后续停止或释放失败时，断连也已经清除了目标。/ Disconnect clears this target even when a later stop/deinit stage fails.
+    if (target[0]) {
         snprintf(s_reconnect_addr, sizeof(s_reconnect_addr), "%s", target);
         s_reconnect_at = 0;  // 起栈后立刻重连 / reconnect as soon as the stack is up
     }
+    lifecycle_give();
     return error;
 }
 static bool network_conflict_locked(void) {
@@ -1953,8 +1991,8 @@ static esp_err_t network_acquire(bool cellular) {
     char target[sizeof(s_reconnect_addr)];
     memcpy(target, s_reconnect_addr, sizeof(target));
     const esp_err_t error = stop_locked();
+    memcpy(s_reconnect_addr, target, sizeof(target));
     if (error == ESP_OK) {
-        memcpy(s_reconnect_addr, target, sizeof(target));
         if (cellular) atomic_store(&s_cellular_pause, true);
         else atomic_fetch_add(&s_network_users, 1);
     }
@@ -2026,7 +2064,7 @@ static bool why_load(char *out, size_t cap) {
 void ble_pt_sync(bool wanted) {
     if (ble_pt_network_paused()) return;
     // 停用立即生效；仅重新启动防抖，网络不能等两秒再释放内存。/ Stop immediately; debounce only restarts so networking never waits two seconds for memory.
-    if (!wanted && s_running) {
+    if (!wanted && (s_running || s_stop_stage)) {
         if (ble_pt_stop(2000) != ESP_OK) return;
     }
     // 先防抖。主循环每轮都会问一次，而"要不要蓝牙"这个值来自 WiFi 状态；那个状态在
@@ -2057,7 +2095,7 @@ void ble_pt_sync(bool wanted) {
     }
 
     if (!wanted) {
-        if (s_running) ble_pt_stop(1000);
+        if (s_running || s_stop_stage) ble_pt_stop(1000);
         s_retry_after_ms = 0;
         // 显式关闭不清崩溃计数；起栈稳定后才清。/ Explicit off does not clear the crash count; a stable start does.
         return;

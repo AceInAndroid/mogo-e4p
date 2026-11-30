@@ -10,6 +10,7 @@
 #pragma once
 
 #include "app.h"
+#include "app_boot_resume.h"
 #include "cst836u.h"
 #include "sc7a20h_lab.h"
 
@@ -25,6 +26,8 @@ typedef struct {
     bool sensor_ready;
     /// 开机停在哪一页。断电续跑自检时是自检页，平时是概览页。/ First page: self-test when resuming a power-cut run, otherwise overview.
     const app_desc_t* first_app;
+    /// 一次性 SD 目标，主循环再复制一份。/ One-shot SD target, copied again by the loop.
+    app_boot_resume_t pending_resume;
 } app_loop_config_t;
 
 /// 不返回。/ Does not return.

@@ -686,6 +686,8 @@ def sleep_source(diagnostics=True):
 typedef enum {APP_WAKE_NONE,APP_WAKE_KEY,APP_WAKE_PICKUP,APP_WAKE_TIMEOUT} app_wake_source_t;
 typedef struct {bool jobs_ready,ble_stopped;} app_lifecycle_light_t;
 static bool jobs_ready=true, ble_stopped=true, pickup_setting=true, key_pending;
+static unsigned handoff_calls;
+static int64_t handoff_times[4];
 static unsigned cellular_service_resumes, wifi_transfer_resumes;
 static void network_service_resume_after_sleep(void){++cellular_service_resumes;++wifi_transfer_resumes;}
 static unsigned suspend_count,resume_count,ioe_wake_count,sleep_count,key_polls,cache_restores,last_wake;
@@ -763,12 +765,24 @@ static bool lock_clock_tick(EpdiyHighlevelState *hl){
     assert(hl&&parked&&key_sampling&&suspend_count==1&&!resume_count);++clock_ticks;
     if(scenario==23){key_pending=true;++clock_refreshes;now_us+=500000;return true;}
     if(scenario==24){devices[0x19].regs[0x31]=0x40;++clock_refreshes;return true;}
+    if(scenario==34){now_us=3000001;return false;}
     if(scenario==25 || (scenario==20 && clock_ticks%30==1)){++clock_refreshes;now_us+=500000;return true;}
     return false;
 }
 static uint64_t timer_us;
 static bool device_power_key_sampler_enable(bool enabled){bool previous=key_sampling;key_sampling=enabled;return previous;}
-static app_lifecycle_light_t app_lifecycle_prepare_light(void){return (app_lifecycle_light_t){jobs_ready,ble_stopped};}
+static app_lifecycle_light_t app_lifecycle_prepare_light(void){
+    assert(handoff_calls<4);if(handoff_calls)assert(key_sampling);handoff_times[handoff_calls++]=now_us;
+    if(scenario>=26){
+        bool ready=true;
+        ble_stopped=(scenario==26&&handoff_calls>=2)||(scenario==27&&handoff_calls==4);
+        if(scenario==27&&handoff_calls==2)ready=false;
+        if(scenario==31&&handoff_calls==2){assert(key_sampling);key_pending=true;}
+        if(scenario==32&&handoff_calls==2)now_us+=2000000;
+        return (app_lifecycle_light_t){ready,ble_stopped};
+    }
+    return (app_lifecycle_light_t){jobs_ready,ble_stopped};
+}
 static void cache_wake_restore_snapshot(void){}
 static void cache_wake_restore_apply(void){++cache_restores;}
 static bool app_settings_pickup_wake(void){return pickup_setting;}
@@ -784,6 +798,8 @@ static bool device_power_take_key_wakeup(void){
     if(scenario==1 && key_polls==1)devices[0x19].regs[0x31]=0x40;
     if(scenario==2 && key_polls==1){devices[0x19].regs[0x31]=0x40;devices[0x20].latched[1]=true;}
     if(scenario==4 && key_polls==3)key_pending=true;
+    if(scenario==33&&key_polls==2)now_us=3000001;
+    if((scenario==28&&now_us>=20000000)||(scenario==29&&now_us>=1900000))key_pending=true;
     if(scenario>=9 && scenario<=16 && key_polls>1)devices[0x20].regs[1]=0xff;
     bool key=key_pending;key_pending=false;return key;
 }
@@ -807,7 +823,7 @@ static int app_s31_light_sleep_start(void){
         }else {key_pending=true;fail_read_reg=-1;}
         return scenario==12?ESP_FAIL:ESP_OK;
     }
-    if(scenario==0 || scenario==6)key_pending=true;
+    if(scenario==0 || scenario==6 || scenario>=26)key_pending=true;
     else if(scenario==21)key_pending=true;
     else if(scenario==22)devices[0x19].regs[0x31]=0x40;
     else if(scenario<8)devices[0x19].regs[0x31]=0x40;
@@ -832,6 +848,7 @@ static app_wake_source_t sleep_wait_as_locked(sc7a20h_handle_t acc,int64_t deadl
 static void reset_sleep(int next){
     model_reset();now_us=1000;shared_irq=true;scenario=next;
     jobs_ready=ble_stopped=pickup_setting=true;key_pending=false;
+    handoff_calls=0;memset(handoff_times,0,sizeof(handoff_times));
     key_sampling=true;clock_style=false;clock_ticks=clock_refreshes=0;
     wake_causes=0;parked=no_ioe=false;
     suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=last_wake=0;
@@ -878,6 +895,31 @@ int main(void){
 #if CONFIG_APP_SLEEP_DIAGNOSTICS
     assert(saved_trace().ble_blocked);
 #endif
+    // Full handoff recovery, exact 2/4/8 second backoffs, and a strict retry cap.
+    reset_sleep(26);pickup_setting=false;
+    assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&sleep_count==1&&handoff_calls==2);
+    assert(handoff_times[1]-handoff_times[0]>=2000000);
+    reset_sleep(27);pickup_setting=false;
+    assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&sleep_count==1&&handoff_calls==4);
+    for(unsigned i=1;i<4;++i){
+        int64_t gap=handoff_times[i]-handoff_times[i-1];
+        assert(gap>=(2000000LL<<(i-1))&&gap<(2000000LL<<(i-1))+200000);
+    }
+    reset_sleep(28);pickup_setting=false;
+    assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&!sleep_count&&handoff_calls==4);
+    reset_sleep(29);pickup_setting=false;
+    assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&!sleep_count&&handoff_calls==1);
+    reset_sleep(30);pickup_setting=false;
+    assert(sleep_wait_as_locked(acc,1500000,NULL)==APP_WAKE_TIMEOUT&&!sleep_count&&handoff_calls==1);
+    reset_sleep(31);pickup_setting=false;
+    assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&!sleep_count&&handoff_calls==2);
+    reset_sleep(32);pickup_setting=false;
+    assert(sleep_wait_as_locked(acc,3000000,NULL)==APP_WAKE_TIMEOUT&&!sleep_count&&handoff_calls==2);
+    reset_sleep(33);pickup_setting=false;
+    assert(sleep_wait_as_locked(acc,3000000,NULL)==APP_WAKE_TIMEOUT&&!sleep_count&&handoff_calls==1);
+    reset_sleep(34);pickup_setting=false;clock_style=true;
+    assert(sleep_wait_as_locked(acc,3000000,(EpdiyHighlevelState*)1)==APP_WAKE_TIMEOUT&&!sleep_count&&handoff_calls==1);
+    puts("PASS: 2/4/8-second handoff recovery, storage/network recheck, three-retry cap, key and original deadline precedence");
     reset_sleep(0);jobs_ready=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && !suspend_count && !resume_count && !wake_calls);
     check_trace(0,0,0,SLEEP_TRACE_JOBS_BUSY);
     reset_sleep(0);fail_reg=0x25;fail_writes=1;

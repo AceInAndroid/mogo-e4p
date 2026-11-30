@@ -114,6 +114,7 @@ bool app_book_resume_context(char *p,size_t c) {
     memcpy(p, reader_resume_path, strlen(reader_resume_path) + 1);
     return true;
 }
+bool app_book_request_resume(const char *path) { (void)path; return false; }
 bool app_book_request_return_to_body(const char *p) {
     ++reader_returns;
     if (p) snprintf(reader_return_path,sizeof(reader_return_path),"%s",p);

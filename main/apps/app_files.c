@@ -98,7 +98,6 @@ static void files_free(void) {
 }
 static int s_count, s_folder, s_page;
 static int s_requested_folder = -1;
-static int s_counts[3];
 static bool s_scan_pending;
 static int s_pager_pressed=UI_PAGER_NONE;
 static bool s_pager_paint_pending;
@@ -288,17 +287,20 @@ static bool rebased_path(const char *path, const char *old_path, const char *new
 static bool moved_settings_fit(const char *old_path, const char *new_path) {
     char updated[288];
     const char *paths[] = {app_settings_system_font_path(),
-        app_settings_font_path(), app_settings_wallpaper_path()};
-    const size_t limits[] = {160, 160, 288};
-    for (int i = 0; i < 3; ++i) {
+        app_settings_font_path(), app_settings_wallpaper_path(), app_settings_book_background_path()};
+    const size_t limits[] = {160, 160, 288, 288};
+    for (int i = 0; i < 4; ++i) {
         if (!file_tree_same_or_below(paths[i], old_path)) continue;
-        if (!rebased_path(paths[i], old_path, new_path, updated, sizeof(updated)) ||
-            strlen(updated) >= limits[i]) return false;
+        int n = snprintf(updated, sizeof(updated), "%s%s", new_path, paths[i] + strlen(old_path));
+        if (n < 0) return false;
+        // 目录外背景只清空，不保存拼接后的路径。/ Backgrounds outside pictures are cleared without storing the rebased path.
+        if (i == 3 && strncmp(updated, "/sdcard/pictures/", 17)) continue;
+        if ((size_t)n >= limits[i]) return false;
     }
     return true;
 }
 
-static void sync_moved_settings(const char *old_path, const char *new_path) {
+static bool sync_moved_settings(const char *old_path, const char *new_path) {
     char updated[288];
     if (rebased_path(app_settings_system_font_path(), old_path, new_path, updated, sizeof(updated))) {
         app_settings_set_system_font_path(updated);
@@ -308,6 +310,16 @@ static void sync_moved_settings(const char *old_path, const char *new_path) {
         app_settings_set_font_path(updated);
     if (rebased_path(app_settings_wallpaper_path(), old_path, new_path, updated, sizeof(updated)))
         app_settings_set_wallpaper_path(updated);
+    // 阅读背景仅限图片目录；移出后恢复默认白底，写入失败交给现有部分成功提示。
+    // Reading backgrounds stay under pictures; moving out restores white, with existing partial-success reporting on write failure.
+    const char *background = app_settings_book_background_path();
+    if (file_tree_same_or_below(background, old_path)) {
+        int n = snprintf(updated, sizeof(updated), "%s%s", new_path, background + strlen(old_path));
+        if (n < 0) return false;
+        if (strncmp(updated, "/sdcard/pictures/", 17)) return app_settings_set_book_background_path("");
+        return (size_t)n < sizeof(updated) && app_settings_set_book_background_path(updated);
+    }
+    return true;
 }
 
 static bool notify_moved_tree(const char *old_path, const char *new_path, unsigned depth) {
@@ -404,8 +416,8 @@ static app_redraw_t move_selected(void) {
                  err == ESP_ERR_INVALID_ARG ? ui_tr("不能移入自身文件夹") : ui_tr("移动失败，请检查 TF 卡"));
         return APP_REDRAW_PAGE;
     }
-    sync_moved_settings(s_selected.path, destination);
-    bool saved = notify_moved_tree(s_selected.path, destination, 0);
+    bool saved = sync_moved_settings(s_selected.path, destination);
+    if (!notify_moved_tree(s_selected.path, destination, 0)) saved = false;
     book_store_notify_changed();
     leave_move(true);
     snprintf(s_message, sizeof(s_message), saved ? ui_tr("移动完成") : ui_tr("保存失败，请检查设置存储"));
@@ -439,7 +451,6 @@ static int64_t s_scan_retry_ms;
 static void scan_folder(int folder) {
     files_free();
     s_count = s_page = 0;
-    if (folder >= 0 && folder < 3) s_counts[folder] = 0;
     s_message[0] = 0;
     s_scan_retry_ms = 0;
     board_sd_get_info(&s_sd);
@@ -502,22 +513,10 @@ static void scan_folder(int folder) {
         if (!s_count) snprintf(s_message, sizeof(s_message), ui_tr("TF 卡读取失败，请稍后重试"));
     }
     if (s_count > 1) qsort(s_files, s_count, sizeof(s_files[0]), compare_files);
-    if (folder >= 0 && folder < 3) s_counts[folder] = s_count;
 }
 
 static void rescan_current(void) {
     scan_folder(s_folder >= 0 ? s_folder : 3);
-}
-
-static int count_root(int folder) {
-    if (!s_sd.mounted) return 0;
-    DIR *dir = opendir(folder_root(folder));
-    if (!dir) return 0;
-    int count = 0;
-    struct dirent *entry;
-    while ((entry = readdir(dir))) if (supported(folder, entry->d_name)) ++count;
-    closedir(dir);
-    return count;
 }
 
 // 列表行的文件夹 / 文档图标，来自 Lucide；盒子 46 像素，中心对到原来的图形中心。
@@ -829,7 +828,6 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 }
 
 static void on_enter(app_ctx_t *ctx) {
-    (void)ctx;
     ui_header_bg_sync();
     s_pager_pressed=UI_PAGER_NONE;s_pager_paint_pending=false;
     s_folder = s_requested_folder; s_requested_folder = -1;
@@ -837,27 +835,31 @@ static void on_enter(app_ctx_t *ctx) {
     s_delete_confirm = false;
     snprintf(s_dir, sizeof(s_dir), "/sdcard");
     s_page = 0; s_scan_pending = true;
+    files_free(); s_count = 0; s_message[0] = 0; s_scan_retry_ms = 0;
+    s_sd_format_confirm = false;
+    s_sd_notice[0] = 0;
     board_sd_start_probe();
-    if (board_sd_get_info(&s_sd)==ESP_OK && s_sd.mounted) {
+    // 首次挂载完成前只排队；已挂载时直接扫描，后续 ready/tick 不再重复扫描。
+    // Queue until the initial mount completes; scan mounted media now without repeating on ready/tick.
+    esp_err_t err = board_sd_get_info(&s_sd);
+    if (err == ESP_ERR_NOT_FINISHED) return;
+    s_scan_pending = false;
+    if (err == ESP_OK && s_sd.mounted) {
         (void)board_sd_refresh_space(); board_sd_get_info(&s_sd);
     }
     s_space_poll_ms=ctx->now_ms;
-    s_sd_format_confirm = false;
-    s_sd_notice[0] = 0;
-    for (int i = 0; i < 3; ++i) s_counts[i] = count_root(i);
-    if (s_folder >= 0) scan_folder(s_folder);
-    else scan_folder(3);
+    rescan_current();
 }
 static void on_media_lost(app_ctx_t *ctx) {
     files_free();
     s_pager_pressed=UI_PAGER_NONE;s_pager_paint_pending=false;
     (void)ctx; ui_keyboard_end(); s_folder = -1; s_count = s_page = 0; s_scan_pending = false;
     s_view = FILE_VIEW_LIST; s_delete_confirm = false;
-    memset(s_counts, 0, sizeof(s_counts)); board_sd_get_info(&s_sd);
+    s_scan_retry_ms = 0; board_sd_get_info(&s_sd);
 }
 static void on_media_ready(app_ctx_t *ctx) {
     (void)ctx;
-    s_scan_pending = true;
+    if (!s_sd.mounted) s_scan_pending = true;
 }
 static app_redraw_t rename_paint(app_ctx_t *ctx, bool field);
 static app_redraw_t on_tick(app_ctx_t *ctx) {
@@ -889,9 +891,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     s_scan_pending = false;
     if (s_sd.mounted) { (void)board_sd_refresh_space(); board_sd_get_info(&s_sd); }
     s_space_poll_ms=ctx->now_ms;
-    for (int i = 0; i < 3; ++i) s_counts[i] = count_root(i);
-    if (s_folder >= 0) scan_folder(s_folder);
-    else scan_folder(3);
+    rescan_current();
     return APP_REDRAW_PAGE;
 }
 
@@ -966,8 +966,8 @@ static app_redraw_t save_rename(void) {
         snprintf(s_editor_notice, sizeof(s_editor_notice), ui_tr("重命名失败，请检查 TF 卡"));
         return APP_REDRAW_PAGE;
     }
-    sync_moved_settings(old_path, destination);
-    bool saved = notify_moved_tree(old_path, destination, 0);
+    bool saved = sync_moved_settings(old_path, destination);
+    if (!notify_moved_tree(old_path, destination, 0)) saved = false;
     book_store_notify_changed();
     copy_utf8(s_selected.path, sizeof(s_selected.path), destination);
     copy_utf8(s_selected.name, sizeof(s_selected.name), name);

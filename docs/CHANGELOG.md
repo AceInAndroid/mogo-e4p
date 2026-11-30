@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 文件页进入时只扫描当前目录一次；移动或改名阅读背景及父目录后同步路径，移出图片目录恢复白底。/ Scan the current directory once on Files entry; follow moved or renamed reading backgrounds and restore white outside the pictures directory.
+- 降低保存阅读进度时的内存峰值；蓝牙锁屏交还失败可有界重试；慢 TF 卡续读先显示可交互首页，用户操作优先。/ Reduce peak memory when saving progress, retry failed Bluetooth sleep handoffs within a bound and show interactive Home before pending-card resume, yielding to user input.
 - 修复修改阅读排版或字体后，新旧布局都构建失败时残留无效阅读页的问题；保留已保存进度并返回书架。/ Return to the shelf with saved progress intact if both new and restored reader layouts fail.
 - 书架扫描改为按桶批量读取进度，减少大量书籍时重复读取同一进度文件。/ Batch shelf progress reads by bucket to reduce repeated reads in large libraries.
 - 传书页普通退出在后台等待慢 HTTP 请求退场，快速重进等待旧会话完成；上传中的退出保护保持有效。/ Stop slow HTTP sessions in the background on ordinary transfer-page exit and wait on re-entry, preserving upload exit protection.

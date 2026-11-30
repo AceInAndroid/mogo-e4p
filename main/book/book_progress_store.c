@@ -205,6 +205,29 @@ void progress_store_get_batch(size_t count, progress_store_path_fn path,
 done:
     free(next);
 }
+// 用有界缓冲逐字节核对已同步的临时文件，拒绝截断、尾随字节和读错。
+// Compare the synced temporary file exactly with bounded storage; reject truncation, trailing bytes and read errors.
+static esp_err_t verify_file(const char* file, const uint8_t head[8], const uint8_t* data, size_t len) {
+    FILE* f = fopen(file, "rb");
+    if (!f) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    uint8_t chunk[1024];
+    esp_err_t e = ESP_ERR_INVALID_STATE;
+    if (fread(chunk, 1, 8, f) == 8 && !memcmp(chunk, head, 8)) {
+        e = ESP_OK;
+        for (size_t offset = 0; offset < len;) {
+            size_t n = len - offset < sizeof(chunk) ? len - offset : sizeof(chunk);
+            if (fread(chunk, 1, n, f) != n || memcmp(chunk, data + offset, n)) {
+                e = ESP_ERR_INVALID_STATE;
+                break;
+            }
+            offset += n;
+        }
+        if (e == ESP_OK && fgetc(f) != EOF) e = ESP_ERR_INVALID_STATE;
+    }
+    if (ferror(f)) e = ESP_FAIL;
+    if (fclose(f)) e = ESP_FAIL;
+    return e;
+}
 static esp_err_t discard(const char* path) {
     return !unlink(path) || errno == ENOENT ? ESP_OK : ESP_FAIL;
 }
@@ -275,11 +298,7 @@ static esp_err_t update(
         e = ESP_FAIL;
         goto done;
     }
-    block_t check = { 0 };
-    e = read_file(tmp, id, &check);
-    if (e == ESP_OK && (check.len != total || memcmp(check.data, b.data, total)))
-        e = ESP_ERR_INVALID_STATE;
-    free(check.data);
+    e = verify_file(tmp, head, b.data, total);
     if (e == ESP_OK && had && rename(file, bak)) e = ESP_FAIL;
     if (e == ESP_OK && rename(tmp, file)) e = ESP_FAIL;
     if (e == ESP_OK && had) (void)discard(bak);

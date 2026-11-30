@@ -93,6 +93,9 @@ static atomic_uint s_network_users, s_host_peak;
 static uint32_t s_host_start_ms;
 static char s_pending_addr[18];
 static atomic_bool s_running, s_cellular_pause;
+enum { BLE_STOP_IDLE, BLE_STOP_HOST, BLE_STOP_DEINIT, BLE_STOP_CONTROLLER };
+static atomic_uint s_stop_stage;
+#define CONFIG_BT_CONTROLLER_ENABLED 1
 static bool s_connected=true,s_connecting,s_scanning,s_link_up;
 static char s_reconnect_addr[18];
 static uint32_t s_reconnect_at;
@@ -103,6 +106,25 @@ static bool s_mtu_tried;
 static uint32_t s_stable_since;
 static void *s_host_task;
 static char s_failure[128];
+static char s_start_failure[192], saved_start_why[192];
+static uint32_t s_retry_after_ms;
+static uint8_t saved_boot_tries;
+static uint8_t boot_tries_load(void){return saved_boot_tries;}
+static void boot_tries_store(uint8_t tries){saved_boot_tries=tries;}
+static bool why_load(char *out,size_t cap){snprintf(out,cap,"%s",saved_start_why);return out[0]!=0;}
+static void why_store(const char *why){snprintf(saved_start_why,sizeof(saved_start_why),"%s",why?why:"");}
+static const char *esp_err_to_name(esp_err_t error){(void)error;return "test error";}
+static unsigned s_step, reconnect_count;
+#define STEP_IDLE 0
+static uint32_t s_scan_cancel_ms, s_pending_at;
+static char last_reconnect_addr[18];
+static void reconnect_recent_requested(void){}
+static void step_poll(void){}
+static esp_err_t connect_admitted_locked(const char *addr){
+ assert(s_running && !s_stop_stage && !ble_pt_network_paused());
+ ++reconnect_count;snprintf(last_reconnect_addr,sizeof(last_reconnect_addr),"%s",addr);
+ s_connecting=true;return ESP_OK;
+}
 static bool s_has_keyboard_page=true,s_has_consumer_page,s_rest_known;
 static uint8_t s_held_usage,s_held_mods,s_emit_usage;
 static uint32_t s_held_since,s_last_repeat,s_input_serial,s_emit_ms,s_last_rx_ms;
@@ -120,8 +142,12 @@ static size_t free_internal=150*1024,largest_internal=60*1024,free_psram=2*1024*
 static size_t heap_caps_get_free_size(int c){return c==MALLOC_CAP_SPIRAM?free_psram:free_internal;}
 static size_t heap_caps_get_largest_free_block(int c){(void)c;return largest_internal;}
 static int init_count,deinit_count,stop_count,task_count,init_error,task_error,stop_error;
+static int host_deinits,controller_disables,controller_deinits,host_deinit_error,disable_error,controller_deinit_error;
 static esp_err_t nimble_port_init(void){++init_count;return init_error;}
 static esp_err_t nimble_port_deinit(void){++deinit_count;return ESP_OK;}
+static esp_err_t esp_nimble_deinit(void){++host_deinits;return host_deinit_error;}
+static esp_err_t esp_bt_controller_disable(void){++controller_disables;return disable_error;}
+static esp_err_t esp_bt_controller_deinit(void){++controller_deinits;return controller_deinit_error;}
 static int nimble_port_stop(void){++stop_count;return stop_error;}
 static void host_task(void*p){(void)p;}
 static void on_sync(void){}
@@ -132,7 +158,7 @@ static int xTaskCreatePinnedToCore(void(*fn)(void*),const char*name,int stack,vo
  ++task_count;if(task_error)return 0;*handle=(void*)1;return pdPASS;
 }
 void ble_pt_scan_stop(void){s_scanning=false;}
-void ble_pt_disconnect(void){s_connected=false;}
+void ble_pt_disconnect(void){s_connected=false;s_reconnect_addr[0]=0;}
 static int s_ble_learning;
 static char s_ble_feedback[64];
 void ble_pt_crumb(uint8_t id){(void)id;}
@@ -164,13 +190,18 @@ static esp_err_t nvs_commit(nvs_handle_t h){assert(h==1||h==2);return binding_er
 static void nvs_close(nvs_handle_t h){if(h==1)binding_handles--;}
 
 '''
+# 生命周期策略沿用生产常量，避免夹具自造防抖与重连时间。/ Use production debounce and reconnect policy constants.
+for name in ('BLE_PT_RETRY_BACKOFF_MS', 'BLE_PT_MAX_BOOT_TRIES', 'BLE_PT_STABLE_MS',
+             'BLE_PT_WANT_DEBOUNCE_MS', 'BLE_PT_RECONNECT_MS', 'HELD_TIMEOUT_MS',
+             'REPEAT_MAX', 'REPEAT_DELAY_MS', 'REPEAT_PERIOD_MS'):
+    unit += '\n' + re.search(r'^#define ' + name + r'\b[^\n]*', BLE.read_text(), re.M)[0]
 for name in ('addr_hash','bond_key','bindings_load','lifecycle_take','lifecycle_give','ble_pt_input_serial','key_push','raw_push','frame_of','frame_same',
              'frame_idle','raw_release','raw_reset','raw_frame','extract_primary_code',
              'usage_to_special','emit_usage','ingest_report','ble_pt_pop_key','ble_pt_pop_raw',
              'ble_pt_learn_begin','ble_pt_bind','ble_pt_binding','ble_start_heap','ble_check_start_heap','ble_pt_enable_block_reason','ble_pt_running','start_locked','stop_locked','ble_pt_start','ble_pt_stop',
              'ble_pt_stop_for_sleep','network_conflict_locked','ble_pt_network_check','network_acquire','ble_pt_cellular_acquire','ble_pt_cellular_release','ble_pt_cellular_paused','ble_pt_network_acquire','ble_pt_network_release','ble_pt_network_paused','note_report','scan_cb','ble_pt_device_count',
              'ble_pt_device','ble_pt_action_for_frame','ble_pt_action_for_usage',
-             'hint_key','hints_load','hints_save','hints_clear'):
+             'hint_key','hints_load','hints_save','hints_clear','ble_pt_sync','poll_locked','ble_pt_poll'):
     unit += '\n' + function(BLE, name)
 unit += '\n' + function(PAGE, 'ble_receive_feedback')
 for name in ('ble_scan_visible','ble_scan_visible_count','ble_scan_visible_at'):
@@ -420,6 +451,74 @@ int main(void){
  ble_pt_network_release();assert(ble_pt_cellular_paused() && !s_running);
  ble_pt_cellular_release();assert(!ble_pt_network_paused() && !ble_pt_enable_block_reason());
  assert(ble_pt_start()==ESP_OK);assert(ble_pt_stop(2000)==ESP_OK && !s_running);
+ // Each partially completed teardown must resume only its failed stage, preserving reconnect.
+ for(int stage=0;stage<4;++stage){
+  assert(ble_pt_start()==ESP_OK);
+  snprintf(s_reconnect_addr,sizeof(s_reconnect_addr),"aa:bb:cc:dd:ee:ff");
+  int stops=stop_count,hosts=host_deinits,disables=controller_disables,deinits=controller_deinits;
+  stop_error=stage==0;host_deinit_error=stage==1;disable_error=stage==2;controller_deinit_error=stage==3;
+  assert(ble_pt_stop_for_sleep(2000)!=ESP_OK);
+  assert(!strcmp(s_reconnect_addr,"aa:bb:cc:dd:ee:ff"));
+  assert(s_running==(stage==0));
+  assert(stop_count==stops+1 && host_deinits==hosts+(stage>=1));
+  stop_error=host_deinit_error=disable_error=controller_deinit_error=0;
+  assert(ble_pt_stop_for_sleep(2000)==ESP_OK && !s_running && !s_stop_stage);
+  assert(stop_count==stops+1+(stage==0));
+  assert(host_deinits==hosts+1+(stage==1));
+  assert(controller_disables==disables+1+(stage==2));
+  assert(controller_deinits==deinits+1+(stage==3));
+  assert(s_reconnect_addr[0]);
+ }
+ // 主机已停但清理未完成时，真实停用策略继续清理；成功阶段不得重复，再开启可自动重连。
+ // Production off policy drains a stopped host's remaining stages; completed stages stay skipped and re-enable reconnects.
+ ble_pt_sync(false);wait_ms(BLE_PT_WANT_DEBOUNCE_MS);
+ for(unsigned stage=BLE_STOP_HOST;stage<=BLE_STOP_CONTROLLER;++stage){
+  ble_pt_sync(true);ble_pt_sync(false);  // 刚切换偏好也必须立即停用。/ Off must drain even inside preference debounce.
+  assert(ble_pt_start()==ESP_OK);
+  snprintf(s_reconnect_addr,sizeof(s_reconnect_addr),"aa:bb:cc:dd:ee:ff");
+  saved_boot_tries=1;saved_start_why[0]=0;
+  host_deinit_error=stage==BLE_STOP_HOST;
+  disable_error=stage==BLE_STOP_DEINIT;
+  controller_deinit_error=stage==BLE_STOP_CONTROLLER;
+  assert(ble_pt_stop_for_sleep(2000)==ESP_FAIL && !s_running && s_stop_stage==stage);
+  int starts=init_count,stops=stop_count,hosts=host_deinits;
+  int disables=controller_disables,deinits=controller_deinits;
+  ble_pt_sync(false);  // 故障仍在时保留阶段，不得重启。/ Keep the failed stage while the fault persists.
+  assert(!s_running && s_stop_stage==stage && init_count==starts && stop_count==stops);
+  assert(host_deinits==hosts+(stage==BLE_STOP_HOST));
+  assert(controller_disables==disables+(stage==BLE_STOP_DEINIT));
+  assert(controller_deinits==deinits+(stage==BLE_STOP_CONTROLLER));
+  host_deinit_error=disable_error=controller_deinit_error=0;
+  s_retry_after_ms=(uint32_t)(clock_us/1000)+BLE_PT_RETRY_BACKOFF_MS;
+  ble_pt_sync(false);
+  assert(!s_running && s_stop_stage==BLE_STOP_IDLE && init_count==starts && stop_count==stops);
+  assert(host_deinits==hosts+2*(stage==BLE_STOP_HOST));
+  assert(controller_disables==disables+(stage<=BLE_STOP_DEINIT)+(stage==BLE_STOP_DEINIT));
+  assert(controller_deinits==deinits+1+(stage==BLE_STOP_CONTROLLER));
+  assert(saved_boot_tries==1);
+  assert(!strcmp(s_reconnect_addr,"aa:bb:cc:dd:ee:ff"));
+  hosts=host_deinits;disables=controller_disables;deinits=controller_deinits;
+  wait_ms(BLE_PT_WANT_DEBOUNCE_MS);ble_pt_sync(false);
+  assert(!s_retry_after_ms);
+  assert(stop_count==stops && host_deinits==hosts && controller_disables==disables && controller_deinits==deinits);
+  ble_pt_sync(true);assert(!s_running && init_count==starts);
+  wait_ms(BLE_PT_WANT_DEBOUNCE_MS);ble_pt_sync(true);
+  assert(s_running && !s_stop_stage && init_count==starts+1 && saved_boot_tries==2);
+  unsigned reconnects=reconnect_count;
+  ble_pt_poll();
+  assert(reconnect_count==reconnects+1 && s_connecting);
+  assert(!strcmp(last_reconnect_addr,"aa:bb:cc:dd:ee:ff"));
+  ble_pt_sync(false);assert(!s_running && !s_stop_stage);
+  wait_ms(BLE_PT_WANT_DEBOUNCE_MS);ble_pt_sync(false);
+ }
+ puts("PASS: production sync(false) drains stopped-host partial teardown, skips completed stages, and re-enable starts and reconnects");
+ // Returning to the UI after an incomplete teardown must finish it before reinitializing.
+ assert(ble_pt_start()==ESP_OK);disable_error=ESP_FAIL;
+ assert(ble_pt_stop_for_sleep(2000)==ESP_FAIL && !s_running);
+ int starts=init_count,hosts=host_deinits;
+ assert(ble_pt_start()==ESP_FAIL && init_count==starts && host_deinits==hosts);
+ disable_error=0;assert(ble_pt_start()==ESP_OK && s_running && init_count==starts+1);
+ assert(ble_pt_stop(2000)==ESP_OK);
  atomic_flag_test_and_set(&s_lifecycle);assert(ble_pt_start()==MEMORY_PEAK_BUSY && !s_running);lifecycle_give();
  for(int n=0;n<100;n++){assert(ble_pt_start()==ESP_OK);assert(ble_pt_network_acquire()==ESP_OK);ble_pt_network_release();}
  // 解码提示按对端缓存：两个页各占一位，别的地址读不到，忘掉设备后也查不到。

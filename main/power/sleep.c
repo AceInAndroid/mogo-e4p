@@ -28,6 +28,8 @@
  * User addition of 2026-11-02: separate 10/30/60-minute light-sleep-then-off styles preserve light-only and immediate off; an early wake cancels this countdown.
  * 用户2026-11-17确认：关机使用独立静态画面；定时浅睡到期切换关机图，下电失败恢复锁屏和密码保护。
  * User-approved 2026-11-17: power-off uses independent static art; timed sleep switches at expiry and failed handoff restores the protected lock.
+ * 用户修订：蓝牙交还失败按 2/4/8 秒最多重试三次完整交还，仍失败则保留可唤醒锁屏，禁止带活动蓝牙浅睡。
+ * User revision: retry the complete handoff at 2/4/8-second backoffs, at most three times; failed handoff retains the wakeable lock without light sleep.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
  */
@@ -385,7 +387,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     // explicit Bluetooth-off, so the teardown keeps the reconnect target and the main loop
     // restarts the stack after unlock. If the teardown fails, never light-sleep; keep polling
     // awake rather than handing an active controller to the sleep path.
-    const bool ble_stopped = handoff.ble_stopped;
+    bool ble_stopped = handoff.ble_stopped;
     trace.ble_blocked = !ble_stopped;
     if (!ble_stopped) ESP_LOGW(TAG, "BLE stop before light sleep failed; staying awake");
     // 首次浅睡前抓 CACHE_L1 配置快照；之后每次醒来写回，喂行产能才回得来。
@@ -444,6 +446,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     sleep_trace_exit_t exit = SLEEP_TRACE_KEY;
     int64_t ioe_low_since_us = 0;
     unsigned sleep_errors = 0;
+    unsigned handoff_retries = 0;
+    int64_t handoff_retry_us = esp_timer_get_time() + 2000000;
     esp_err_t last_sleep_error = ESP_OK;
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
@@ -499,9 +503,23 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             if (refreshed) continue;
         }
         if (!ble_stopped) {
-            // 停栈失败：不睡，按同一轮询节奏等按键，锁屏画面保持不动。
-            // Teardown failed: stay awake and poll at the same cadence; the lock face stays put.
-            vTaskDelay(pdMS_TO_TICKS(APP_LOCK_KEY_POLL_US / 1000));
+            // 轮询与锁屏时钟绘制可能越过原定截止时间。/ Polling and lock-clock drawing may have crossed the original deadline.
+            if (deadline_us && esp_timer_get_time() >= deadline_us) continue;
+            if (handoff_retries < 3 && esp_timer_get_time() >= handoff_retry_us) {
+                // 蓝牙交还失败后网络已恢复，睡前重查全部资源持有方。/ A failed BLE handoff resumed networking. Recheck every owner before sleeping.
+                (void)device_power_key_sampler_enable(true);
+                const app_lifecycle_light_t retry = app_lifecycle_prepare_light();
+                device_power_key_sampler_pause_for_sleep();
+                ++handoff_retries;
+                ble_stopped = retry.jobs_ready && retry.ble_stopped;
+                if (!ble_stopped) ESP_LOGW(TAG, "lock sleep handoff retry %u failed: jobs=%d ble=%d",
+                    handoff_retries, retry.jobs_ready, retry.ble_stopped);
+                handoff_retry_us = esp_timer_get_time() + (2000000LL << handoff_retries);
+                // 交还可能耗时，回到循环先处理按键与原定截止时间。/ The handoff may have taken time: keys and the original deadline win on reentry.
+                continue;
+            }
+            // 持续检查已锁存按键，避免忙等或再次停栈。/ Keep checking latched keys without spinning or starting any more stop attempts.
+            vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
         int64_t sleep_us = APP_LOCK_KEY_POLL_US;
