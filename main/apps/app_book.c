@@ -568,11 +568,16 @@ static char** s_images;
 static size_t s_image_count;
 // PR #7 的当前页图片集合：只保留显示页的灰阶，不限制为八张。
 // PR #7's current-page image set retains visible grayscale only, without an eight-image limit.
-typedef struct { uint8_t *gray; int width, height; bool comic; } reader_image_t;
+typedef struct { uint8_t *gray; int width, height; bool comic, retry; } reader_image_t;
 static reader_image_t *s_page_images;
 static int s_page_image_count;
 static size_t s_page_images_for = SIZE_MAX;
 static uint32_t s_page_images_generation;
+// 当前页与布局代次最多空闲重试两轮，与前台准备分离。/ At most two idle passes for this page/generation, separate from foreground preparation.
+enum { IMAGE_RETRY_LIMIT = 2, IMAGE_RETRY_DELAY_MS = 1000 };
+static unsigned s_image_retry_attempts;
+static int64_t s_image_retry_after_ms;
+
 static size_t s_block_count;
 static size_t s_text_len;
 static size_t s_selected_toc = SIZE_MAX;
@@ -4002,14 +4007,8 @@ static size_t current_toc_position(void) {
     size_t count = book_navigation_count();
     if (s_selected_toc < count && book_navigation_chapter(s_selected_toc) == s_reader_session.position.chapter)
         return s_selected_toc;
-    size_t selected = SIZE_MAX;
-    size_t best_chapter = 0;
-    for (size_t i = 0; i < count; ++i) {
-        size_t chapter = book_navigation_chapter(i);
-        if (chapter > s_reader_session.position.chapter) break;
-        if (selected == SIZE_MAX || chapter > best_chapter) { selected = i; best_chapter = chapter; }
-    }
-    return selected;
+    // 排版位置是正文 UTF-8 偏移；通用目录只按章定位。/ Layout offsets address decoded UTF-8; use chapter-only lookup here.
+    return book_navigation_chapter_predecessor(s_reader_session.position.chapter);
 }
 static EpdRect open_error_button(void) {
     return (EpdRect){(UI_LOCK_WIDTH - 256) / 2, UI_LOCK_HEIGHT / 2 + 45, 256, 78};
@@ -4616,34 +4615,26 @@ static void release_page_images(void) {
     for (int i = 0; i < s_page_image_count; ++i) free(s_page_images[i].gray);
     free(s_page_images); s_page_images = NULL; s_page_image_count = 0;
     s_page_images_for = SIZE_MAX;
+    s_image_retry_attempts = 0;
+    s_image_retry_after_ms = 0;
 }
-static void prepare_inline_image(void) {
-    if (app_settings_reader_hide_images()) { release_page_images(); return; }
-    uint32_t generation = book_layout_generation();
-    if (s_page_images_for == s_reader_session.position.page && s_page_images_generation == generation) return;
-    // 纯文字跨页不应作废已排好的下一页；布局代次改变或任一侧有插图时才失效。
-    // Preserve the prefetched next text page; invalidate only across layout generations or image-bearing pages.
-    const bool changed_layout_or_image = s_page_images_generation != generation || s_page_image_count > 0;
-    release_page_images();
-    s_page_images_for = s_reader_session.position.page; s_page_images_generation = generation;
-    // 插图不显示没有别的症状，每条失败路径以前都是静默 continue；这里把结局记下来，
-    // 免得继续靠猜。
-    // A missing illustration has no other symptom and every failure path used to be a silent
-    // continue; record the outcome instead of guessing.
-    int count = reader_image_slots(s_reader_session.position.page);
-    if (changed_layout_or_image || count > 0) invalidate_prep();
+
+static int prepare_page_image_slots(int count) {
+    bool retry = false;
     size_t psram_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!count || count > (int)HTML_TEXT_MAX_BLOCKS) {
         ESP_LOGI(TAG, "inline page %u: %d image slots", (unsigned)s_reader_session.position.page, count);
-        return;
+        return 0;
     }
-    s_page_images = heap_caps_calloc((size_t)count, sizeof(*s_page_images), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool new_slots = !s_page_images;
+    if (new_slots) s_page_images = heap_caps_calloc((size_t)count, sizeof(*s_page_images), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_page_images) {
         // 分配失败时计数必须跟着归零：release_page_images 会按计数遍历这张表。
         // The count has to follow the table to zero: release_page_images walks it by count.
         s_page_image_count = 0;
+        s_image_retry_after_ms = esp_timer_get_time() / 1000 + IMAGE_RETRY_DELAY_MS;
         ESP_LOGW(TAG, "inline page %u: no PSRAM for %d slots", (unsigned)s_reader_session.position.page, count);
-        return;
+        return 0;
     }
     s_page_image_count = count;
     // 逐张解码并立即释放压缩数据；全页灰阶位图的总面积不超过插图区域。
@@ -4651,8 +4642,17 @@ static void prepare_inline_image(void) {
     // illustration region.
     EpdRect band = book_layout_image_rect();
     size_t pixels_left = (size_t)band.width * band.height;
-    int decoded = 0;
+    int decoded = 0, recovered = 0;
     for (int i = 0; i < count; ++i) {
+        if (s_page_images[i].gray) {
+            pixels_left -= (size_t)s_page_images[i].width * s_page_images[i].height;
+            ++decoded;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        reader_image_t *slot = &s_page_images[i];
+        if (slot->gray || (!new_slots && !slot->retry)) continue;
+        slot->retry = false;
         int index = -1, width = 0, height = 0;
         if (!reader_image_slot(s_reader_session.position.page, i, &index, NULL, &width, &height) ||
             index < 0 || (size_t)index >= s_reader_dims_ctx.count || width <= 0 || height <= 0) {
@@ -4662,6 +4662,7 @@ static void prepare_inline_image(void) {
         uint8_t *encoded = NULL; size_t size = 0; bool png = false;
         esp_err_t err = book_chapter_image(s_reader_dims_ctx.chapter, s_reader_dims_ctx.images[index], &encoded, &size, &png);
         if (err != ESP_OK) {
+            if (err == ESP_ERR_NO_MEM) slot->retry = retry = true;
             ESP_LOGW(TAG, "inline %d %s: read %s", i, s_images[index], esp_err_to_name(err));
             free(encoded);
             continue;
@@ -4683,6 +4684,7 @@ static void prepare_inline_image(void) {
             }
             uint8_t *gray = alloc_page_bitmap(&width, &height, &pixels);
             if (gray == NULL) {
+                slot->retry = retry = true;
                 ESP_LOGW(TAG, "inline %d: no PSRAM for %u px (free %u)",
                          i, (unsigned)pixels,
                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -4695,9 +4697,10 @@ static void prepare_inline_image(void) {
             if (ok) {
                 if (comic)
                     image_enhance_comic(gray, width, height, source_w > (unsigned)width || source_h > (unsigned)height);
-                s_page_images[i] = (reader_image_t){gray, width, height, comic};
+                s_page_images[i] = (reader_image_t){.gray = gray, .width = width, .height = height, .comic = comic};
                 pixels_left -= pixels;
                 ++decoded;
+                ++recovered;
             } else {
                 ESP_LOGW(TAG, "inline %d: grayscale decode failed", i);
                 free(gray);
@@ -4716,6 +4719,37 @@ static void prepare_inline_image(void) {
                  (unsigned)(psram_before / 1024),
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024));
     }
+    if (retry) s_image_retry_after_ms = esp_timer_get_time() / 1000 + IMAGE_RETRY_DELAY_MS;
+    return recovered;
+}
+
+static void prepare_inline_image(void) {
+    if (app_settings_reader_hide_images()) { release_page_images(); return; }
+    uint32_t generation = book_layout_generation();
+    size_t page = s_reader_session.position.page;
+    if (s_page_images_for == page && s_page_images_generation == generation) return;
+    bool invalidate = s_page_images_generation != generation || s_page_image_count > 0;
+    release_page_images();
+    s_page_images_for = page;
+    s_page_images_generation = generation;
+    int count = reader_image_slots(page);
+    if (invalidate || count > 0) invalidate_prep();
+    prepare_page_image_slots(count);
+}
+
+static app_redraw_t reader_image_retry_idle(app_ctx_t *ctx) {
+    if (!s_image_retry_after_ms || ctx->now_ms < s_image_retry_after_ms ||
+        s_image_retry_attempts >= IMAGE_RETRY_LIMIT || s_view != READING || !s_text ||
+        s_page_images_for != s_reader_session.position.page || s_page_images_generation != book_layout_generation() ||
+        app_settings_reader_hide_images() || s_toolbar || s_clear_confirm || s_reader_notice[0] || s_landscape_notice_open ||
+        s_reader_panel != READER_PANEL_NONE || s_dictionary_view.open || s_dictionary_selection.active ||
+        ctx->consumed || ctx->pressed || ctx->released || ctx->request_app || ctx->request_menu || ctx->request_return ||
+        ctx->now_ms - ctx->last_input_ms < IMAGE_RETRY_DELAY_MS || (ctx->touch && ctx->touch->touched)) return APP_REDRAW_NONE;
+    s_image_retry_after_ms = 0;
+    ++s_image_retry_attempts;
+    if (!prepare_page_image_slots(reader_image_slots(s_page_images_for))) return APP_REDRAW_NONE;
+    s_reader_image_refresh_pending = true;
+    return APP_REDRAW_PAGE;
 }
 typedef struct {
     size_t skip;
@@ -4899,24 +4933,6 @@ static size_t book_chapter_for_bytes(uint32_t target_byte) {
     }
     return lo ? lo - 1 : 0;
 }
-static size_t toc_nav_for_target(size_t target_chapter, uint32_t within_bytes) {
-    const size_t nav_count = book_navigation_count();
-    const size_t ch_count = book_chapter_count();
-    if (!nav_count || !ch_count || target_chapter >= ch_count) return SIZE_MAX;
-    size_t best = SIZE_MAX, best_ch = 0, best_off = 0;
-    for (size_t i = 0; i < nav_count; ++i) {
-        size_t ch = book_navigation_chapter(i);
-        if (ch >= ch_count || ch > target_chapter) continue;
-        size_t src = book_navigation_source_offset(i);
-        if (ch == target_chapter && src != SIZE_MAX && src > within_bytes && best != SIZE_MAX)
-            continue;
-        size_t rank_off = (ch == target_chapter && src != SIZE_MAX) ? src : 0;
-        if (best == SIZE_MAX || ch > best_ch || (ch == best_ch && rank_off >= best_off)) {
-            best = i; best_ch = ch; best_off = rank_off;
-        }
-    }
-    return best;
-}
 // 纯内存刷新目标进度预览，拖动滑杆期间绝不读取 TF 卡或解压 EPUB。
 // Refresh target-progress preview from RAM only; dragging never performs card I/O or EPUB inflation.
 static void toc_jump_update_preview(void) {
@@ -4936,11 +4952,12 @@ static void toc_jump_update_preview(void) {
     const uint32_t ch_end = target_ch + 1 < ch_count ? book_chapter_byte_offset(target_ch + 1) : total;
     const uint32_t within = target_byte > ch_start ? target_byte - ch_start : 0;
     size_t nav = SIZE_MAX;
+    bool txt_position = false;
     if (book_kind() == BOOK_KIND_TXT && target_ch == s_reader_session.position.chapter && s_text && s_text_len) {
         size_t text_off = to_end ? s_text_len : book_offset_from_bytes(ch_start, ch_end, target_byte, s_text_len);
-        (void)book_navigation_txt_position(target_ch, text_off, &nav);
+        txt_position = book_navigation_txt_position(target_ch, text_off, &nav);
     }
-    if (nav == SIZE_MAX) nav = toc_nav_for_target(target_ch, to_end && ch_end > ch_start ? ch_end - ch_start : within);
+    if (!txt_position) nav = book_navigation_predecessor(target_ch, to_end && ch_end > ch_start ? ch_end - ch_start : within);
     const size_t nav_count = book_navigation_count();
     if (pct == 0)
         copy_text(s_toc_jump_label, sizeof(s_toc_jump_label), ui_tr("目标位置 · 全书开头"));
@@ -7757,6 +7774,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         if (target == BOOK_TOC_JUMP && book_chapter_count() && book_total_bytes()) {
             s_toc_jump_open = true;
             s_toc_jump_mode = BOOK_TOC_JUMP_MODE_PROGRESS;
+            book_navigation_preview_begin();
             s_toc_jump_percent = s_text ? (int)percent(s_reader_session.position.page) : 0;
             toc_jump_update_preview();
             return APP_REDRAW_PAGE;
@@ -9217,6 +9235,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         if (!ok) { free_book(); s_view = SHELF; copy_text(s_message, sizeof(s_message), "字体重排失败，请重新打开图书"); }
         return APP_REDRAW_PAGE;
     }
+    app_redraw_t image_retry = reader_image_retry_idle(ctx);
+    if (image_retry != APP_REDRAW_NONE) return image_retry;
     reader_prefetch_idle(ctx);
     return APP_REDRAW_NONE;
 }

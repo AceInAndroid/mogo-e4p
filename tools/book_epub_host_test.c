@@ -19,6 +19,18 @@ int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
     return -1;
 }
 void ttf_font_close_embedded(void) {}
+
+// 正文背景图占第一个块，标题（如有）与居中段落在其后。
+// A body background contributes the first block, followed by the optional heading and centered paragraph.
+static void assert_illustrated_chapter(const html_text_t *text, const char *paragraph, bool has_heading) {
+    assert(text->count == (has_heading ? 3u : 2u));
+    assert(text->image_count == 1 && text->blocks[0].image == 0);
+    if (has_heading) assert(text->blocks[1].heading && text->blocks[1].image == -1);
+    const blk_t *body = &text->blocks[text->count - 1];
+    assert(body->image == -1 && !body->heading && body->align == 1);
+    assert(body->len == strlen(paragraph) && !memcmp(text->utf8 + body->offset, paragraph, body->len));
+}
+
 int main(int argc, char **argv) {
     assert(argc > 1);
     for (int a = 1; a < argc; ++a) {
@@ -44,7 +56,8 @@ int main(int argc, char **argv) {
             book_epub_set_fonts_enabled(book, false);
             html_text_t text = {0};
             assert(book_epub_load(book, 0, &text) == ESP_OK);
-            assert(!font_open_calls && text.count >= 2 && text.blocks[1].align == 1 && text.image_count == 1);
+            assert(!font_open_calls);
+            assert_illustrated_chapter(&text, "正文一", true);
             unsigned w = 0, h = 0;
             assert(book_epub_image_dimensions(book, 0, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
@@ -57,18 +70,21 @@ int main(int argc, char **argv) {
             assert(book_epub_load(book, 1, &text) == ESP_OK && text.image_count == 0);
             html_text_free(&text);
             book_epub_set_fonts_enabled(book, true);
-            assert(book_epub_load(book, 2, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_load(book, 2, &text) == ESP_OK);
+            assert_illustrated_chapter(&text, "正文二", false);
             assert(font_open_calls == 1);
             assert(book_epub_image_dimensions(book, 2, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
             // 再次加载同深度 ch2 命中已预装标记，不再触发字体预装。
             // Reloading ch2 reuses the preloaded cached CSS without re-entering font loading.
-            assert(book_epub_load(book, 2, &text) == ESP_OK && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_load(book, 2, &text) == ESP_OK);
+            assert_illustrated_chapter(&text, "正文二", false);
             assert(font_open_calls == 1);
             html_text_free(&text);
             // 更深目录的 ch3 必须按新深度重定基 url()，图片尺寸仍可解析。
             // Deeper ch3 must rebase url() for its depth so its background image still resolves.
-            assert(book_epub_load(book, 3, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_load(book, 3, &text) == ESP_OK);
+            assert_illustrated_chapter(&text, "正文三", false);
             assert(book_epub_image_dimensions(book, 3, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
             book_epub_close(book);

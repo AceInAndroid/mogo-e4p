@@ -81,6 +81,8 @@ DISPLAY_VISITOR
 #define UI_GLYPH_SLOTS 256
 static struct {void *bitmap;} *s_glyphs;
 UI_FONT_VISITOR
+static char s_inline_runs[64];
+static void *s_line_runs=s_inline_runs;
 static void *s_pages,*s_line,*s_images,*s_page_img_start,*s_gray;
 static struct {void *glyphs;}s_glyph_maps[2];
 LAYOUT_VISITOR
@@ -124,13 +126,13 @@ int main(void){
  font_source=own(300,MM_POOL_PSRAM);tracked_frame=own(64,MM_POOL_PSRAM);
  s_glyphs=own(UI_GLYPH_SLOTS*sizeof(*s_glyphs),MM_POOL_PSRAM);s_glyphs[17].bitmap=own(80,MM_POOL_PSRAM);
  s_pixels[0]=own(60,MM_POOL_PSRAM);s_pixels[1]=own(82,MM_POOL_PSRAM);
- s_pages=own(12,MM_POOL_PSRAM);s_glyph_maps[0].glyphs=own(11,MM_POOL_INTERNAL);s_gray=own(70,MM_POOL_PSRAM);
+ s_line_runs=own(128,MM_POOL_PSRAM);s_pages=own(12,MM_POOL_PSRAM);s_glyph_maps[0].glyphs=own(11,MM_POOL_INTERNAL);s_gray=own(70,MM_POOL_PSRAM);
  s_jobs=own(BOOK_COVER_JOB_SLOTS*sizeof(*s_jobs),MM_POOL_PSRAM);
  s_jobs[2].result.pixels=own(150,MM_POOL_PSRAM);s_jobs[8].automatic=own(160,MM_POOL_PSRAM);
  s_catalogue=own(170,MM_POOL_PSRAM);s_slots[4].pixels=own(180,MM_POOL_PSRAM);
  now_ms=500;memory_inventory_snapshot(&display,&snapshot);assert(logs==1&&!snapshot.inventory_partial);conserved(&snapshot);
  assert(snapshot.owner[MM_OWNER_SYSTEM].psram_bytes==801&&snapshot.owner[MM_OWNER_SYSTEM].internal_bytes==43);
- assert(snapshot.owner[MM_OWNER_READER].psram_bytes==446&&snapshot.owner[MM_OWNER_READER].internal_bytes==11);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==574&&snapshot.owner[MM_OWNER_READER].internal_bytes==11);
  assert(snapshot.owner[MM_OWNER_UI_CACHE].psram_bytes==UI_GLYPH_SLOTS*sizeof(*s_glyphs)+222);
  assert(snapshot.owner[MM_OWNER_FILE_JOB].psram_bytes==BOOK_COVER_JOB_SLOTS*sizeof(*s_jobs)+660);
  assert(snapshot.owner[MM_OWNER_UNTRACKED].internal_bytes==4096&&snapshot.owner[MM_OWNER_UNTRACKED].psram_bytes==4096);
@@ -157,7 +159,7 @@ int main(void){
  do {memory_inventory_snapshot(&display,&snapshot);}while(atomic_load(&swapping));
  assert(!pthread_join(worker,NULL));memory_inventory_snapshot(&display,&snapshot);conserved(&snapshot);
  assert(!snapshot.inventory_partial&&!snapshot.owner[MM_OWNER_NETWORK].psram_bytes&&!snapshot.owner[MM_OWNER_NETWORK].internal_bytes);
- release(&transferred);release(&s_pixels[0]);release(&s_pixels[1]);
+ release(&s_line_runs);s_line_runs=s_inline_runs;release(&transferred);release(&s_pixels[0]);release(&s_pixels[1]);
  for(unsigned i=0;i<512;++i)if(allocations[i].ptr){free(allocations[i].ptr);allocations[i].ptr=NULL;}
  puts("PASS: real display/UI/layout/file visitors, live pool attribution, tracked-frame exclusion, handoff/release, busy readers, network lifecycle and 5000 concurrent avatar swaps");
 }

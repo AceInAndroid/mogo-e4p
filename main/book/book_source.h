@@ -35,6 +35,12 @@ size_t book_chapter_count(void);
 /// 目录映射到原书源章节：EPUB 为 spine，MOBI 为固定分段，AZW3 为 KF8 骨架章节，TXT 为原有章节或 Part。
 /// Navigation maps to source chapters: EPUB spine entries, fixed MOBI segments, KF8 skeleton chapters, or original TXT chapters/parts.
 size_t book_navigation_count(void);
+/// 打开预览时允许重试分配。/ Retry a failed index allocation on preview open.
+void book_navigation_preview_begin(void);
+/// 返回最近前驱的原目录下标。/ Return the original index of the nearest inclusive predecessor.
+size_t book_navigation_predecessor(size_t chapter, size_t offset);
+/// 仅按章定位，返回最近前驱章在目录中出现的第一项。/ First displayed row of the nearest chapter at or before the target.
+size_t book_navigation_chapter_predecessor(size_t chapter);
 size_t book_navigation_chapter(size_t position);
 esp_err_t book_navigation_title(size_t position, char *buf, size_t cap);
 /// 仅读取已在内存中的目录标题，不触发磁盘读取。/ Read an already-cached navigation title without disk I/O.

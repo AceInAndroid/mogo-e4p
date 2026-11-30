@@ -15,6 +15,20 @@ python3 tools/run_reader_baseline.py controls
 python3 tools/run_reader_baseline.py present reader_feedback display
 ```
 
+## 目录、字体与插图边界 / Navigation, font and illustration boundaries
+
+目录预览使用按章节、源字节偏移和原目录下标排序的临时索引，二分返回包含当前锚点的最近前驱；当前小节仅按章定位时保留该章最早展示行。正文标题扫描改变锚点后重建索引，分配失败时回退线性查找，关闭书源时释放。EPUB 正文标题按章匹配作者目录，保留重复条目的消耗和标题分配顺序。
+Navigation previews binary-search a temporary index ordered by chapter, source byte offset and original navigation index. Chapter-only selection keeps the first displayed row of the nearest chapter. Body-heading scans invalidate changed anchors; allocation failure falls back to a linear lookup, and source close frees the index. EPUB body headings match authored navigation by chapter while retaining duplicate consumption and title allocation order.
+
+混合字体每行从二分定位的区段开始，只复制本行相交部分。超过 64 个切换时使用可扩展 PSRAM 表，分页先预留容量，失败不提交不完整布局；绘制复用该表并对不可用字体回退系统字体。布局释放和内存清单包含扩展表。预绘缓冲记录实际容量，帧大小变化先失效，容量不足时重新分配。
+Mixed-font lines binary-search their first run and copy only intersecting runs. More than 64 switches use a growable PSRAM table reserved during pagination; allocation failure rejects incomplete layout. Rendering reuses the table and falls back to system fonts when unavailable. Layout release and memory accounting include overflow storage. Prefetch tracks allocated capacity, invalidates changed frame sizes and reallocates when needed.
+
+当前页插图遇到可重试的内存不足时，保留已解码位图；同页同代次最多两轮空闲重试，间隔至少一秒。有输入、覆盖层或翻页请求时让路；恢复成功后通过原呈现入口刷新，隐藏插图、换页和布局释放会取消本轮状态。损坏图片不进入无限重试。
+Retryable image allocation failures retain decoded bitmaps and permit at most two idle passes per page and generation, at least one second apart. Input, overlays and navigation take priority. Recovered images use the existing presentation path; hiding images, page changes and layout release cancel retry state. Corrupt images do not retry indefinitely.
+
+`epub`、`toc_progress_jump`、`font_runs`、`images`、`prefetch`、`memory` 和 `memory_inventory` 提供对应宿主回归；设备耗时、真实内存峰值和实屏效果仍需真机验证。
+The matching host suites are `epub`, `toc_progress_jump`, `font_runs`, `images`, `prefetch`, `memory` and `memory_inventory`. Device timing, real memory peaks and visual output still require hardware validation.
+
 ## 水波纹真机计时 / Measuring reader ripple on device
 
 配对同一页的 `FT up` 与 `book: present` 日志时间戳，测的是触控驱动报告抬手到软件完成推屏，不是光学稳定时间。同章水波纹、跨章首屏与周期清屏分开统计。`book: present` 的 `display` 包含上电；水波纹行的 `gen` 是正文及栏位差分准备，`draw` 是各拍扫描调用累计，`wall` 包含准备、节拍等待和扫描后回写，但不含首拍前的显式上电。不要将这些嵌套计时相加。

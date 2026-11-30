@@ -44,6 +44,7 @@ unit = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "book_policy.h"
 
 typedef int esp_err_t;
@@ -83,7 +84,7 @@ static const char *mock_ch_titles[16];
 static bool mock_ch_cached[16];
 static size_t mock_ch_count;
 static uint32_t mock_total;
-static mock_nav_t mock_navs[16];
+static mock_nav_t mock_navs[1000];
 static size_t mock_nav_count;
 static size_t mock_pages[16];
 static size_t mock_page_count;
@@ -94,7 +95,7 @@ static int mock_toc_hit = -1;
 static unsigned disk_title_calls, save_calls, view_calls, lock_calls, prep_inv_calls, img_prep_calls;
 static unsigned excerpt_calls, skip_calls, cross_load_calls;
 static int last_skip_dir;
-static size_t last_loaded_ch, cur_toc_override = SIZE_MAX;
+static size_t last_loaded_ch;
 static uint32_t last_loaded_start, last_loaded_end, last_loaded_target;
 static bool last_loaded_end_flag, reading_view_before_load;
 
@@ -103,7 +104,8 @@ static size_t book_chapter_count(void) { return mock_ch_count; }
 static uint32_t book_total_bytes(void) { return mock_total; }
 static uint32_t book_chapter_byte_offset(size_t i) { return i < mock_ch_count ? mock_offsets[i] : 0; }
 static size_t book_navigation_count(void) { return mock_nav_count; }
-static size_t book_navigation_chapter(size_t i) { return i < mock_nav_count ? mock_navs[i].chapter : SIZE_MAX; }
+static size_t visits, comparisons, sort_comparisons, allocations;
+static size_t book_navigation_chapter(size_t i) { ++visits; return i < mock_nav_count ? mock_navs[i].chapter : SIZE_MAX; }
 static size_t book_navigation_source_offset(size_t i) { return i < mock_nav_count ? mock_navs[i].source_offset : SIZE_MAX; }
 static bool book_navigation_txt_position(size_t chapter, size_t text_off, size_t *out) {
     if (mock_kind != BOOK_KIND_TXT || !mock_nav_count) return false;
@@ -149,7 +151,7 @@ static void invalidate_prep(void) { ++prep_inv_calls; }
 static void save_progress(void) { ++save_calls; }
 static void prepare_inline_image(void) { ++img_prep_calls; }
 static void reader_excerpt_reposition(void) { ++excerpt_calls; }
-static size_t current_toc_position(void) { return cur_toc_override; }
+static size_t reader_page_offset(size_t page) { return mock_pages[page]; }
 static void set_reader_view(book_view_t view) {
     ++view_calls;
     if (view == READING && close_on_reading_view) { s_text = NULL; s_view = SHELF; return; }
@@ -187,9 +189,33 @@ static int book_toc_jump_hit(uint16_t x, uint16_t y) {
 }
 '''
 
+source_file = ROOT / "main/book/book_source.c"
+source = source_file.read_text()
+unit += r'''
+static bool scanned, fail_alloc;
+static void *s_epub, *s_mobi, *s_azw3;
+static struct { FILE *file; void *entries, *nav; } s_book;
+static bool book_epub_body_scanned(void *book) { (void)book; return scanned; }
+static void mock_close(void *book) { (void)book; }
+#define book_epub_close mock_close
+#define book_mobi_close mock_close
+#define book_kf8_close mock_close
+static void *mock_alloc(size_t n) { ++allocations; return fail_alloc ? NULL : malloc(n); }
+static void mock_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
+    size_t before = comparisons;
+    qsort(base, n, size, cmp);
+    sort_comparisons = comparisons - before;
+}
+#define qsort mock_sort
+#define malloc mock_alloc
+'''
+unit += source[source.index("typedef struct { size_t chapter, offset, position, first_position;"):source.index("size_t book_open_min_psram_block")].replace(
+    "const nav_key_t *a = lhs", "++comparisons; const nav_key_t *a = lhs")
+unit += function("book_close", source_file) + "\n"
+assert "book_close();" in function("book_open", source_file)
 for name in (
+    "current_toc_position",
     "book_chapter_for_bytes",
-    "toc_nav_for_target",
     "toc_jump_update_preview",
     "toc_jump_to_progress",
     "book_gesture_capture_drag",
@@ -208,8 +234,86 @@ static void reset_counters(void) {
     s_reader_text_frame = s_reader_stable_frame = s_reader_tools_toggle = true;
 }
 
+static void expect_preview(int pct, const char *title, const char *label) {
+    s_toc_jump_percent = pct;
+    toc_jump_update_preview();
+    assert(!strcmp(s_toc_jump_title, title));
+    assert(!strcmp(s_toc_jump_label, label));
+}
+
+static void test_preview_index(void) {
+    mock_total = 1000; mock_ch_count = 2; mock_offsets[1] = 500;
+    mock_ch_cached[0] = true; mock_ch_titles[0] = "chapter";
+    for (int oom = 0; oom <= 1; ++oom) {
+        book_close(); book_navigation_preview_begin();
+        fail_alloc = oom; scanned = false; allocations = 0;
+        mock_nav_count = 4;
+        mock_navs[0] = (mock_nav_t){0, 200, "later", true};
+        mock_navs[1] = (mock_nav_t){0, 20, "early", true};
+        mock_navs[2] = (mock_nav_t){1, 100, "next", true};
+        mock_navs[3] = (mock_nav_t){0, 300, "last", true};
+        expect_preview(5, "early", "目标位置 · 第 2 / 4 节");
+        expect_preview(1, "chapter", "目标位置 · 第 1 / 2 节");
+        expect_preview(50, "last", "目标位置 · 第 4 / 4 节");
+        mock_navs[3].source_offset = 20; mock_navs[2].source_offset = SIZE_MAX;
+        scanned = true;
+        expect_preview(2, "last", "目标位置 · 第 4 / 4 节");
+        expect_preview(50, "next", "目标位置 · 第 3 / 4 节");
+        assert(allocations == (oom ? 1u : 2u));
+        book_navigation_preview_begin(); fail_alloc = false;
+        expect_preview(20, "later", "目标位置 · 第 1 / 4 节");
+        assert(allocations == 2);
+        book_close();
+        mock_navs[0].source_offset = 400;
+        expect_preview(20, "last", "目标位置 · 第 4 / 4 节");
+    }
+    book_close(); mock_nav_count = mock_total = 1000; mock_ch_count = 1;
+    for (size_t i = 0; i < mock_nav_count; ++i) mock_navs[i] = (mock_nav_t){0, i, "row", true};
+    visits = comparisons = allocations = 0; s_toc_jump_percent = 0; toc_jump_update_preview();
+    size_t build_visits = visits, first_comparisons = comparisons;
+    assert(build_visits == 1000 && allocations == 1);
+    visits = comparisons = 0;
+    for (int i = 0; i < 50; ++i) {
+        s_toc_jump_percent = 2*i; toc_jump_update_preview();
+        if (i) { char label[64]; snprintf(label,sizeof(label),"目标位置 · 第 %u / 1000 节",20*i+1);
+            assert(!strcmp(label,s_toc_jump_label)); }
+    }
+    assert(visits == 0 && comparisons <= 550 && allocations == 1);
+    printf("build: %zu visits, %zu sort comparisons; first lookup: %zu comparisons; 50 warm previews: %zu visits, %zu comparisons\n",
+        build_visits, sort_comparisons, first_comparisons - sort_comparisons, visits, comparisons);
+    book_close(); fail_alloc = true; visits = allocations = 0;
+    for (int i = 0; i < 50; ++i) { s_toc_jump_percent = 2*i; toc_jump_update_preview(); }
+    assert(visits == 50000 && allocations == 1);
+    printf("50 linear previews: %zu visits, %zu allocation attempt\n", visits, allocations);
+    fail_alloc = false;
+    book_close();
+}
+
+static void test_current_highlight(void) {
+    mock_ch_count = 4; mock_nav_count = 4;
+    mock_navs[0] = (mock_nav_t){0, 0, "zero", true};
+    mock_navs[1] = (mock_nav_t){3, 0, "three", true};
+    mock_navs[2] = (mock_nav_t){1, 900, "first displayed", true};
+    mock_navs[3] = (mock_nav_t){1, 20, "earlier anchor", true};
+    for (int oom = 0; oom <= 1; ++oom) {
+        book_close(); fail_alloc = oom;
+        mock_kind = BOOK_KIND_EPUB; s_reader_session.position.chapter = 1;
+        s_reader_session.position.page = 0; mock_pages[0] = 50; s_selected_toc = SIZE_MAX;
+        assert(current_toc_position() == 2);
+        assert(book_navigation_predecessor(1, 50) == 3);
+        s_selected_toc = 3; assert(current_toc_position() == 3);
+        s_reader_session.position.chapter = 2; assert(current_toc_position() == 2);
+        s_reader_session.position.chapter = 0; assert(current_toc_position() == 0);
+        s_reader_session.position.chapter = 1; mock_kind = BOOK_KIND_TXT;
+        s_selected_toc = 2; assert(current_toc_position() == 3);
+    }
+    book_close(); fail_alloc = false; mock_kind = BOOK_KIND_EPUB; s_selected_toc = SIZE_MAX;
+}
+
 int main(void) {
     app_ctx_t ctx = {0};
+    test_preview_index();
+    test_current_highlight();
 
     // 1. book_chapter_for_bytes: 常规多章 + 前置空章 + 末尾空章 + 空书。
     mock_ch_count = 0;
@@ -249,7 +353,7 @@ int main(void) {
     mock_pages[0] = 0; mock_pages[1] = 6; mock_pages[2] = 12; mock_pages[3] = 18; mock_pages[4] = 24;
     s_reader_session.position.chapter = 0;
     s_reader_session.position.page = 0;
-    s_view = TOC; cur_toc_override = 0;
+    s_view = TOC;
     reset_counters();
     // 15% of 10000 = 1500 byte -> halfway through chapter 0 [0, 3000) -> UTF-8 off 15 -> snapped to 15 (lead byte '六') -> page 2 [12..18).
     assert(toc_jump_to_progress(&ctx, 15));
@@ -260,16 +364,18 @@ int main(void) {
     assert(!draw_locked);
 
     // 4. 跨章跳转：先 set_reader_view(READING) 恢复阅读字体和方向，再调用 load_chapter_byte_target。
-    s_view = TOC; cur_toc_override = 1;
+    s_view = TOC;
     reset_counters();
     assert(toc_jump_to_progress(&ctx, 50));
     assert(cross_load_calls == 1 && reading_view_before_load);
     assert(last_loaded_ch == 1 && last_loaded_start == 3000 && last_loaded_end == 7000 && last_loaded_target == 5000 && !last_loaded_end_flag);
     assert(s_view == READING && s_selected_toc == 1 && !strcmp(s_reader_session.book.chapter_title, "第一章"));
+    set_reader_view(TOC);
+    assert(current_toc_position() == 1);
     assert(skip_calls == 1 && last_skip_dir == 1 && save_calls == 2 && excerpt_calls == 1);
 
     // 5. 100% 跳转：落到末章末页并反向跳过隐藏图。
-    s_view = TOC; cur_toc_override = 2;
+    s_view = TOC;
     reset_counters();
     assert(toc_jump_to_progress(&ctx, 100));
     assert(cross_load_calls == 1 && last_loaded_ch == 2 && last_loaded_end_flag);

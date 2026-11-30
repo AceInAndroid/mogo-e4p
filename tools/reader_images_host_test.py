@@ -49,7 +49,18 @@ static reader_session_t s_reader_session = {.position = {.chapter = 3}, .book = 
 esp_err_t book_open(const char *path){(void)path;return ESP_OK;}
 void book_close(void){}
 static void reader_bind_chapter(void);
-typedef struct {int leaf;} app_ctx_t;
+void verify_recovered_image_output(bool page_redraw, bool image_page, bool gray_refresh);
+typedef struct {bool touched;} test_touch_t;
+typedef struct {int leaf; int64_t now_ms,last_input_ms; bool consumed,pressed,released,request_app,request_menu,request_return; test_touch_t *touch;} app_ctx_t;
+typedef int app_redraw_t;
+enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,READER_PANEL_NONE=0};
+static int64_t clock_ms;
+static int64_t esp_timer_get_time(void){return clock_ms*1000;}
+static bool s_toolbar,s_clear_confirm,s_landscape_notice_open,s_reader_image_refresh_pending;
+static char s_reader_notice[4];
+static int s_reader_panel;
+static struct {bool open;} s_dictionary_view;
+static struct {bool active;} s_dictionary_selection;
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define UI_PX_CAPTION 20
@@ -64,15 +75,18 @@ static void test_log(const char *tag,const char *format,...){(void)tag;(void)for
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
 #define ESP_FAIL -1
 enum {READING,SHELF};
-typedef struct {uint8_t *gray;int width,height;bool comic;} reader_image_t;
+typedef struct {uint8_t *gray;int width,height;bool comic,retry;} reader_image_t;
 static reader_image_t *s_page_images;
 static int s_page_image_count;
 static size_t s_page_images_for=SIZE_MAX;
 static uint32_t s_page_images_generation;
+static unsigned s_image_retry_attempts;
+static int64_t s_image_retry_after_ms;
 static size_t s_image_count;
 static char **s_images;
 static bool hidden,locked;
 static int alloc_fail_after=-1,read_failure=-1,decode_failure=-1;
+static int source_oom=-1;
 static unsigned reads,decodes,pixels,notices,invalidations,enhancements;
 static bool marked_comic;
 bool book_is_epub_comic(void){return marked_comic;}
@@ -140,6 +154,7 @@ static const char *esp_err_to_name(int err){(void)err;return "error";}
 static void vTaskDelay(unsigned ticks){(void)ticks;}
 esp_err_t book_chapter_image(size_t chapter,const char *path,uint8_t **out,size_t *size,bool *png){
  assert(path);if(locked)measured_chapter=chapter;else assert(chapter==s_chapter);++reads;reading_image=atoi(path);
+ if(reading_image==source_oom)return ESP_ERR_NO_MEM;
  if(reading_image==read_failure)return ESP_FAIL;
  *out=malloc(1);assert(*out);*size=1;*png=false;return ESP_OK;
 }
@@ -232,7 +247,9 @@ static void free_book(void){
 }
 '''
 unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
-for name in ('inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'prepare_chapter_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'load_chapter_byte_target'):
+unit += re.search(r'enum \{ IMAGE_RETRY_LIMIT[^}]+\};', source)[0]
+assert 'reader_image_retry_idle(ctx)' in function('on_tick')
+for name in ('inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'prepare_chapter_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_page_image_slots', 'prepare_inline_image', 'reader_image_retry_idle', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'load_chapter_byte_target'):
     unit += '\n' + function(name)
 unit += r'''
 static void setup_images(int count){
@@ -276,14 +293,44 @@ int main(void){
  setup_images(3);for(int i=0;i<3;++i){slots[i].width=100;slots[i].height=40;slots[i].y=i*50;}
  read_failure=0;decode_failure=1;prepare_inline_image();draw_reader_images(&fb,s_page,body);
  assert(reads==3&&decodes==2&&notices==2&&pixels==60*20);
- // 数组及位图分配失败都安全释放，下一次布局代次可恢复。
- // Array and bitmap allocation failures release safely and recover on a new layout generation.
- setup_images(1);slots[0].width=100;slots[0].height=200;
- alloc_fail_after=0;prepare_inline_image();assert(!s_page_images&&!reads);draw_reader_images(&fb,s_page,body);assert(notices==1);
- alloc_fail_after=-1;++generation;prepare_inline_image();assert(s_page_images[0].gray);
- setup_images(1);slots[0].width=100;slots[0].height=200;
- alloc_fail_after=1;prepare_inline_image();assert(s_page_images&&!s_page_images[0].gray);draw_reader_images(&fb,s_page,body);assert(notices==1);
- alloc_fail_after=-1;++generation;prepare_inline_image();assert(s_page_images[0].gray);
+ // Exercise the same page and generation, with a clock shared by foreground and idle ticks.
+ s_text="active";
+ app_ctx_t idle={0};
+ setup_images(1);slot_count=0;whole_image=0;alloc_fail_after=0;prepare_inline_image();assert(!s_page_images&&!reads);
+ draw_reader_images(&fb,s_page,body);assert(notices==1);
+ alloc_fail_after=-1;prepare_inline_image();assert(!reads);
+ idle.now_ms=clock_ms=IMAGE_RETRY_DELAY_MS-1;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ ++idle.now_ms;++clock_ms;idle.consumed=true;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ idle.consumed=false;
+ test_touch_t touch={.touched=true};idle.touch=&touch;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ touch.touched=false;idle.released=true;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ idle.released=false;idle.last_input_ms=idle.now_ms;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ idle.now_ms=clock_ms+=IMAGE_RETRY_DELAY_MS;s_reader_panel=1;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ s_reader_panel=READER_PANEL_NONE;idle.request_menu=true;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);
+ idle.request_menu=false;assert(!s_image_retry_attempts && !reads);
+ app_redraw_t recovered=reader_image_retry_idle(&idle);
+ assert(recovered==APP_REDRAW_PAGE && s_reader_image_refresh_pending);
+ prepare_inline_image();draw_reader_images(&fb,s_page,body);
+ assert(reads==1&&decodes==1&&pixels==1200&&notices==1);
+ verify_recovered_image_output(recovered==APP_REDRAW_PAGE,reader_image_slots(s_page)>0,s_reader_image_refresh_pending);
+ s_reader_image_refresh_pending=false;
+ // One ready bitmap, permanent decode failure, source OOM and bitmap OOM on the same page.
+ setup_images(4);for(int i=0;i<4;++i){slots[i].width=100;slots[i].height=40;slots[i].y=i*45;}
+ source_oom=2;decode_failure=1;alloc_fail_after=3;prepare_inline_image();
+ assert(reads==4&&decodes==2&&s_page_images[0].gray&&!s_page_images[1].gray&&!s_page_images[2].gray&&!s_page_images[3].gray);
+ uint8_t *retained=s_page_images[0].gray;
+ source_oom=-1;alloc_fail_after=-1;idle.now_ms=clock_ms+=IMAGE_RETRY_DELAY_MS;
+ assert(reader_image_retry_idle(&idle)==APP_REDRAW_PAGE && s_reader_image_refresh_pending);
+ assert(reads==6&&decodes==4&&s_page_images[0].gray==retained&&!s_page_images[1].gray&&s_page_images[2].gray&&s_page_images[3].gray);
+ s_reader_image_refresh_pending=false;
+ for(int i=0;i<20;++i){idle.now_ms=clock_ms+=IMAGE_RETRY_DELAY_MS;prepare_inline_image();assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);draw_reader_images(&fb,s_page,body);}
+ assert(reads==6&&decodes==4&&notices==20&&!s_reader_image_refresh_pending);
+ // Persistent allocation pressure caps subsequent idle work and requests no output.
+ setup_images(1);source_oom=0;prepare_inline_image();
+ for(int i=0;i<20;++i){idle.now_ms=clock_ms+=IMAGE_RETRY_DELAY_MS;assert(reader_image_retry_idle(&idle)==APP_REDRAW_NONE);}
+ assert(s_image_retry_attempts==2&&reads==3&&!decodes&&!s_reader_image_refresh_pending);
+ source_oom=-1;
+ puts("PASS: same-page slot-table recovery and grayscale redraw; mixed slots 4 initial reads + 2 recovery reads, zero further reads in 20 redraws; sustained OOM 2 idle attempts in 20 windows");
  // 新章节加载/重排失败保留原章、图名、页码、目录选择及题头。
  // Failed chapter load/layout preserves the old chapter, images, page, selection and header.
  s_text=strdup("old\nIMG");s_text_len=7;s_blocks=calloc(2,sizeof(blk_t));s_block_count=2;
@@ -370,10 +417,18 @@ int main(void){
 with tempfile.TemporaryDirectory() as folder:
     c, binary = Path(folder) / 'test.c', Path(folder) / 'test'
     c.write_text(unit)
+    display_objects = []
+    for src in ('tools/reader_image_retry_present_host_test.c', 'main/book/reader_present.c',
+                'main/display/display_refresh.c', 'main/display/display_refresh_policy.c'):
+        obj = Path(folder) / (Path(src).stem + '.o')
+        subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-Itools/display_host_stubs','-Icomponents/e0470_page_turn/include','-Imain',
+                        '-Imain/book','-Imain/app','-Imain/display','-c',src,'-o',str(obj)],cwd=root,check=True)
+        display_objects.append(str(obj))
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                     '-fsanitize=address,undefined', '-I'+str(root/'main/book'),
                     '-I'+str(root/'tools/book_layout_stubs'),
-                    '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'), str(c), '-o', str(binary)], check=True)
+                    '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'), str(c), *display_objects, '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
 # Link the actual EPUB and paginator, isolating their platform-specific host adapters.

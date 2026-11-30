@@ -5,6 +5,7 @@
 冻结：仅测试，不写产品构建。/ Frozen: Tests only, no product build writes.
 """
 from pathlib import Path
+import argparse
 import struct
 import os
 import subprocess
@@ -67,16 +68,25 @@ def make_book(path, change=None, directory_quirk=False):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--body-headings-only", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='book-epub-') as temp:
         work = Path(temp)
         exe = work / 'test'
-        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
-                        '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
-                        '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
-                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
-                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/book/book_index_cache.c'),
-                        str(ROOT / 'main/image/book_image_header.c'),
-                        '-lz', '-o', str(exe)], check=True)
+        flags = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
+                 '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
+                 '-I' + str(ROOT / 'main/book')]
+        deps = [str(ROOT / 'main/book/zip_reader.c'), str(ROOT / 'main/book/html_text.c'),
+                str(ROOT / 'main/book/book_index_cache.c'), str(ROOT / 'main/image/book_image_header.c'), '-lz']
+        match_test = work / 'headings'
+        subprocess.run([*flags, str(ROOT / 'tools/epub_body_headings_host_test.c'), *deps,
+                        '-o', str(match_test)], check=True)
+        subprocess.run([str(match_test)], check=True)
+        if args.body_headings_only:
+            return
+        subprocess.run([*flags, str(ROOT / 'tools/book_epub_host_test.c'), str(ROOT / 'main/book/book_epub.c'),
+                        *deps, '-o', str(exe)], check=True)
         cases = []
 
         def case(name, edit=None):

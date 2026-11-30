@@ -152,3 +152,16 @@ READY / RESERVE_OLD / RESERVE_NEW / SOURCE_FAILED / CONTENT_FAILED
 - 宿主回归：`python3 tools/run_reader_baseline.py`（真实模块+宿主替身，ASan/UBSan）；`tools/book_epub_host_test.c`、`book_kf8_host_test.c`、`app_loop_host_test.c` 等是阅读主链的替身测试。
 - 结构检查：`python3 tools/check_architecture.py`。
 - 构建 ≠ 验收：MOBI/AZW3/字典等大量功能当前为"宿主已验证、实机显示与 TF 冷热恢复待验收"，逐条以 `docs/development/FEATURES.md` 的证据日期为准。
+
+## 15. 阅读算法复查（2026-11-30，09aad88）
+
+| 路径 | 实测与影响 | 修复验收建议 |
+| --- | --- | --- |
+| 进度滑杆 → `toc_nav_for_target` | 当前章锚点依目录顺序为 `[200, 20]`，预览偏移 50，函数返回第一个条目。首次遇到偏移 200 时 `best` 为空，未来条目被保留，随后偏移 20 无法替换它。预览会显示错误小节。 | 单独保存回退候选，只在没有有效前驱时使用。覆盖有序、乱序、重复偏移及首个锚点之前。 |
+| 带书内字体的分页 → `line_runs_build` | 每行从段首扫描字体区段。1,024 个区段、每行 4 个区段，构建 256 行共访问 131,839 次。段尾行反复检查此前的全部区段。 | 二分定位覆盖行首的区段，顺序复制与本行相交的区段。逐行比较字体区段、断行和分页锚点。 |
+| 混合字体绘制 → `line_run_push` | 单行传入 65 个交替字体区段时仅输出 64 个，最后记录的偏移是 63。绘制表丢失第 65 次选择，测量仍按原区段选择字体。当前复现到行区段表，实屏效果待测。 | 覆盖 63、64、65 个区段，核对末字字体和字形位置，并验证内存不足路径。 |
+| 连续更新滑杆 → `toc_jump_update_preview` | 通用目录回退查询每次全扫描。1,000 条目录、50 个预览位置共访问 50,000 条。当前 TXT 章节走专用查找时可避开此路径。 | 按章及偏移建立有序索引，保留原目录下标。用顺序、回跳和乱序输入核对标题与比较次数。 |
+
+计数来自独立 CLT 配合 ASan/UBSan 编译的宿主夹具。夹具从当前源码提取对应函数，替换目录数据和字体就绪查询。现有 `turn`、`chapter`、`reflow`、`font_runs`、`toc_progress_jump` 五组回归通过。设备耗时、输入延迟及实屏字体仍需硬件测量。
+
+上述记录保留 `09aad88` 的复现基线；对应目录前驱索引、行区段二分与动态容量修复已落实。现行行为和验证入口见 [阅读性能](../development/guides/READER_PERFORMANCE.md#目录字体与插图边界--navigation-font-and-illustration-boundaries)，不将历史扫描结果视为当前未修复问题。

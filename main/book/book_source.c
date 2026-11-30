@@ -20,6 +20,105 @@ static book_txt_t s_book;
 static book_epub_t *s_epub;
 static book_mobi_t *s_mobi;
 static book_kf8_t *s_azw3;
+typedef struct { size_t chapter, offset, position, first_position; } nav_key_t;
+static nav_key_t *s_nav_index;
+static size_t s_nav_count;
+static bool s_nav_alloc_failed, s_nav_body_scanned;
+
+static void navigation_index_clear(void) {
+    free(s_nav_index);
+    s_nav_index = NULL;
+    s_nav_count = 0;
+}
+
+void book_navigation_preview_begin(void) {
+    s_nav_alloc_failed = false;
+}
+
+static int nav_key_compare(const void *lhs, const void *rhs) {
+    const nav_key_t *a = lhs, *b = rhs;
+    if (a->chapter != b->chapter) return a->chapter < b->chapter ? -1 : 1;
+    if (a->offset != b->offset) return a->offset < b->offset ? -1 : 1;
+    return (a->position > b->position) - (a->position < b->position);
+}
+
+static nav_key_t navigation_key(size_t position) {
+    size_t offset = book_navigation_source_offset(position);
+    return (nav_key_t){book_navigation_chapter(position), offset == SIZE_MAX ? 0 : offset, position, position};
+}
+
+static void navigation_index_prepare(size_t count) {
+    bool scanned = book_epub_body_scanned(s_epub);
+    if (s_nav_body_scanned != scanned || (s_nav_index && s_nav_count != count)) {
+        navigation_index_clear();
+        s_nav_body_scanned = scanned;
+        // 成功建表后可重建，分配失败则等下次打开。/ Rebuild a stale index, but defer retry after OOM.
+    }
+    if (!s_nav_index && !s_nav_alloc_failed) {
+        if (count <= SIZE_MAX / sizeof(*s_nav_index)) s_nav_index = malloc(count * sizeof(*s_nav_index));
+        s_nav_alloc_failed = !s_nav_index;
+        if (s_nav_index) {
+            s_nav_count = count;
+            for (size_t i = 0; i < count; ++i) s_nav_index[i] = navigation_key(i);
+            qsort(s_nav_index, count, sizeof(*s_nav_index), nav_key_compare);
+            // 每章末项保留最早展示行。/ The final key in each chapter carries its first display row.
+            for (size_t i = 1; i < count; ++i) {
+                if (s_nav_index[i].chapter == s_nav_index[i - 1].chapter &&
+                    s_nav_index[i - 1].first_position < s_nav_index[i].position)
+                    s_nav_index[i].first_position = s_nav_index[i - 1].first_position;
+            }
+        }
+    }
+}
+
+static const nav_key_t *navigation_index_predecessor(size_t chapter, size_t offset) {
+    nav_key_t target = {chapter, offset, SIZE_MAX, 0};
+    size_t lo = 0, hi = s_nav_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (nav_key_compare(&s_nav_index[mid], &target) <= 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? &s_nav_index[lo - 1] : NULL;
+}
+
+size_t book_navigation_chapter_predecessor(size_t chapter) {
+    size_t count = book_navigation_count();
+    if (!count || chapter >= book_chapter_count()) return SIZE_MAX;
+    navigation_index_prepare(count);
+    if (s_nav_index) {
+        const nav_key_t *last = navigation_index_predecessor(chapter, SIZE_MAX);
+        return last ? last->first_position : SIZE_MAX;
+    }
+    size_t first = SIZE_MAX, best_chapter = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t candidate = book_navigation_chapter(i);
+        if (candidate <= chapter && (first == SIZE_MAX || candidate > best_chapter)) {
+            first = i;
+            best_chapter = candidate;
+        }
+    }
+    return first;
+}
+
+size_t book_navigation_predecessor(size_t chapter, size_t offset) {
+    size_t count = book_navigation_count();
+    if (!count || chapter >= book_chapter_count()) return SIZE_MAX;
+    navigation_index_prepare(count);
+    if (s_nav_index) {
+        const nav_key_t *key = navigation_index_predecessor(chapter, offset);
+        return key ? key->position : SIZE_MAX;
+    }
+    nav_key_t target = {chapter, offset, SIZE_MAX, 0};
+    nav_key_t best = {0, 0, SIZE_MAX, 0};
+    for (size_t i = 0; i < count; ++i) {
+        nav_key_t key = navigation_key(i);
+        if (nav_key_compare(&key, &target) <= 0 &&
+            (best.position == SIZE_MAX || nav_key_compare(&key, &best) > 0)) best = key;
+    }
+    return best.position;
+}
+
 size_t book_open_min_psram_block(const char *path) {
     const char *ext = path ? strrchr(path, '.') : NULL;
     return ext && !strcasecmp(ext, ".txt") ? sizeof(book_entry_t) * BOOK_CHAPTER_MAX : 0;
@@ -38,6 +137,8 @@ esp_err_t book_open(const char *path) {
     return err;
 }
 void book_close(void) {
+    navigation_index_clear();
+    s_nav_alloc_failed = false;
     book_epub_close(s_epub); s_epub = NULL;
     book_mobi_close(s_mobi); s_mobi = NULL;
     book_kf8_close(s_azw3); s_azw3 = NULL;

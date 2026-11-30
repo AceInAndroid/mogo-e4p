@@ -166,6 +166,21 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  assert(!s_next_fb&&!s_prep_task&&!s_prep_done&&!s_draw_lock&&!reader_prefetch_frame(s_page));
  s_page=0;assert(kick_prep());reader_prefetch_end(true);reader_prefetch_release();
  assert(!s_next_fb&&!s_prep_task&&!s_prep_done&&!s_draw_lock);
+ // 固定页号和代次，单独改变帧尺寸。/ Resize a completed frame without changing page or generation.
+ fail_task=true;
+ assert(!reader_prefetch_start(1,body_rect(),48,128));
+ reader_prefetch_work_idle(1);assert(reader_prefetch_resume(1));
+ unsigned count=allocs;
+ assert(!reader_prefetch_start(1,body_rect(),48,128)&&allocs==count&&reader_prefetch_frame(1));
+ fail_alloc=true;
+ assert(!reader_prefetch_start(1,body_rect(),48,256)&&!reader_prefetch_frame(1)&&!reader_prefetch_resume(1));
+ fail_alloc=false;
+ assert(!reader_prefetch_start(1,body_rect(),48,256));
+ reader_prefetch_work_idle(1);assert(reader_prefetch_resume(1)&&s_next_fb[255]==0xff);
+ count=allocs;
+ assert(!reader_prefetch_start(1,body_rect(),48,128)&&!reader_prefetch_frame(1));
+ reader_prefetch_work_idle(1);assert(reader_prefetch_resume(1)&&allocs==count);
+ reader_prefetch_release();fail_task=false;
  puts("PASS: real-thread scan overlap, row-boundary stop instead of whole-page join, partial-page continuation, 40 rapid cache hits, input/navigation priority and generation/OOM/image/background/panel guards");
 }
 '''

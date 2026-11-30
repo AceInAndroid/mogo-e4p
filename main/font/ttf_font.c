@@ -1785,9 +1785,18 @@ void ttf_draw_set_runs(const ttf_run_t* runs, size_t count) {
     }
 }
 
-// 一行里的 run 很少（通常只有一个），线性看过去比二分更快也更好读。
-// A line has few runs, usually one, so a linear walk beats a binary search.
+// 普通行直接遍历；密集切换的行二分定位最后一个已生效的区段。
+// Walk short lines directly; binary-search dense lines for the last active run.
 static uint8_t run_slot_at(size_t offset) {
+    if (s_draw_run_count > 64) {
+        size_t lo = 0, hi = s_draw_run_count;
+        while (lo + 1 < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (s_draw_runs[mid].offset <= offset) lo = mid;
+            else hi = mid;
+        }
+        return s_draw_runs[lo].slot;
+    }
     uint8_t slot = s_draw_runs[0].slot;
     for (size_t i = 1; i < s_draw_run_count; ++i) {
         if (s_draw_runs[i].offset > offset) break;

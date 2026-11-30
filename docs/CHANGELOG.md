@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复目录预览乱序锚点定位、密集字体区段丢失及 EPUB 缓存边界；插图内存不足后可在空闲时有限重试，改善长目录与混合字体分页性能。/ Fix unsorted navigation anchors, dense font-run truncation and an EPUB cache boundary; add bounded idle image retries and improve long-navigation and mixed-font layout performance.
 - 文件页进入时只扫描当前目录一次；移动或改名阅读背景及父目录后同步路径，移出图片目录恢复白底。/ Scan the current directory once on Files entry; follow moved or renamed reading backgrounds and restore white outside the pictures directory.
 - 降低保存阅读进度时的内存峰值；蓝牙锁屏交还失败可有界重试；慢 TF 卡续读先显示可交互首页，用户操作优先。/ Reduce peak memory when saving progress, retry failed Bluetooth sleep handoffs within a bound and show interactive Home before pending-card resume, yielding to user input.
 - 修复修改阅读排版或字体后，新旧布局都构建失败时残留无效阅读页的问题；保留已保存进度并返回书架。/ Return to the shelf with saved progress intact if both new and restored reader layouts fail.

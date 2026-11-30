@@ -30,7 +30,7 @@ static uint8_t *s_next_fb;
 static int s_next_page = -1, s_prep_page = -1;
 static EpdRect s_prep_body;
 static int s_prep_px;
-static size_t s_prep_bytes;
+static size_t s_prep_bytes, s_next_capacity;
 
 void reader_prefetch_lock(void) {
 #if CONFIG_READER_PERF
@@ -62,8 +62,10 @@ static int reader_prefetch_step(void) {
     return result;
 }
 static bool reader_prefetch_buffer(void) {
-    if (!s_next_fb)
+    if (!s_next_fb && s_prep_bytes) {
         s_next_fb = mm_alloc(MM_OWNER_READER, MM_POOL_PSRAM, s_prep_bytes, 16, BOOK_PREP_RESERVE);
+        if (s_next_fb) s_next_capacity = s_prep_bytes;
+    }
     return s_next_fb != NULL;
 }
 static void prep_task(void *arg) {
@@ -79,6 +81,12 @@ static void prep_task(void *arg) {
     }
 }
 bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes) {
+    // 帧尺寸变化时重新绘制，同尺寸且容量足够时可复用。/ A size change invalidates pixels before cache lookup.
+    if (frame_bytes != s_prep_bytes) {
+        if (frame_bytes > s_next_capacity) reader_prefetch_discard();
+        else reader_prefetch_invalidate();
+    }
+    if (!frame_bytes) return false;
     int target = (int)page;
     if (s_next_page == target && s_next_generation == book_layout_generation()) return false;
     if (s_prep_page != target || s_prep_cursor.generation != book_layout_generation()) {
@@ -130,6 +138,7 @@ void reader_prefetch_discard(void) {
     reader_prefetch_invalidate();
     (void)mm_free(s_next_fb);
     s_next_fb = NULL;
+    s_next_capacity = s_prep_bytes = 0;
 }
 bool reader_prefetch_trim(void) {
     if (s_draw_lock && xSemaphoreTake(s_draw_lock, 0) != pdTRUE) return false;

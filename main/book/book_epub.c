@@ -229,7 +229,7 @@ static bool cache_write_text(FILE* cache, const char* text) {
 static bool cache_read_text(book_epub_t* book, FILE* cache, const char** out) {
     uint16_t n = 0;
     if (fread(&n, sizeof(n), 1, cache) != 1 || n > EPUB_TITLE_CAP) return false;
-    char buf[EPUB_TITLE_CAP];
+    char buf[EPUB_TITLE_CAP + 1];
     if (n != 0 && fread(buf, 1, n, cache) != n) return false;
     buf[n] = 0;
     *out = text_intern(book, buf, n);
@@ -1436,6 +1436,58 @@ static bool body_headings_scan(book_epub_t *book, body_headings_t *found) {
     return true;
 }
 
+// 按正文顺序匹配，保持标题池分配及重复条目的消耗顺序。/ Match in body order to preserve title allocation and duplicate consumption order.
+static void body_headings_match(book_epub_t *book, const body_headings_t *found) {
+    _Static_assert(EPUB_NAV_MAX < UINT16_MAX, "navigation links fit in uint16_t");
+    uint16_t *heads = psram((book->count + book->authored_count) * sizeof(*heads));
+    uint16_t *links = NULL;
+    if (heads) {
+        links = heads + book->count;
+        memset(heads, 0, book->count * sizeof(*heads));
+        for (size_t end = book->authored_count; end; --end) {
+            const nav_entry_t *entry = &book->navigation[end - 1];
+#ifdef EPUB_BODY_MATCH_PROBE
+            EPUB_BODY_MATCH_PROBE();
+#endif
+            if (entry->chapter >= book->count || front_matter_title(entry->title)) continue;
+            links[end - 1] = heads[entry->chapter];
+            heads[entry->chapter] = (uint16_t)end;
+        }
+    }
+    size_t cursor = 0;
+    for (size_t j = 0; j < found->count; ++j) {
+        const nav_entry_t *heading = &found->items[j];
+        nav_entry_t *entry = NULL;
+        if (heads) {
+#ifdef EPUB_BODY_MATCH_PROBE
+            EPUB_BODY_MATCH_PROBE();
+#endif
+            uint16_t link = heads[heading->chapter];
+            if (!link) continue;
+            heads[heading->chapter] = links[link - 1];
+            entry = &book->navigation[link - 1];
+        } else {
+            // 同章标题连续输出；内存不足时从上次匹配处继续，换章才从头查找。
+            // Headings arrive grouped by chapter; on OOM continue after the last match, restarting for a new chapter.
+            if (!j || heading->chapter != found->items[j - 1].chapter) cursor = 0;
+            while (cursor < book->authored_count) {
+                nav_entry_t *candidate = &book->navigation[cursor++];
+                if (candidate->chapter == heading->chapter && !front_matter_title(candidate->title)) {
+                    entry = candidate;
+                    break;
+                }
+            }
+            if (!entry) continue;
+        }
+        if (!entry->title || strcmp(entry->title, heading->title)) {
+            entry->title = text_intern_cap(book, heading->title, EPUB_TITLE_CAP);
+            entry->source_offset = heading->source_offset;
+            entry->anchor = text_intern_cap(book, "", EPUB_ID_CAP);
+        }
+    }
+    free(heads);
+}
+
 static void body_headings_prepare(book_epub_t *book) {
     if (book->body_scanned) return;
     // 大书已有正式目录时不在第一次绘制阅读页前解压数千章；当前章节仍按需加载。
@@ -1488,21 +1540,7 @@ static void body_headings_prepare(book_epub_t *book) {
             found.text_last = NULL;
         }
     } else if (book->authored_count && found.count) {
-        unsigned char used[EPUB_NAV_MAX / 8] = {0};
-        for (size_t j = 0; j < found.count; ++j) {
-            for (size_t i = 0; i < book->authored_count; ++i) {
-                nav_entry_t *entry = &book->navigation[i];
-                if (entry->chapter != found.items[j].chapter ||
-                    front_matter_title(entry->title) || used[i / 8] & (1u << (i % 8))) continue;
-                if (strcmp(entry->title, found.items[j].title)) {
-                    entry->title = text_intern_cap(book, found.items[j].title, EPUB_TITLE_CAP);
-                    entry->source_offset = found.items[j].source_offset;
-                    entry->anchor = text_intern_cap(book, "", EPUB_ID_CAP);
-                }
-                used[i / 8] |= (unsigned char)(1u << (i % 8));
-                break;
-            }
-        }
+        body_headings_match(book, &found);
     }
     free(found.items);
     text_blocks_free(&found.text_blocks, &found.text_last);
@@ -1544,6 +1582,10 @@ static void navigation_prepare(book_epub_t *book) {
         if (!front && numbered_chapter_title(chapter->title)) reached_chapters = true;
     }
     book->navigation_ready = true;
+}
+
+bool book_epub_body_scanned(const book_epub_t *book) {
+    return book && book->body_scanned;
 }
 
 size_t book_epub_navigation_count(book_epub_t *book) {

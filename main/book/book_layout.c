@@ -109,11 +109,11 @@ static const blk_t* block_at(size_t off) {
 static const html_run_t* s_runs;
 static size_t s_run_count;
 
-// 一行最多切几段字体。屏上一行十几个字，段数只由内联标签决定。
-// How many face spans one line may carry: a line holds a dozen glyphs and spans only come
-// from inline tags.
-#define LINE_RUN_MAX 64u
-static ttf_run_t s_line_runs[LINE_RUN_MAX];
+// 分页预先检查每行，保留扩展存储供绘制使用。/ Pagination preflights each line and retains overflow storage for drawing.
+#define LINE_RUN_INLINE 64u
+static ttf_run_t s_inline_runs[LINE_RUN_INLINE];
+static ttf_run_t *s_line_runs = s_inline_runs;
+static size_t s_line_run_capacity = LINE_RUN_INLINE;
 static size_t s_line_run_count;
 
 typedef struct {
@@ -275,6 +275,20 @@ int book_layout_link_at(size_t page, int x, int y) {
     return -1;
 }
 
+static size_t run_upper_bound(size_t first, size_t last, size_t rel) {
+    // 查找首个起点大于 rel 的段。/ Equal starts belong to the last run at that offset.
+    size_t lo = first, hi = last;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+#ifdef BOOK_LAYOUT_RUN_PROBE
+        BOOK_LAYOUT_RUN_PROBE();
+#endif
+        if (s_runs[mid].offset <= rel) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 // 该字节属于哪个字体槽。没有 run 表就一律系统字体，排版与从前完全一致。
 // Which face owns this byte. Without a run table everything is the system face and the
 // layout behaves exactly as before.
@@ -287,16 +301,7 @@ static uint8_t slot_at(size_t off) {
     if (first >= s_run_count) return TTF_FONT_SLOT_SYSTEM;
     size_t count = s_run_count - first;
     if (count > block->run_count) count = block->run_count;
-    // 查找首个起点大于 rel 的段。/ Equal starts belong to the last run at that offset.
-    size_t lo = first, hi = first + count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-#ifdef BOOK_LAYOUT_RUN_PROBE
-        BOOK_LAYOUT_RUN_PROBE();
-#endif
-        if (s_runs[mid].offset <= rel) lo = mid + 1;
-        else hi = mid;
-    }
+    size_t lo = run_upper_bound(first, first + count, rel);
     return lo == first ? TTF_FONT_SLOT_SYSTEM : s_runs[lo - 1].slot;
 }
 
@@ -313,39 +318,64 @@ static void slot_select_for(size_t off) {
     if (slot != (uint8_t)ttf_font_selected()) ttf_font_select(slot);
 }
 
-static void line_run_push(size_t offset, uint8_t slot) {
-    if (offset > UINT32_MAX) return;
+static bool line_run_push(size_t offset, uint8_t slot) {
+    if (offset > UINT32_MAX) return false;
     if (s_line_run_count) {
         ttf_run_t* prev = &s_line_runs[s_line_run_count - 1];
-        if (prev->slot == slot) return;
+        if (prev->slot == slot) return true;
         if (prev->offset == (uint32_t)offset) {
             prev->slot = slot;
-            return;
+            return true;
         }
     }
-    if (s_line_run_count >= LINE_RUN_MAX) return;
+    if (s_line_run_count == s_line_run_capacity) {
+        if (s_line_run_capacity > SIZE_MAX / sizeof(ttf_run_t) / 2) return false;
+        size_t capacity = s_line_run_capacity * 2;
+        bool inline_storage = s_line_runs == s_inline_runs;
+        ttf_run_t *next = heap_caps_realloc(inline_storage ? NULL : s_line_runs,
+                                             capacity * sizeof(*next), PSRAM_CAPS);
+        if (!next) return false;
+        if (inline_storage) memcpy(next, s_inline_runs, sizeof(s_inline_runs));
+        s_line_runs = next;
+        s_line_run_capacity = capacity;
+    }
     s_line_runs[s_line_run_count].offset = (uint32_t)offset;
     s_line_runs[s_line_run_count].slot = slot;
     ++s_line_run_count;
+    return true;
 }
 
 // 把块内 run 平移到 s_line 的坐标系：s_line 从 visible_off 起，只覆盖这一行。
 // Shift the block's runs into s_line coordinates; s_line starts at visible_off and covers
 // this line only.
-static void line_runs_build(const blk_t* block, size_t visible_off, size_t line_end) {
+static bool line_runs_build(const blk_t* block, size_t visible_off, size_t line_end) {
     s_line_run_count = 0;
-    if (!s_book_styles || s_runs == NULL || block == NULL || block->run_count == 0) return;
+    if (!s_book_styles || s_runs == NULL || block == NULL || block->run_count == 0) return true;
     size_t block_end = block->offset + block->len;
-    if (visible_off < block->offset || line_end > block_end || line_end <= visible_off) return;
+    if (visible_off < block->offset || line_end > block_end || line_end <= visible_off) return true;
     size_t base = visible_off - block->offset, stop = line_end - block->offset;
-    size_t last = block->run_first + block->run_count;
-    if (last > s_run_count) last = s_run_count;
-    for (size_t i = block->run_first; i < last; ++i) {
-        size_t from = s_runs[i].offset, to = from + s_runs[i].len;
-        if (to <= base) continue;
+    size_t first = block->run_first;
+    if (first >= s_run_count) return true;
+    size_t count = s_run_count - first;
+    if (count > block->run_count) count = block->run_count;
+    size_t last = first + count;
+    size_t i = run_upper_bound(first, last, base);
+    if (i > first) --i;
+    for (; i < last; ++i) {
+#ifdef BOOK_LAYOUT_LINE_RUN_PROBE
+        BOOK_LAYOUT_LINE_RUN_PROBE();
+#endif
+        size_t from = s_runs[i].offset;
         if (from >= stop) break;
-        line_run_push(from > base ? from - base : 0, slot_ready_or_system(s_runs[i].slot));
+        if (from <= base && s_runs[i].len <= base - from) continue;
+        // 绘制器在首个偏移前也会使用首个字体槽。/ The renderer selects its first slot even before its first offset.
+        if (!s_line_run_count && from > base && !line_run_push(0, TTF_FONT_SLOT_SYSTEM)) return false;
+        if (!line_run_push(from > base ? from - base : 0, s_runs[i].slot)) {
+            s_line_run_count = 0;
+            return false;
+        }
     }
+    return true;
 }
 
 // 拒绝截断、过长编码、代理项和嵌入零字节。/ Reject truncation, overlong encodings, surrogates and embedded NUL.
@@ -542,6 +572,11 @@ uint32_t book_layout_generation(void) { return s_generation; }
 
 void book_layout_free(void) {
     ++s_generation;
+    ttf_draw_set_runs(NULL, 0);
+    if (s_line_runs != s_inline_runs) free(s_line_runs);
+    s_line_runs = s_inline_runs;
+    s_line_run_capacity = LINE_RUN_INLINE;
+    s_line_run_count = 0;
     for (unsigned i = 0; i < 2; ++i) { free(s_glyph_maps[i].glyphs); s_glyph_maps[i] = (glyph_map_t){0}; }
     s_glyph_out = NULL;
     free(s_pages);
@@ -986,7 +1021,19 @@ static bool take_line(size_t off, int advance_limit, int hang_margin, size_t* ne
     *next = end;
 line_ready:
     s_line_source_bytes = end - visible_off;
-    line_runs_build(block, visible_off, end);
+    if (!line_runs_build(block, visible_off, end)) return false;
+    // 分页按源字体槽预留容量；即使绘制前字体就绪状态改变，系统字体回退也只会缩小区段表。
+    // Reserve from source slots during pagination; resolving unavailable fonts only shrinks the table, even if readiness changes.
+    if (line_start) {
+        size_t kept = 0;
+        for (size_t i = 0; i < s_line_run_count; ++i) {
+            uint8_t slot = slot_ready_or_system(s_line_runs[i].slot);
+            if (kept && s_line_runs[kept - 1].slot == slot) continue;
+            s_line_runs[kept] = s_line_runs[i];
+            s_line_runs[kept++].slot = slot;
+        }
+        s_line_run_count = kept;
+    }
     *line_width = (int)width;
     if (line_start) *line_start = visible_off;
     if (line_end) *line_end = end;
@@ -1535,6 +1582,7 @@ void book_layout_visit_allocations(void (*visit)(void *context, const void *allo
     if (!visit) return;
     visit(context, s_pages);
     visit(context, s_line);
+    if (s_line_runs != s_inline_runs) visit(context, s_line_runs);
     visit(context, s_images);
     visit(context, s_page_img_start);
     visit(context, s_glyph_maps[0].glyphs);
@@ -1544,6 +1592,7 @@ void book_layout_visit_allocations(void (*visit)(void *context, const void *allo
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
 void book_layout_memory_stats(reader_memory_stats_t *stats) {
     stats->layout = reader_memory_owned(s_pages) + reader_memory_owned(s_line) +
+        (s_line_runs != s_inline_runs ? reader_memory_owned(s_line_runs) : 0) +
         reader_memory_owned(s_images) + reader_memory_owned(s_page_img_start) +
         reader_memory_owned(s_glyph_maps[0].glyphs) + reader_memory_owned(s_glyph_maps[1].glyphs);
 }
