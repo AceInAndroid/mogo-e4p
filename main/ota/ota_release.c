@@ -16,7 +16,7 @@
 #define PICO_OTA_EXTRA_ORIGIN CONFIG_PICO_OTA_EXTRA_ORIGIN
 #endif
 #ifndef PICO_OTA_EXTRA_ORIGIN
-#define PICO_OTA_EXTRA_ORIGIN ""
+#define PICO_OTA_EXTRA_ORIGIN "https://inkflow.zhangbing.tech/files/firmware/ota/"
 #endif
 
 // 只接收正式版本号，拒绝截断、溢出和未知后缀。/ Accept bounded release versions without truncation or unknown suffixes.

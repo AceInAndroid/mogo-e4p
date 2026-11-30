@@ -17,7 +17,7 @@
 > **利用条件：** 今後、新たな独自制作物に[個人学習ライセンス](licenses/kiikoread-Personal-Study-1.0.txt)を明示した場合、個人学習を許可し、別途書面による許諾のない商用利用を禁止します。**rc93 以前のコード・配布物、既存の Apache-2.0 の権利、第三者ライセンスは変更しません。** 適用範囲は [LICENSE](LICENSE) を参照してください。
 
 公開プロジェクト名は **mogo** です。Web サイトでは機器を「墨水屏」と表記し、GitHub URL・更新 URL・既存のバックアップ名は維持します。本体表示も mogo に統一します。白い公式サイトに画面プレビュー、機能紹介、版選択、Web USB 書き込み、Bin ダウンロードと[使用説明](https://mogo.mantake.shop/docs/firmware/manual/)を用意しました。このcheckoutには旧 `flash/` サイト出力はありません。残された手引きJSONと生成器の範囲は[手引き保守](docs/development/guides/MANUAL.md)を参照してください。
-正式 Bin は現在のリモートリポジトリの [GitHub Releases](https://github.com/chopper1026/mogo-e4p/releases) に公開します。バージョンタグを push すると、同一ビルドのファームウェアを OTA プラットフォームの下書きへ送信し、管理者の審査後に公開します。OTA は `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` のみを使用し、失敗時にGitHubへ切り替えません。公開済みの固定ダウンロード・更新 URL は維持します。
+正式 Bin は現在のリモートリポジトリの [GitHub Releases](https://github.com/AceInAndroid/mogo-e4p/releases) に公開します。バージョンタグを push すると、同一ビルドのファームウェアを OTA プラットフォームの下書きへ送信し、管理者の審査後に公開します。OTA は `https://inkflow.zhangbing.tech/api/v2/ota/devices/mogo-e4p/update.json` のみを使用し、失敗時にGitHubへ切り替えません。公開済みの固定ダウンロード・更新 URL は維持します。
 
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

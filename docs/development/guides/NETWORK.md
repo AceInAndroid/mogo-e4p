@@ -46,7 +46,7 @@ NT26 UART TX writes the FIFO on the CPU, so queued TX frames and reassembly pref
 
 天气和 OTA 在请求前记录实际承载、默认网卡是否匹配、IP/网关、主备 DNS、时钟及片内/PSRAM 的空闲总量和最大连续块。完整响应记录实际读取字节、完成标志与已连接的服务器地址；失败日志区分连接、响应头、正文、HTTP 状态及 OTA 清单解析，并在清理 HTTP client 前保存 socket errno、TLS 错误和证书验证标志。天气数据拒收进一步区分正文格式、协议、城市匹配、时间字段、每日数据、参考时钟、过期及有效性校验，保留原有严格校验。URL 去除查询参数和 fragment，不记录响应正文；显式取消不记作网络失败。对时或单次刷新成功不能代替反复断开、重连后的 HTTPS 接口验证。
 
-联网 OTA 只从 `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` 读取清单，连接失败时最多尝试两次，失败或清单无效时直接提示，不再请求 GitHub 回退清单。清单继续使用 `mogo-e4p-dual-5m-v1` 和 `METALIO-EINK4P`，Wi-Fi 版与 4G 版不拆分清单、下载入口或升级路线。
+联网 OTA 只从 `https://inkflow.zhangbing.tech/api/v2/ota/devices/mogo-e4p/update.json` 读取清单，连接失败时最多尝试两次，失败或清单无效时直接提示，不再请求 GitHub 回退清单。清单继续使用 `mogo-e4p-dual-5m-v1` 和 `METALIO-EINK4P`，Wi-Fi 版与 4G 版不拆分清单、下载入口或升级路线。
 
 本地排查连接阶段失败时，可开启 `CONFIG_APP_NETWORK_CONNECT_TRACE`，保留 `esp-tls` 的实际解析地址及 TCP/TLS 连接进度；失败后 socket 已在 IDF 内部关闭时，仍能从前置日志核对目标。该开关默认关闭，仅提高 `esp-tls` 的日志等级，不开启 HTTP 请求头、响应正文或 mbedTLS 密钥调试，不修改连接策略或证书校验。诊断结束后应关闭并重新构建。
 
@@ -69,3 +69,27 @@ NT26 接收回调只有在事件成功入队后才把 DMA 缓冲所有权交给�
 
 普通离页由 `wifi_transfer_begin_stop_if_idle()` 原子关闭新请求准入，上传中的退出仍被拒绝。`network_service` 将既有承载控制门交给一次性停服任务，由该任务等待 HTTP 退出并释放门；任务创建或停服失败按会话编号重试，页面重新进入时保留待启动/扫描状态。被业务借用的 STA 仅停文件服务，继续保留网络事件。拔卡仍同步交还文件请求后清理存储。小正文接收复用配网的 15 秒总时限和停止检查，已阻塞的 socket 接收须等当前调用返回。
 Ordinary exits atomically close admission through `wifi_transfer_begin_stop_if_idle()` and still refuse to exit during uploads. `network_service` hands its existing bearer gate to a one-shot stop task that joins HTTP and releases the gate. Task creation/stop failures retry by session ID, and page re-entry retains pending start/scan requests. A business-borrowed STA retains network events while only file serving stops. Media loss still joins file requests synchronously before storage cleanup. Small bodies share provisioning's 15-second deadline/cancellation checks; an already blocked socket receive must return before observing cancellation.
+
+### Inkflow OTA 草稿与审核
+
+标签构建通过回归后，GitHub Actions 向 `https://inkflow.zhangbing.tech/api/v2/integrations/firmware/submissions` 提交元数据以及 bootloader、分区表、应用和 OTA 初始数据。工作流读取仓库变量 `MOGO_PLATFORM_URL` 和 secret `MOGO_FIRMWARE_SUBMISSION_TOKEN`。首次接收返回 201 和 `draft`，重复提交同一份草稿返回 200 和相同 ID。
+
+管理员在腾讯云主机上将工作流返回的草稿 ID 赋给 `draft`，用下列命令核对标签、源码提交、构建编号、说明和四个摘要。批准后，服务先安装应用镜像，再原子替换设备清单。生产清单只接受高于当前版本的稳定版。
+
+```sh
+sudo cat "/var/lib/inkflow-submissions/$draft/metadata.json" | python3 -m json.tool
+sudo /usr/bin/python3 /opt/inkflow-submissions/submissions.py "$draft"
+```
+
+部署源码与配置位于 `deploy/inkflow-ota/`。接收进程依赖 Gunicorn 和 Werkzeug，systemd 通过 `LoadCredential` 读取 `/etc/inkflow-submissions/token`，令牌不入库。服务的 `StateDirectory` 保存草稿；Caddy 的 `/config/inkflow-ota/public` 必须映射到主机 `/opt/anx-reader-cloud/caddy_config/inkflow-ota/public`，并能访问 `172.18.0.1:8091`。这些路径和地址对应本部署，迁移服务器时需一起调整。
+Deployment sources and configuration live in `deploy/inkflow-ota/`. Intake requires Gunicorn and Werkzeug; systemd loads `/etc/inkflow-submissions/token` through `LoadCredential`, and credentials stay outside Git. `StateDirectory` stores drafts. Caddy's `/config/inkflow-ota/public` must map to host `/opt/anx-reader-cloud/caddy_config/inkflow-ota/public` and reach `172.18.0.1:8091`. Adjust these deployment-specific paths and addresses together when migrating hosts.
+
+首次审核前必须已建立 `public/files/firmware/ota/` 和当前有效的 `public/api/v2/ota/devices/mogo-e4p/update.json`，清单至少含当前 `version` 与 `minimum_base_version`。审核在现有清单基础上比较版本并保留最低兼容版本，不会自动初始化或修改旧版本基线。仓库变量 `MOGO_PLATFORM_URL` 应配置为 `https://inkflow.zhangbing.tech`；此配置文件的提交不代表已部署或已发布固件。
+Before the first approval, initialize `public/files/firmware/ota/` and the existing valid `public/api/v2/ota/devices/mogo-e4p/update.json` with at least the current `version` and `minimum_base_version`. Approval compares against this feed and preserves its minimum compatible version; it does not initialize or change the baseline automatically. Set repository variable `MOGO_PLATFORM_URL` to `https://inkflow.zhangbing.tech`. Committing this configuration does not deploy or publish firmware.
+
+安装部署依赖后可运行离线契约回归；测试只使用临时目录及专用测试令牌，不访问线上服务或真实凭据：
+With deployment dependencies installed, run offline contract tests using only temporary directories and a fixture token, without live services or credentials:
+
+```sh
+python3 -m unittest discover -s deploy/inkflow-ota -p 'test_*.py'
+```

@@ -13,6 +13,13 @@ int main(void) {
  assert(pico_version_compare("0.3.3","0.3.3-rc79")>0);
  assert(pico_version_compare("0.4.0-rc1","0.3.3")>0);
  assert(pico_release_url_valid("https://mogo.mantake.shop/files/firmware/ota/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin"));
+#ifdef OTA_TEST_EXTRA_ORIGIN
+ assert(!pico_release_url_valid("https://inkflow.zhangbing.tech/files/firmware/ota/a.bin"));
+#else
+ assert(pico_release_url_valid("https://inkflow.zhangbing.tech/files/firmware/ota/a.bin"));
+#endif
+ assert(!pico_release_url_valid("https://inkflow.zhangbing.tech/files/firmware/ota/sub/a.bin"));
+ assert(!pico_release_url_valid("https://inkflow.zhangbing.tech/files/firmware/ota/a.bin?x=1"));
  assert(!pico_release_url_valid("https://kiikoread.com/Pico-update.bin"));
  assert(!pico_release_url_valid("https://mogo.mantake.shop/files/firmware/ota/sub/x.bin"));
  assert(!pico_release_url_valid("https://mogo.mantake.shop.evil/files/firmware/ota/a.bin"));

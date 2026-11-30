@@ -20,7 +20,7 @@
 #ifdef CONFIG_PICO_OTA_FEED_URL
 #define PICO_OTA_FEED_URL CONFIG_PICO_OTA_FEED_URL
 #else
-#define PICO_OTA_FEED_URL "https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json"
+#define PICO_OTA_FEED_URL "https://inkflow.zhangbing.tech/api/v2/ota/devices/mogo-e4p/update.json"
 #endif
 // 单槽容量决定清单允许的最大镜像，与 partitions_16M.csv 的 5 MB 槽一致。
 // One slot caps the manifest image size; matches the 5 MB slots in partitions_16M.csv.

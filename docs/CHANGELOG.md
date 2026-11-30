@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 联网 OTA 清单接入 Inkflow，新增草稿接收与本机审核发布配置；设备保留严格下载源校验和管理员审核流程。/ Route online OTA manifests through Inkflow and add draft intake and local approval configuration, retaining strict image-source validation and administrator approval.
 - 修复目录预览乱序锚点定位、密集字体区段丢失及 EPUB 缓存边界；插图内存不足后可在空闲时有限重试，改善长目录与混合字体分页性能。/ Fix unsorted navigation anchors, dense font-run truncation and an EPUB cache boundary; add bounded idle image retries and improve long-navigation and mixed-font layout performance.
 - 文件页进入时只扫描当前目录一次；移动或改名阅读背景及父目录后同步路径，移出图片目录恢复白底。/ Scan the current directory once on Files entry; follow moved or renamed reading backgrounds and restore white outside the pictures directory.
 - 降低保存阅读进度时的内存峰值；蓝牙锁屏交还失败可有界重试；慢 TF 卡续读先显示可交互首页，用户操作优先。/ Reduce peak memory when saving progress, retry failed Bluetooth sleep handoffs within a bound and show interactive Home before pending-card resume, yielding to user input.

@@ -1,0 +1,30 @@
+inkflow.zhangbing.tech {
+	root * /config/inkflow-ota/public
+	@manifest {
+		method GET HEAD
+		path /api/v2/ota/devices/mogo-e4p/update.json
+	}
+	handle @manifest {
+		header Cache-Control "no-store"
+		file_server
+	}
+	@binary {
+		method GET HEAD
+		path_regexp image ^/files/firmware/ota/[0-9a-f]{64}\.bin$
+	}
+	handle @binary {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	@submission {
+		method POST
+		path /api/v2/integrations/firmware/submissions
+	}
+	handle @submission {
+		request_body {
+			max_size 6MiB
+		}
+		reverse_proxy 172.18.0.1:8091
+	}
+	respond 404
+}

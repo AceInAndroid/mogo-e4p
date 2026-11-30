@@ -1,0 +1,21 @@
+[Unit]
+Description=Inkflow OTA draft intake
+After=network-online.target docker.service
+Wants=network-online.target
+[Service]
+DynamicUser=yes
+StateDirectory=inkflow-submissions
+StateDirectoryMode=0700
+WorkingDirectory=/opt/inkflow-submissions
+LoadCredential=token:/etc/inkflow-submissions/token
+ExecStart=/usr/bin/gunicorn --bind 172.18.0.1:8091 --workers 1 --timeout 90 submissions:application
+Restart=always
+RestartSec=5
+MemoryMax=128M
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

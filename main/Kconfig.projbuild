@@ -176,7 +176,7 @@ menu "Online update (OTA)"
 
     config PICO_OTA_FEED_URL
         string "Manifest URL"
-        default "https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json"
+        default "https://inkflow.zhangbing.tech/api/v2/ota/devices/mogo-e4p/update.json"
         help
             设备读取的唯一 JSON 清单地址。必须是 HTTPS，服务器不得重定向，
             响应体不超过 8 KB。
@@ -185,7 +185,7 @@ menu "Online update (OTA)"
 
     config PICO_OTA_EXTRA_ORIGIN
         string "Extra download origin prefix (empty disables)"
-        default ""
+        default "https://inkflow.zhangbing.tech/files/firmware/ota/"
         help
             允许清单引用的额外下载前缀，必须以斜杠结尾，例如
             https://ota.example.com/files/。前缀之后只允许一个 .bin 文件名，
