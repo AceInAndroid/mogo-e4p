@@ -20,13 +20,13 @@
                     │       "ble hci uart init error!" ← HCI UART 传输 │                │
                     └────────────────────────────────────────────── │ ────────────────┘
                                                                     ▼
-                            外置经典蓝牙协处理器（芯片型号未从固件确证）
-                            A2DP 音箱/耳机 · HFP 通话(SCO) · 麦克风 · 复位=P14(TCA9555)
+                            外置经典蓝牙协处理器 BH1098G（2026-12-01 经原厂仓确认）
+                            A2DP 音箱/耳机 · HFP 通话(SCO) · 麦克风 · I2S从机 GPIO42-45 · 复位=P14(TCA9555)
 ```
 
 **两条蓝牙路径并存**（这是官方形态的核心设计）：
-- **S31 内置 BLE（NimBLE）**：① 设备作为 **BLE HID 外设**连电脑——"蓝牙键盘与语音"、"向连接设备发送按键和语音"、"先在电脑配对 HID"、`bluetooth_hid_test`（"Pair HID on your PC, then test in a blank text field. Click buttons send one keystroke"），这是 WorkBuddy PC 端接入通道；② 作为主机管理外设（"蓝牙设备管理"、"忘记后将清除该设备的配对信息和按键设置"——页翻页器，与 mogo 同型）。
-- **外置经典蓝牙协处理器**：承担全部音频外设（A2DP 播"连接蓝牙音箱或耳机播放声音"、HFP 通话"通话模式 (SCO 已建立)"、麦克风"请在电脑配对并选择蓝牙麦克风"）。S31 通过 **UART 寄存器接口（官方称 VCOM，非屏 VCOM）** 控制：`VCOM saved / read successfully / write failed; check the Bluetooth chip`；命令层 `Bluetooth_send_mode_command(BtMode)`、`BluetoothSetCallMode(bool)`、`BluetoothScanDevices/ConnectDevice`、`BluetoothResetModule`。复位时序：**`BT reset: P14 low, motor pulse %u ms, power wait %lu ms`**（P14=TCA9555 扩展口拉低复位，借马达脉动做计时参考）。
+- **S31 内置 BLE（NimBLE）**：作为主机管理外设（"蓝牙设备管理"、"忘记后将清除该设备的配对信息和按键设置"——页翻页器，与 mogo 同型；`ble hci uart init error!` 是 S31 控制器 HCI UART 初始化串）。
+- **外置经典蓝牙协处理器 BH1098G**：承担**全部经典蓝牙角色**——音频外设（A2DP 播"连接蓝牙音箱或耳机播放声音"、HFP 通话"通话模式 (SCO 已建立)"、麦克风"请在电脑配对并选择蓝牙麦克风"）**以及连电脑的 HID 键盘**（"蓝牙键盘与语音"= 模式5，`AT+SHORTCUT=` 指令经 UART 下发；"先在电脑配对 HID"、"模式5：请在电脑配对并选择蓝牙麦克风"——配对对象都是 BH1098G，2026-12-01 经原厂仓证实，修正了早期"BLE HID 外设"的逆向推断）。S31 通过 **UART AT 接口（官方称 VCOM，非屏 VCOM，UART1 GPIO39/38 @115200）** 控制：`VCOM saved / read successfully / write failed; check the Bluetooth chip`；命令层 `Bluetooth_send_mode_command(BtMode)`、`BluetoothSetCallMode(bool)`、`BluetoothScanDevices/ConnectDevice`、`Bluetooth_send_hid_shortcut`、`BluetoothResetModule`。复位时序：**`BT reset: P14 low, motor pulse %u ms, power wait %lu ms`**（P14=TCA9555 扩展口拉低复位，借马达脉动做放电计时参考；实参各 3000ms）。完整指令集见 `PHASE4-AUDIO-BT-PINS-PROTOCOL.md`。
 
 ## 2. 音频链路证据明细
 
@@ -65,7 +65,9 @@
 - **sdkconfig 现状**：`CONFIG_BT_NIMBLE_ENABLED=y`、ROLE_CENTRAL+OBSERVER（PERIPHERAL/BROADCASTER=n）、`MAX_CONNECTIONS=1`、`MAX_BONDS=4`、`NVS_PERSIST=y`、内存分配 EXTERNAL(PSRAM)
 - 设置页契约：`docs/development/guides/BLUETOOTH.md`（状态卡/分页扫描/行内学习/生命周期）
 
-### 4.2 若要新增"BLE HID 外设连电脑"（官方独有能力）
+### 4.2 若要新增"BLE HID 外设连电脑"（备选路线）
+
+> **2026-12-01 更正**：原厂仓证实官方"蓝牙键盘与语音"（模式5）**不走 S31 BLE**，而是 BH1098G 经典蓝牙 HID——S31 只需发 `AT+SHORTCUT=<键名>`（"ALT,UP"/"RELEASE" 等，≤32 字符）即可让电脑收到键盘事件，**S31 侧零 BLE 改动**，详见 `PHASE4-AUDIO-BT-PINS-PROTOCOL.md` §3.2。本节 NimBLE 外设方案保留为**无 BH1098G 硬件时的备选**。
 
 改动集中在 BLE 配置与新增组件，不冲突现有 central：
 
@@ -84,7 +86,7 @@ CONFIG_BT_NIMBLE_MAX_BONDS=8              # 电脑 + 翻页器各自 bond
 
 ### 4.3 若要新增音频链路（官方独有能力，mogo 零音频基础）
 
-**第一步确认定性**（§5 未决项）：本机有无声卡（I2S codec 芯片？）、BT 协处理器 UART/I2S 走线与引脚。
+**第一步确认定性**（✅ 2026-12-01 已解决，见 `PHASE4-AUDIO-BT-PINS-PROTOCOL.md`）：本机无独立 codec 芯片，音频 PCM 全部经 BH1098G 进出——I2S GPIO42/43/44/45（**S31 从机**，无 MCLK，16k/32bit/立体声，2ch 采集含回声参考），AT 控制口 UART1 GPIO39/38 @115200，功放 NS4150（P04）。下述分层建议按此实参执行。
 
 分层集成建议（自下而上）：
 1. **I2S 层**：`driver/i2s_std.h` 全双工（官方证据：同控制器 rx+tx，master↔slave 切换）；DMA 描述符 ≥8、`mclk_multiple=256/384`
@@ -102,12 +104,14 @@ CONFIG_BT_NIMBLE_MAX_BONDS=8              # 电脑 + 翻页器各自 bond
 
 ## 5. 动手前必须补齐的未知项（需原理图/原厂仓）
 
-1. **BT 协处理器芯片型号**与 UART 引脚（S31 侧 TX/RX/RTS/CTS）、VCOM 寄存器协议帧格式——固件字符串无型号；原厂仓 `~/codespace/Metalio-E-INK4-Plus`（当前机器缺失）应有 `power/`、`audio/` 板级文件
-2. **TCA9555 P14 之外**的 BT 电源脚（P 口位定义表）与上电时序参数（"power wait %lu ms"具体值）
-3. **I2S 引脚与 codec**：本机是否有独立 codec/功放（官方 UI 有"使用本机麦克风和扬声器"，说明本机有麦+喇叭通路；型号未知）
-4. `BtMode` 枚举完整取值与 AT/寄存器命令集（`Bluetooth_send_mode_command` 的载荷格式）
-5. 官方 HID 外设 report descriptor 精确布局（可从原厂仓或抓 BLE 广播/描述符获得）
-6. Opus 帧长与采样率实际值（xiaozhi 上游惯例 60ms/24k，以抓包为准）
+> **2026-12-01 更新**：已克隆原厂开源仓 `CloudZao/Metalio-E-INK4-Plus` 逐项核对，**1–4 全部解决**，引脚/AT 指令集/时序全表见同目录 `PHASE4-AUDIO-BT-PINS-PROTOCOL.md`。仅 5、6 遗留（不阻塞开工）。
+
+1. ✅ **已解决**——协处理器为 **BH1098G**（本机确认；原厂源码只称"蓝牙芯片"）。控制口 = **UART1，GPIO39(TX)/GPIO38(RX)，115200 8N1，无流控**（"VCOM"即此 UART 的 AT 协议，非屏 VCOM）。RTS/CTS 不存在。
+2. ✅ **已解决**——P14 = "4G+蓝牙+功放共享电源，高有效"，无其他 BT 电源脚。复位时序实参：马达放电脉冲 `POWER_DISCHARGE_MOTOR_PULSE_MS=3000ms`、最短断电 `POWER_BT_RESET_LOW_MS=3000ms`、上电稳定 `POWER_RAIL_SETTLE_MS=80ms`、启动稳定 `kBootSettleUs=700000`。
+3. ✅ **已解决**——I2S = **GPIO42 BCLK / 43 WS / 44 DOUT / 45 DIN，无 MCLK，S31 为 I2S 从设备**（时钟由蓝牙芯片提供），16kHz·32bit·立体声，采集 2ch（麦+回声参考）。功放 = **NS4150**（P04 CTRL 高有效）；音量纯软件（二次曲线，NVS `audio/output_volume` 默认 80）。本机无独立 codec 芯片，音频 PCM 经 BH1098G 进出。
+4. ✅ **已解决**——`enum BtMode : uint8_t { kNone=0, kMode1, kMode2, kMode3, kMode5=5 }`（无模式4）。AT 全集：`AT+RX=2/1`、`AT+TX=1`、`AT+MODE=1/2/3/5`（ack `SET MODE n`，超时1000ms重试3次）、`AT+GVER=1`、`AT+GLBN=1`/`AT+SLBN=`、`AT+INQUIRING`（设备行 `AT+BT:<12hex><名>`）、`AT+CONNECT=<12hex>`、`AT+PP=1`/`AT+BTSCO=1/0`（通话/音乐 SCO 切换，间隔200ms）、`AT+SHORTCUT=`、`AT+WDATA/RDATA/FLUSHDATA`（芯片自带存储，校准槽470）。
+5. ⏳ 官方 HID 外设 report descriptor 精确布局（原厂 UI 仅暴露键名串；照抄 `AT+SHORTCUT=` 即可开工，自定义键才需要描述符）
+6. ⏳ Opus 帧长与采样率实际值（板级 config 输入/输出均 16000；帧长以抓包为准）
 
 ## 6. 集成红线（来自 mogo 冻结契约）
 
