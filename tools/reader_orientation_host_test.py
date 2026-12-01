@@ -116,6 +116,7 @@ layout += r'''
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 enum {READING,SHELF,TOC};
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_TTS,READER_PANEL_AUTO_TURN,READER_PANEL_AI,READER_PANEL_PROGRESS,READER_PANEL_SETTINGS};
+static EpdRect ui_reader_floating_bounds(int w,int bar_top){return (EpdRect){0,bar_top-80,w,70};}
 typedef struct {int unused;} book_shake_gate_t;
 typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE} app_redraw_t;

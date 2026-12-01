@@ -877,10 +877,11 @@ static EpdRect reader_grid_tap_area(void) {
     }
     return area;
 }
-// 工具栏底带包含默认页脚，进度抽屉单独绘制。
-// The tools band includes the normal footer; the progress sheet is painted separately.
+// 工具栏底带同时包住底部 4-Tab 栏与上方浮动胶囊行，呼出和收起时一并局刷不留残影。
+// The tools band covers both the bottom 4-tab bar and the floating pill row above it to prevent ghosting.
 static EpdRect reader_tools_area(void) {
-    const int top = READER_BAR_TOP;
+    int top = ui_reader_floating_bounds(READER_WIDTH, READER_BAR_TOP).y - 4;
+    if (top < 0) top = 0;
     return (EpdRect){0, top, READER_WIDTH, READER_HEIGHT - top};
 }
 static EpdRect body_rect_for_tracking(int tracking_index) {
@@ -2651,7 +2652,7 @@ static void draw_font_settings(uint8_t* fb) {
     char weight_value[20];
     reader_weight_value(weight_value, sizeof(weight_value), app_settings_book_weight_fine());
     const ui_reader_typo_values_t v = {
-        .px = s_px,
+        .px = s_reader_slider == 0 ? s_reader_preview_px : s_px,
         .font_name = ttf_font_display_name(),
         .weight_label = weight_value,
         .line_spacing = app_settings_book_line_spacing(),
@@ -3360,18 +3361,29 @@ static void draw_font_picker(uint8_t* fb) {
         const ttf_font_item_t* item = ttf_font_item(start + slot);
         EpdRect card = reader_font_pick_rect(slot);
         bool selected = !strcmp(active, item->path);
-        ui_fill_round_rect(fb, card, 18, selected ? 0xc2 : 0xe4);
-        ui_draw_control_frame(fb, card, 18, selected ? 0x48 : 0x98);
+        ui_fill_round_rect(fb, card, 18, selected ? 0xe0 : 0xf4);
+        ui_draw_control_frame(fb, card, 18, selected ? UI_GRAY_BLACK : 0x88);
+        if (selected) ui_draw_control_frame(fb, (EpdRect){card.x+2, card.y+2, card.width-4, card.height-4}, 16, UI_GRAY_BLACK);
         char label[TTF_FONT_NAME_MAX];
         copy_text(label, sizeof(label), font_friendly_name(item));
         if (ttf_font_open(item->path) == ESP_OK) {
-            fit_text(label,25,card.width-32);
-            draw_font_name_with_current_face(fb, card.x + card.width/2, card.y + 63, label,card.width-32);
+            fit_text(label, 24, card.width - 36);
+            draw_font_name_with_current_face(fb, card.x + card.width / 2, card.y + 42, label, card.width - 36);
+            // 用当前字体渲染短样文，便于对比不同字体观感。/ Render a short sample in this face for visual comparison.
+            int sample_px = 18, above = 0, below = 0;
+            const char *sample = "阅读慢下来 Aa";
+            while (sample_px > 12 && ttf_text_width_px(sample_px, sample) > card.width - 28) --sample_px;
+            ttf_measure_line_px(sample_px, sample, &above, &below);
+            ttf_draw_text_px(fb, card.x + card.width / 2, card.y + 92 + (above - below) / 2,
+                             sample_px, sample, EPD_DRAW_ALIGN_CENTER, 0x38, UI_INK_WHITE);
         } else {
-            fit_fixed_text(label, ui_text_effective_px(25), card.width - 32);
-            ui_text_box(fb,ui_inset_rect(card,16),25,label,EPD_DRAW_ALIGN_CENTER,false);
+            fit_fixed_text(label, ui_text_effective_px(24), card.width - 32);
+            ui_text_box(fb, ui_inset_rect(card, 16), 24, label, EPD_DRAW_ALIGN_CENTER, false);
         }
-        if (selected) epd_fill_circle(card.x+card.width-22,card.y+22,7,UI_GRAY_BLACK,fb);
+        if (selected) {
+            epd_fill_circle(card.x + card.width - 20, card.y + 20, 10, UI_GRAY_BLACK, fb);
+            epd_fill_circle(card.x + card.width - 20, card.y + 20, 4, UI_GRAY_WHITE, fb);
+        }
     }
     if (active_builtin) (void)ttf_font_open_builtin();
     else if (active[0]) (void)ttf_font_open(active);
@@ -5630,6 +5642,17 @@ static bool open_book_impl(app_ctx_t *ctx, const char *path, uint32_t size) {
     memcpy(s_tts_options.address, audio_default.address, sizeof(s_tts_options.address));
     s_book_center_tab = 0;
     s_view = READING;
+    // 开书恢复用户保存的屏幕方向偏好（锁定竖屏/横屏或重力自动）。
+    // Restore the saved reader orientation preference (locked portrait/landscape or gravity auto) on open.
+    app_reader_orientation_mode_t saved_orient = app_settings_reader_orientation_mode();
+    if (saved_orient == APP_READER_ORIENT_AUTO) {
+        s_orientation.automatic = true;
+    } else if (saved_orient == APP_READER_ORIENT_LANDSCAPE_LEFT ||
+               saved_orient == APP_READER_ORIENT_LANDSCAPE_RIGHT) {
+        s_orientation.automatic = false;
+        s_orientation.locked = (saved_orient == APP_READER_ORIENT_LANDSCAPE_LEFT)
+            ? DISPLAY_ORIENTATION_LEFT : DISPLAY_ORIENTATION_RIGHT;
+    }
     s_reader_entry_full = true;
     s_reader_image_refresh_pending = !app_settings_reader_hide_images() &&
         reader_image_slots(s_reader_session.position.page) > 0 && s_page_images;
@@ -7196,10 +7219,9 @@ static int reader_margin_input(EpdRect rect, int x, int current) {
 }
 
 static EpdRect reader_slider_rect(int slider) {
-    // 字号滑杆位于排版整行列表上方，绘制与拖动共用位置。/ The size rail sits above the typography list; paint and drag share its position.
-    // 1..4 是四向边距的 2×2 块，5/6 是行距与段距，7 是字间距。
-    // Rails 1..4 form the 2x2 margin block, 5/6 are line and paragraph spacing, 7 is tracking.
-    if (slider == 0) return (EpdRect){36,508-reader_ui_extra(182),612,76};
+    // 0 为新版紧凑排版字号滑块；1..4 是四向边距的 2×2 块，5/6 是行距与段距，7 是字间距。
+    // 0 is the compact typography size rail; 1..4 form the 2x2 margin block, 5/6 line/paragraph, 7 tracking.
+    if (slider == 0) return ui_reader_typo_rect(UI_TYPO_SIZE_SLIDER);
     if (slider == 1) return (EpdRect){36, 540, 294, 76};
     if (slider == 2) return (EpdRect){354, 540, 294, 76};
     if (slider == 3) return (EpdRect){36, 636, 294, 76};
@@ -7230,7 +7252,7 @@ static bool book_gesture_capture_drag(const app_ctx_t *ctx, int x, int y) {
 }
 
 static void reader_slider_map(int slider, int x) {
-    if (slider == 0) s_reader_preview_px = BOOK_PX_MIN + slider_index(reader_slider_rect(0), x, BOOK_PX_MAX - BOOK_PX_MIN + 1);
+    if (slider == 0) s_reader_preview_px = ui_reader_typo_size_from_x(x);
     else if (slider >= 1 && slider <= 4)
         s_reader_preview_margin[slider - 1] =
             reader_margin_value(slider_index(reader_slider_rect(slider), x, BOOK_MARGIN_CHOICES));
@@ -7246,6 +7268,10 @@ static void reader_slider_begin(int slider, int x) {
     s_reader_preview_line = app_settings_book_line_spacing();
     s_reader_preview_para = app_settings_book_paragraph_spacing();
     s_reader_preview_tracking = app_settings_book_tracking();
+    if (slider == 0) {
+        reader_slider_map(0, x);
+        return;
+    }
     EpdRect rect = reader_slider_rect(slider);
     if (slider >= 1 && slider <= 4) {
         int *value = &s_reader_preview_margin[slider - 1];
@@ -10129,6 +10155,22 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             return editor_paint(ctx, false);
         }
         return input_feedback ? editor_paint(ctx, false) : APP_REDRAW_NONE;
+    }
+    // 书内搜索与 AI 自由提问键盘：支持按下反馈与拼音候选词左右滑页。
+    // In-book search & AI custom question keyboards: forward press feedback and horizontal candidate paging.
+    if (s_view == READING &&
+        ((s_reader_panel == READER_PANEL_BOOK_SEARCH && s_book_search_editing) ||
+         (s_reader_panel == READER_PANEL_AI && s_ai_asking))) {
+        int kb_y = READER_HEIGHT - 560;
+        if (ev->type == UI_GESTURE_PRESS)
+            return ui_keyboard_press(ev->x0, ev->y0, kb_y, ctx->now_ms) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+        bool kb_rel = ev->type != UI_GESTURE_LONG_PRESS && ui_keyboard_release();
+        if (ev->type == UI_GESTURE_TAP) return action_at(ctx, ev->x0, ev->y0);
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            if (!ui_keyboard_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1) && !kb_rel) return APP_REDRAW_NONE;
+            return APP_REDRAW_PAGE;
+        }
+        return kb_rel ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
     }
     if (s_view == TOC) {
         if (s_book_center_tab != BOOK_TOC_CHAPTERS) {
