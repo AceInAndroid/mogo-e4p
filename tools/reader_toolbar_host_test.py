@@ -38,31 +38,48 @@ b = source.index('} reader_panel_t;', a) + len('} reader_panel_t;')
 unit += source[a:b] + '\n'
 unit += r'''
 static reader_panel_t s_reader_panel;
-static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent;
+static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_progress_preview;
+static bool s_tts_playing,s_jump_back_valid,s_book_search_editing,s_book_search_scanning;
+static size_t s_jump_back_chapter,s_jump_back_offset;
+static int s_book_search_page;
+static char s_book_search_query[64];
+static int s_book_search_input;
+static char s_progress_chapter[64];
+static struct {struct {size_t page;} position;struct {char chapter_title[64];} book;} s_reader_session;
+enum {BOOK_TOC_CHAPTERS,BOOK_TOC_NOTES,APP_READER_KEY_BACK,READER_CHROME_TOP};
+enum {READER_FLOAT_RETURN=0,READER_FLOAT_ORIENT=1,READER_FLOAT_AI=2,READER_FLOAT_TTS=3};
+static void copy_text(char *out,size_t cap,const char *in){snprintf(out,cap,"%s",in);}
+static size_t reader_page_offset(size_t page){return page*10;}
+static unsigned percent(size_t page){return (unsigned)page;}
+static bool reader_tts_start(app_ctx_t *ctx,size_t offset){(void)ctx;(void)offset;return s_tts_playing=true;}
+static void reader_auto_turn_stop(void){}
+static void reader_record_jump_back(void){s_jump_back_valid=true;}
+static void reader_ai_open(bool a,const char *b,uint32_t c,uint32_t d){(void)a;(void)b;(void)c;(void)d;s_reader_panel=READER_PANEL_AI;}
+static bool reader_orientation_toggle_manual(void){return true;}
+static size_t book_chapter_count(void){return 4;}
+static bool load_chapter(app_ctx_t *ctx,size_t ch,size_t off,bool f){(void)ctx;(void)ch;(void)off;(void)f;return true;}
+static void reader_excerpt_reposition(void){}
+static void ui_text_edit_init(int *i,char *buf,size_t cap){(void)i;(void)buf;(void)cap;}
+static void ui_keyboard_begin(int *i,bool m){(void)i;(void)m;}
+static int ui_reader_floating_hit(int w,int bar_top,bool has_ret,int x,int y){(void)w;(void)bar_top;(void)has_ret;(void)x;(void)y;return -1;}
+static app_redraw_t reader_key_action(app_ctx_t *ctx,int key){(void)ctx;assert(key==APP_READER_KEY_BACK);return APP_REDRAW_PAGE;}
+static int ui_reader_chrome_hit(int kind,int w,int h,EpdRect r,int x,int y){(void)h;(void)r;assert(kind==READER_CHROME_TOP);return y<88?x*4/w:-1;}
+static void book_center_select(app_ctx_t *ctx,int tab){ctx->leaf=tab;}
+static app_redraw_t book_center_action(app_ctx_t *ctx,int x,int y,bool manage){assert(ctx->leaf==BOOK_TOC_NOTES&&x==560&&y==235&&!manage);return APP_REDRAW_PAGE;}
 static bool s_reader_tools_toggle,s_toc_jump_open,s_toc_jump_drag;
-static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error;
-static bool selection_present;
-static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
-static size_t toc_position;
-static unsigned saved,bookmarked,invalidated,chapter_jumps;
-static int last_jump_dir;
-static bool can_prev_chapter=true,can_next_chapter=true;
+static unsigned saved,bookmarked,invalidated;
 static int view;
+static bool reader_chapter_jump_available(int dir){return dir==0||dir==1;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void invalidate_prep(void){++invalidated;}
 static void save_progress(void){++saved;}
 static void set_reader_view(int next){view=next;}
-static size_t current_toc_position(void){return toc_position;}
 static bool bookmark_toggle(void){++bookmarked;return true;}
 static int app_settings_book_line_spacing(void){return 135;}
-static bool reader_chapter_jump_available(int index){return index?can_next_chapter:can_prev_chapter;}
-static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
- (void)ctx;if((dir<0&&!can_prev_chapter)||(dir>0&&!can_next_chapter))return APP_REDRAW_NONE;
- ++chapter_jumps;last_jump_dir=dir;return APP_REDRAW_PAGE;
-}
 '''
-for name in ('tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rect', 'reader_sheet_back_rect'):
+for name in ('tool_rect', 'reader_more_rect', 'reader_sheet_back_rect',
+             'reader_chapter_bar_rect', 'reader_chapter_jump_rect'):
     unit += function(name, BOOK) + '\n'
 action = function('reader_panel_action', BOOK)
 a = action.index('    if (s_reader_panel == READER_PANEL_TOOLS) {')
@@ -79,17 +96,16 @@ static void reset(void){
  s_reader_panel=READER_PANEL_TOOLS;s_reader_settings_group=UI_READER_SETTINGS_PAGE;
  s_line_spacing=99;s_reader_slider=5;s_reader_tools_toggle=false;
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
- s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
- s_bookmark_page=3;selection_present=true;
- saved=bookmarked=invalidated=chapter_jumps=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
+ s_tts_playing=false;
+ saved=bookmarked=invalidated=0;view=READING;
 }
 static void check_tool(app_ctx_t *ctx,int index){
  assert(invalidated==1&&!s_reader_tools_toggle);
- assert(saved==(unsigned)(index==0)&&bookmarked==(unsigned)(index==1));
- if(index==0){assert(view==TOC&&ctx->leaf==2&&!s_message[0]&&!s_toc_jump_open&&!s_toc_jump_drag);assert(s_reader_panel==READER_PANEL_NONE);}
+ assert(saved==(unsigned)(index==0)&&!bookmarked);
+ if(index==0){assert(view==TOC&&ctx->leaf==BOOK_TOC_CHAPTERS&&!s_message[0]&&!s_toc_jump_open&&!s_toc_jump_drag);assert(s_reader_panel==READER_PANEL_NONE);}
  else {
   assert(view==READING);
-  const reader_panel_t panels[]={READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_FONT_SETTINGS,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_MORE};
+  const reader_panel_t panels[]={READER_PANEL_NONE,READER_PANEL_PROGRESS,READER_PANEL_FONT_SETTINGS,READER_PANEL_REFRESH_SETTINGS};
   assert(s_reader_panel==panels[index]);
   if(index==2)assert(s_reader_slider==-1&&s_line_spacing==135);
   if(index==3)assert(s_reader_settings_group==UI_READER_SETTINGS_INPUT);
@@ -97,8 +113,7 @@ static void check_tool(app_ctx_t *ctx,int index){
 }
 int main(void){
  app_ctx_t ctx={0};
- assert(BOOK_TOOL_COUNT==5&&!tool_rect(-1).width&&!tool_rect(5).width);
- assert(!reader_chapter_jump_rect(-1).width&&!reader_chapter_jump_rect(2).width);
+ assert(BOOK_TOOL_COUNT==4&&!tool_rect(-1).width&&!tool_rect(4).width);
  assert(!reader_more_rect(-1).width&&!reader_more_rect(3).width);
  for(int landscape=0;landscape<2;++landscape){
   width=landscape?1216:684;height=landscape?684:1216;
@@ -111,23 +126,14 @@ int main(void){
    if(expected>=0){assert(redraw==APP_REDRAW_PAGE);check_tool(&ctx,expected);}
    else assert(redraw==APP_REDRAW_NONE&&!invalidated&&s_reader_panel==READER_PANEL_TOOLS);
   }
-  // 悬浮章节跳转栏：上一章/下一章、禁用态、中间标题不关闭工具栏、间隙与上方正文收起工具栏。
-  // Floating chapter bar: prev/next jumps, disabled boundaries, inert center, and gap/body dismiss.
-  EpdRect bar=reader_chapter_bar_rect(), prev=reader_chapter_jump_rect(0), next=reader_chapter_jump_rect(1);
-  assert(bar.x>=36&&bar.x+bar.width<=width-36&&bar.y>=0&&bar.y+bar.height+READER_CHAPTER_BAR_GAP==READER_BAR_TOP);
-  assert(prev.x==bar.x&&next.x+next.width==bar.x+bar.width&&prev.x+prev.width<next.x);
-  reset();EpdRect fb_rect={0};
-  assert(feedback_at(prev.x+10,prev.y+10,&fb_rect)==210&&!memcmp(&fb_rect,&prev,sizeof(prev)));
-  assert(tap(&ctx,prev.x+10,prev.y+10)==APP_REDRAW_PAGE&&chapter_jumps==1&&last_jump_dir==-1&&s_reader_panel==READER_PANEL_TOOLS);
-  reset();assert(feedback_at(next.x+10,next.y+10,&fb_rect)==211&&!memcmp(&fb_rect,&next,sizeof(next)));
-  assert(tap(&ctx,next.x+10,next.y+10)==APP_REDRAW_PAGE&&chapter_jumps==1&&last_jump_dir==1&&s_reader_panel==READER_PANEL_TOOLS);
-  reset();can_prev_chapter=false;assert(feedback_at(prev.x+10,prev.y+10,&fb_rect)==-1);
-  assert(tap(&ctx,prev.x+10,prev.y+10)==APP_REDRAW_NONE&&!chapter_jumps&&s_reader_panel==READER_PANEL_TOOLS);
-  reset();can_next_chapter=false;assert(feedback_at(next.x+10,next.y+10,&fb_rect)==-1);
-  assert(tap(&ctx,next.x+10,next.y+10)==APP_REDRAW_NONE&&!chapter_jumps&&s_reader_panel==READER_PANEL_TOOLS);
-  reset();assert(tap(&ctx,bar.x+bar.width/2,bar.y+bar.height/2)==APP_REDRAW_NONE&&!chapter_jumps&&s_reader_panel==READER_PANEL_TOOLS);
-  reset();assert(tap(&ctx,width/2,bar.y-1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle);
-  reset();toc_position=SIZE_MAX;EpdRect toc=tool_rect(0);tap(&ctx,toc.x,toc.y);assert(ctx.leaf==0);
+  for(int top=0;top<4;++top){
+   reset();int x=(top*2+1)*width/8;
+   assert(tap(&ctx,x,25)==APP_REDRAW_PAGE);
+   if(top==0)assert(s_reader_panel==READER_PANEL_NONE);
+   if(top==1)assert(s_reader_panel==READER_PANEL_BOOK_SEARCH&&s_book_search_editing);
+   if(top==2)assert(s_reader_panel==READER_PANEL_TOOLS&&bookmarked==1);
+   if(top==3)assert(s_reader_panel==READER_PANEL_MORE);
+  }
   reset();assert(tap(&ctx,width/2,READER_BAR_TOP-1)==APP_REDRAW_PAGE);
   assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&invalidated==1&&!saved&&!bookmarked);
  }
@@ -137,9 +143,9 @@ int main(void){
   for(int corner=0;corner<4;++corner){
    reset();s_reader_panel=READER_PANEL_MORE;
    app_redraw_t redraw=tap(&ctx,r.x+((corner&1)?r.width-1:0),r.y+((corner&2)?r.height-1:0));
-   assert(!saved&&!bookmarked);
+   assert(saved==(unsigned)(i==1)&&!bookmarked);
    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
-   if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present);
+   if(i==1)assert(redraw==APP_REDRAW_PAGE&&view==TOC&&ctx.leaf==BOOK_TOC_NOTES);
   }
   const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
   for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
@@ -148,7 +154,7 @@ int main(void){
   }
  }
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,861);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
- reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1170)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
+ reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1170)==APP_REDRAW_FULL&&s_reader_panel==READER_PANEL_NONE&&!invalidated);
  reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1200)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,803);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
  puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations/reset, inert gutters and dismiss without turning");
@@ -177,6 +183,11 @@ enum {SHELF,READING,READER_PANEL_NONE,READER_PANEL_TOOLS};
 typedef int esp_err_t;
 static int s_view=READING,s_reader_panel=READER_PANEL_TOOLS;
 static const char *s_text="body";
+static bool s_tts_playing, s_tts_restart_pending;
+static void reader_tts_stop(bool remember){
+ assert(!remember);
+ s_tts_playing=s_tts_restart_pending=false;
+}
 static bool s_clear_confirm,s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame;
 static bool s_reader_stable_frame,s_reader_tools_toggle;

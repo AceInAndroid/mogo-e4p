@@ -18,10 +18,17 @@ unit=r'''
 #include "reader_selection.h"
 #include "book_dictionary.h"
 #include "ui_reader_dictionary.h"
-#include "reader_session_test.h"
+#include "book_annotation_store.h"
+#include "ui_reader_chrome.h"
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 enum {READING,SHELF,MODE_DU};
+static unsigned s_annotation_id;
+static bool s_annotation_delete_confirm;
+static void *s_note_editor;
+static ui_reader_chrome_kind_t s_selection_chrome;
+static EpdRect s_selection_anchor;
+static int s_px=30;
 static int s_view=READING,s_mode;static const char *s_text="踽踽独行";static size_t s_text_len=12;
 static bool s_toolbar,s_clear_confirm,s_landscape_notice_open,storage;
 static reader_selection_t s_dictionary_selection;static ui_reader_dictionary_t s_dictionary_view;
@@ -55,15 +62,33 @@ ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t 
 }
 size_t ui_reader_dictionary_next_page(const book_dictionary_result_t *r,size_t off){return r->status==BOOK_DICTIONARY_OK && off+1<fixture_pages ? off+1 : 0;}
 static app_redraw_t dictionary_dismiss(void);
+static void dictionary_query(const char *query, book_dictionary_kind_t kind);
+static void ui_note_editor_end(void){assert(!"unexpected editor");}
+static void mm_free(void *p){free(p);}
+static bool annotation_find(uint32_t id,book_annotation_view_t *v){(void)id;(void)v;return false;}
+uint32_t book_layout_mark_at(size_t p,int x,int y){(void)p;(void)x;(void)y;return 0;}
+static app_redraw_t note_editor_gesture(app_ctx_t *ctx,const ui_gesture_event_t *e){(void)ctx;(void)e;assert(!"unexpected editor");return APP_REDRAW_NONE;}
+static app_redraw_t annotation_action(app_ctx_t *ctx,const book_layout_glyph_t *g,size_t count,int x,int y){
+ (void)ctx;(void)g;(void)count;(void)y;
+ if(x!=260)return dictionary_dismiss();
+ assert(s_selection_chrome==READER_CHROME_ACTIONS);
+ char key[READER_DICTIONARY_QUERY_BYTES+1];
+ book_dictionary_kind_t kind=reader_selection_english_key(s_dictionary_selection.query,key)?BOOK_DICTIONARY_EN_ZH:BOOK_DICTIONARY_CHINESE;
+ dictionary_query(s_dictionary_selection.query,kind);
+ return APP_REDRAW_PAGE;
+}
 '''
 # 真实 app_ctx_t 的轻量宿主契约。/ Lightweight host contract for the actual page context.
-unit=unit.replace('#include "reader_session_test.h"','')
 for name in ('dictionary_cancel','dictionary_dismiss','dictionary_long_drag','dictionary_query','dictionary_update_next_page','dictionary_union','dictionary_handle','dictionary_gesture','dictionary_tick'):
     unit+=function(name,BOOK)+'\n'
 unit+=r'''
 static uint8_t fb[684*1216/2];static app_touch_t touch;
 static app_ctx_t ctx;
 static app_redraw_t event(ui_gesture_type_t type,int x,int y){ui_gesture_event_t e={.type=type,.x0=15,.y0=30,.x=x,.y=y};bool handled=false;return dictionary_gesture(&ctx,&e,&handled);}
+static app_redraw_t dictionary_lookup(app_ctx_t *ctx){
+ ui_gesture_event_t e={.type=UI_GESTURE_TAP,.x0=260,.y0=90};bool handled=false;
+ app_redraw_t redraw=dictionary_gesture(ctx,&e,&handled);assert(handled);return redraw;
+}
 int main(void){
  ctx.fb=fb;ctx.touch=&touch;ctx.now_ms=500;memset(fb,255,sizeof(fb));
  assert(dictionary_long_drag(&ctx));s_toolbar=true;assert(!dictionary_long_drag(&ctx));s_toolbar=false;
@@ -71,7 +96,9 @@ int main(void){
  unsigned before=queries;assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);
  assert(s_dictionary_selection.active&&s_dictionary_selection.dragging&&queries==before);
  ctx.now_ms=650;assert(event(UI_GESTURE_MOVE,115,30)==APP_REDRAW_AREA);assert(!strcmp(s_dictionary_selection.query,"踽踽独行")&&queries==before);
- assert(event(UI_GESTURE_RELEASE,115,30)==APP_REDRAW_PAGE&&queries==before+1&&s_dictionary_view.open);
+ assert(event(UI_GESTURE_RELEASE,115,30)==APP_REDRAW_PAGE&&queries==before&&!s_dictionary_view.open);
+ assert(s_selection_chrome==READER_CHROME_ACTIONS);
+ assert(dictionary_lookup(&ctx)==APP_REDRAW_PAGE&&queries==before+1&&s_dictionary_view.open);
  assert(event(UI_GESTURE_RELEASE,115,30)==APP_REDRAW_NONE&&queries==before+1);
  ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&!s_dictionary_view.loading);
  assert(event(UI_GESTURE_SWIPE_L,15,30)==APP_REDRAW_PAGE&&!s_dictionary_selection.active);
@@ -80,6 +107,7 @@ int main(void){
  assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);before=queries;
  assert(event(UI_GESTURE_CANCEL,15,30)==APP_REDRAW_AREA&&!s_dictionary_selection.active&&queries==before);
  assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE);
+ assert(dictionary_lookup(&ctx)==APP_REDRAW_PAGE);
  ++generation;ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&!s_dictionary_selection.active&&!pending);
  --generation;assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);storage=true;
  assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&!s_dictionary_selection.active);storage=false;
@@ -101,13 +129,15 @@ int main(void){
  s_dictionary_selection.dragging=false;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE);
  s_dictionary_presented=false;
  assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE);
+ assert(dictionary_lookup(&ctx)==APP_REDRAW_PAGE);
  s_dictionary_view.loading=false;s_dictionary_view.can_character=false;s_dictionary_view.top=0;
  before=queries;assert(event(UI_GESTURE_TAP,15,30)==APP_REDRAW_NONE&&queries==before);
  assert(dictionary_dismiss()==APP_REDRAW_PAGE&&!s_dictionary_selection.active);
  s_text="Book";s_text_len=4;
  for(unsigned i=0;i<4;++i)glyphs[i]=(book_layout_glyph_t){i,1,10+i*20,20,20,40};
  assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA&&!strcmp(s_dictionary_selection.query,"Book"));
- assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
+ assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE&&!s_dictionary_view.open);
+ assert(dictionary_lookup(&ctx)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
  fixture_pages=3;ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE);
  ui_gesture_event_t tap={.type=UI_GESTURE_TAP,.x0=50,.y0=s_dictionary_view.top+500};handled=false;
  assert(!s_dictionary_view.offset&&s_dictionary_view.next_offset==1);
@@ -125,8 +155,9 @@ int main(void){
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_NONE);
  assert(dictionary_dismiss()==APP_REDRAW_PAGE);
  assert(event(UI_GESTURE_LONG_PRESS,15,30)==APP_REDRAW_AREA);
- assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
- puts("PASS: actual reader orchestration, AREA drag, one query per release, cancel/no query, modal dismissal, stale layout and USB invalidation");
+ assert(event(UI_GESTURE_RELEASE,15,30)==APP_REDRAW_PAGE&&!s_dictionary_view.open);
+ assert(dictionary_lookup(&ctx)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
+ puts("PASS: actual reader orchestration, AREA drag, one explicit lookup after release, cancel/no query, modal dismissal, stale layout and USB invalidation");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:

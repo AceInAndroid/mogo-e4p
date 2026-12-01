@@ -160,7 +160,7 @@ def main():
             "ui": (["tools/transfer_ui_host_test.c", "main/ui/ui_text_edit.c", "main/ui/ui_text_input.c",
                     "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "components/book_search/book_search.c"],
                    ["tools/transfer_ui_stubs", "components/wifi_transfer/include",
-                    "components/book_search/include", "main", "main/ui", "main/services", "main/app"]),
+                    "components/book_search/include", "main", "main/ui", "main/services", "main/app", "main/book", "components/audio_hal/include"]),
         }
         for name, (sources, includes) in cases.items():
             binary = work / name

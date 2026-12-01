@@ -32,5 +32,6 @@ reader_open_result_t reader_open_run(const reader_open_t *open, const char *path
         open->close();
         return READER_OPEN_CONTENT_FAILED;
     }
+    if (open->read_seconds) *open->read_seconds = progress.read_seconds;
     return READER_OPEN_READY;
 }

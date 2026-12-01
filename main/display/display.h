@@ -58,6 +58,8 @@ void display_present_end(bool held);
 void display_request_full_refresh(void);
 /// 显示会话内查询：可选局部动效不可占用待处理的全刷、恢复或主页面切换。/ Within a display session, optional local motion must yield to full refresh, recovery and main transitions.
 bool display_local_feedback_ready(void);
+/// 比较目标与已提交帧，返回当前方向的变化范围。空矩形表示两帧相同。/ Compare the target with the committed frame in logical coordinates. An empty rectangle means they match.
+bool display_frame_diff_bounds(const EpdiyHighlevelState *hl, EpdRect *bounds);
 /// 启动：在供电守卫内建立白底并提交已绘好的开机画面。
 /// Boot: establish a white baseline under the power guard and present the prepared splash.
 enum EpdDrawError update_display_boot_frame(EpdiyHighlevelState* hl);

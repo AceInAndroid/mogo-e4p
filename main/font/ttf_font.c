@@ -2602,6 +2602,10 @@ static void observe_glyph(const ttf_glyph_observer_t *observer, size_t start, si
     observer->record(observer->context, &position);
 }
 
+static uint8_t glyph_background(const ttf_glyph_observer_t *observer, size_t start, size_t end, uint8_t bg) {
+    return observer && observer->background ? observer->background(observer->context, start, end, bg) : bg;
+}
+
 void ttf_draw_text(
     uint8_t* framebuffer, int x, int y, int size, const char* text,
     enum EpdFontFlags align, uint8_t fg, uint8_t bg
@@ -2613,7 +2617,7 @@ void ttf_draw_text_px_observed(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
     enum EpdFontFlags align, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer
 ) {
-    if (!font_ready || framebuffer == NULL || text == NULL) return;
+    if (!font_ready || (framebuffer == NULL && !observer) || text == NULL) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
     warm_runs(pixel_height, text);
@@ -2631,16 +2635,17 @@ void ttf_draw_text_px_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        const uint8_t cell_bg = framebuffer ? glyph_background(observer, source_start, (size_t)(cursor - text), bg) : bg;
         if (glyph == NULL) continue;
 
-        if (glyph->bitmap != NULL) {
+        if (framebuffer && glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {
                 int yy = y - glyph->top + gy;
                 for (int gx = 0; gx < glyph->width; gx++) {
                     uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                     if (alpha == 0) continue;
                     epd_draw_pixel(
-                        cursor_x + glyph->left + gx, yy, mix_ink(alpha, fg, bg) << 4, framebuffer
+                        cursor_x + glyph->left + gx, yy, mix_ink(alpha, fg, cell_bg) << 4, framebuffer
                     );
                 }
             }
@@ -2686,7 +2691,7 @@ void ttf_draw_text_px_spaced_observed(
         ttf_draw_text_px_observed(framebuffer, x, y, pixel_height, text, EPD_DRAW_ALIGN_LEFT, fg, bg, observer);
         return;
     }
-    if (!font_ready || framebuffer == NULL || text == NULL) return;
+    if (!font_ready || (framebuffer == NULL && !observer) || text == NULL) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
     warm_runs(pixel_height, text);
@@ -2697,15 +2702,16 @@ void ttf_draw_text_px_spaced_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        const uint8_t cell_bg = framebuffer ? glyph_background(observer, source_start, (size_t)(cursor - text), bg) : bg;
         if (glyph == NULL) continue;
-        if (glyph->bitmap != NULL) {
+        if (framebuffer && glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {
                 int yy = y - glyph->top + gy;
                 for (int gx = 0; gx < glyph->width; gx++) {
                     uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                     if (alpha == 0) continue;
                     epd_draw_pixel(cursor_x + glyph->left + gx, yy,
-                                   mix_ink(alpha, fg, bg) << 4, framebuffer);
+                                   mix_ink(alpha, fg, cell_bg) << 4, framebuffer);
                 }
             }
         }
@@ -2897,7 +2903,7 @@ int ttf_draw_text_px_vertical_observed(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
     int tracking_px, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer
 ) {
-    if (!font_ready || framebuffer == NULL || text == NULL) return 0;
+    if (!font_ready || (framebuffer == NULL && !observer) || text == NULL) return 0;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
     warm_runs(pixel_height, text);
@@ -2955,9 +2961,10 @@ int ttf_draw_text_px_vertical_observed(
             }
             run_dx = (cell_px - (ink_right - ink_left)) / 2 - ink_left;
         } else if (!centered) in_centered_run = false;
-        if (cp != ' ' && cp != '\t') {
+        const uint8_t cell_bg = framebuffer ? glyph_background(observer, source_start, (size_t)(cursor - text), bg) : bg;
+        if (framebuffer && cp != ' ' && cp != '\t') {
             if (rotate) {
-                blit_rotated(framebuffer, x, y, cell, pixel_height, baseline, glyph, fg, bg);
+                blit_rotated(framebuffer, x, y, cell, pixel_height, baseline, glyph, fg, cell_bg);
             } else {
                 // 全角句读抬到字格右上角；半角字形（数字、西文标点）按整串在字身框里水平居中，
                 // 否则整串会贴着左边，看起来和汉字错开半格。
@@ -2967,7 +2974,7 @@ int ttf_draw_text_px_vertical_observed(
                 int dx = 0, dy = 0;
                 if (vertical_corner_cp(cp)) { dx = cell_px / 2; dy = -cell_px / 2; }
                 else if (centered) dx = run_dx;
-                blit_upright(framebuffer, x + dx, y + cell + baseline + dy, glyph, fg, bg);
+                blit_upright(framebuffer, x + dx, y + cell + baseline + dy, glyph, fg, cell_bg);
             }
         }
         observe_glyph(observer, source_start, (size_t)(cursor - text), cp, x, y + cell,
@@ -3003,7 +3010,7 @@ void ttf_draw_text_px_fitted_observed(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
     int tracking_px, int target_width, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer
 ) {
-    if (!font_ready || !framebuffer || !text || !*text) return;
+    if (!font_ready || (!framebuffer && !observer) || !text || !*text) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
     warm_runs(pixel_height, text);
@@ -3035,13 +3042,14 @@ void ttf_draw_text_px_fitted_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-        if (glyph && glyph->bitmap) {
+        const uint8_t cell_bg = framebuffer ? glyph_background(observer, source_start, (size_t)(cursor - text), bg) : bg;
+        if (framebuffer && glyph && glyph->bitmap) {
             for (int gy = 0; gy < glyph->height; ++gy) {
                 int yy = y - glyph->top + gy;
                 for (int gx = 0; gx < glyph->width; ++gx) {
                     uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                     if (alpha) epd_draw_pixel(cursor_x + glyph->left + gx, yy,
-                                              mix_ink(alpha, fg, bg) << 4, framebuffer);
+                                              mix_ink(alpha, fg, cell_bg) << 4, framebuffer);
                 }
             }
         }

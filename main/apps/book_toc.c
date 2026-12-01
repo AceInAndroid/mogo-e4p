@@ -269,3 +269,24 @@ void book_toc_render_jump(uint8_t *fb, book_toc_jump_mode_t mode,
     ui_fill_round_rect(fb, (EpdRect){354, 850, 255, 57}, 20, 0x40);
     ui_text_box(fb, (EpdRect){362, 858, 239, 41}, 26, "跳转", EPD_DRAW_ALIGN_CENTER, true);
 }
+
+static EpdRect toc_tab_rect(int index) {
+    return (EpdRect){36 + 204 * index, 155, 204, 62};
+}
+
+int book_toc_tab_at(int x, int y) {
+    for (int index = 0; index < 3; ++index)
+        if (ui_rect_hit(toc_tab_rect(index), x, y)) return index;
+    return -1;
+}
+
+void book_toc_draw_tabs(uint8_t *fb, book_toc_tab_t tab) {
+    const char *labels[] = {"目录", "笔记", "书签"};
+    ui_fill_rect_fast((EpdRect){36, 151, 612, 76}, UI_GRAY_WHITE, fb);
+    for (int index = 0; index < 3; ++index) {
+        EpdRect rect = toc_tab_rect(index);
+        ui_text_box(fb, rect, 26, labels[index], EPD_DRAW_ALIGN_CENTER, false);
+        if ((int)tab == index)
+            ui_fill_rect_fast((EpdRect){rect.x + 16, rect.y + rect.height - 4, rect.width - 32, 4}, UI_GRAY_BLACK, fb);
+    }
+}

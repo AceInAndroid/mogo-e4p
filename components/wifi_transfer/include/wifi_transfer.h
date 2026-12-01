@@ -61,14 +61,20 @@ typedef struct {
     esp_err_t (*title_set_cb)(const char *path, const char *title); ///< 保存显示书名覆盖 / Save title override
     esp_err_t (*file_changed_cb)(const char *path); ///< 文件提交或删除后清除进度；失败不回滚文件 / Clear progress after commit or deletion; failure never rolls back the file
     void (*file_deleted_cb)(const char *path); ///< 网页文件管理删除后的元数据清理 / Metadata cleanup after web file deletion
-    bool (*file_moved_cb)(const char *old_path, const char *new_path, uint32_t size); ///< 网页重命名后的进度与字体路径迁移 / Migrate progress and font selection after rename
+    esp_err_t (*file_rename_cb)(const char *old_path, const char *new_path); ///< 含阅读侧车的同卷移动 / Same-volume move with reading metadata
+    bool (*file_moved_cb)(const char *old_path, const char *new_path, uint32_t size); ///< 网页改名后的设置路径迁移 / Rebase setting paths after a web rename
     void (*directory_deleted_cb)(const char *path); ///< 删除目录后清理目录设置 / Clear directory settings after deletion
     void (*directory_moved_cb)(const char *old_path, const char *new_path); ///< 重命名目录后更新目录设置 / Update directory settings after rename
     bool (*signature_get_cb)(char *out, size_t cap); ///< 复制当前签名，不依赖页面 / Copy current signature without page dependencies
     esp_err_t (*signature_set_cb)(const char *text); ///< 持久保存签名，空串清除 / Persist a signature; empty clears it
+    esp_err_t (*tts_config_cb)(const char *body, size_t length); ///< 仅写入配置 / Write-only narration configuration
+    esp_err_t (*ai_config_cb)(const char *body, size_t length);  ///< 仅写入 AI 助手配置 / Write-only AI assistant configuration
     bool (*wallpaper_set_cb)(const char *path); ///< 图片上传完成后设为锁屏壁纸 / Select an uploaded image as lock wallpaper
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *out); ///< 查询系统日志状态与文件大小 / Query system-log status and file sizes
     bool (*syslog_flush_cb)(uint32_t timeout_ms); ///< 下载前排空系统日志内存缓冲 / Flush in-memory system-log buffers before download
+    esp_err_t (*sync_info_cb)(char *json_out, size_t cap); ///< 伴侣 App 查询设备同步状态 JSON / Companion sync info JSON callback
+    esp_err_t (*sync_push_cb)(const char *envelope_json, size_t envelope_len,
+                              const char *staged_path, char *resp_json, size_t resp_cap); ///< 伴侣 App 推送资源应用回调 / Companion push apply callback
 } wifi_transfer_cfg_t;
 
 typedef struct {

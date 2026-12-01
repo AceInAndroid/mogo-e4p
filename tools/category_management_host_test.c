@@ -65,8 +65,8 @@ static void path(char out[288],const char *a,const char *b){assert(snprintf(out,
 static void file(const char *p){FILE *f=fopen(p,"wb");assert(f);assert(fwrite("book",1,4,f)==4);assert(!fclose(f));}
 static bool exists(const char *p){struct stat st;return stat(p,&st)==0;}
 static void key_for(char prefix,const char *p,char key[11]){uint32_t h=UINT32_C(2166136261);while(*p)h=(h^(unsigned char)*p++)*UINT32_C(16777619);snprintf(key,11,"%c_%08lx",prefix,(unsigned long)h);}
-static void seed(const char *p) {
-    book_progress_t value={.file_size=4,.chapter=3,.byte_off=99,.px=30,.pct=67};
+static void seed_with_duration(const char *p, uint32_t read_seconds) {
+    book_progress_t value={.file_size=4,.chapter=3,.byte_off=99,.px=30,.pct=67,.read_seconds=read_seconds};
     assert(book_progress_save(p,&value)==ESP_OK);assert(book_progress_set_last_path(p)==ESP_OK);
     assert(book_title_set(p,"保留书名")==ESP_OK);
     nvs_handle_t h;char key[11];reader_bookmarks_t marks={.magic=0x52504d32,.file_size=4,.count=2};
@@ -75,9 +75,11 @@ static void seed(const char *p) {
     assert(!nvs_open("rp_favs",1,&h));key_for('f',p,key);assert(!nvs_set_u8(h,key,1));assert(!nvs_commit(h));
     assert(!nvs_open("rp_shelf",1,&h));key_for('h',p,key);assert(!nvs_set_str(h,key,p));assert(!nvs_commit(h));
 }
-static void verify(const char *old,const char *next) {
+static void seed(const char *p) { seed_with_duration(p, 0); }
+
+static void verify_with_duration(const char *old,const char *next,uint32_t read_seconds) {
     book_progress_t progress;assert(!book_progress_load(old,4,&progress));assert(book_progress_load(next,4,&progress));
-    assert(progress.last_open_s==1&&progress.chapter==3&&progress.byte_off==99&&progress.pct==67);
+    assert(progress.last_open_s==1&&progress.chapter==3&&progress.byte_off==99&&progress.pct==67&&progress.read_seconds==read_seconds);
     char last[288],title[128];assert(book_progress_last_path(last,sizeof(last))&&!strcmp(last,next));
     assert(book_title_get(next,title,sizeof(title))&&!strcmp(title,"保留书名"));assert(!book_title_get(old,title,sizeof(title)));
     nvs_handle_t h;char key[11];size_t n;reader_bookmarks_t marks;
@@ -87,9 +89,38 @@ static void verify(const char *old,const char *next) {
     assert(!nvs_open("rp_favs",0,&h));uint8_t v=0;key_for('f',next,key);assert(!nvs_get_u8(h,key,&v)&&v==1);key_for('f',old,key);assert(nvs_get_u8(h,key,&v)==ESP_ERR_NVS_NOT_FOUND);
     assert(!nvs_open("rp_shelf",0,&h));key_for('h',next,key);n=sizeof(last);assert(!nvs_get_str(h,key,last,&n)&&!strcmp(last,next));
 }
+static void verify(const char *old,const char *next) { verify_with_duration(old, next, 0); }
+
 static int extra_fail,extra_count;
 static esp_err_t extra(const char *a,const char *b,uint32_t n){assert(strcmp(a,b)&&n==4);++extra_count;if(extra_fail){extra_fail=0;return ESP_FAIL;}return ESP_OK;}
 static void remove_tree(const char *p){DIR *d=opendir(p);if(!d){assert(!unlink(p));return;}struct dirent *e;while((e=readdir(d))){if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;char sub[288];path(sub,p,e->d_name);remove_tree(sub);}closedir(d);assert(!rmdir(p));}
+static void check_user_move(void) {
+    char root[]="/tmp/mogo-user-move-XXXXXX";
+    assert(mkdtemp(root));
+    char source[288], target[288], old[288], next[288], image[288];
+    path(source,root,"photos"); path(target,root,"mixed-folder");
+    assert(!mkdir(source,0700));
+    path(old,source,"sample.mobi"); path(next,target,"sample.mobi");
+    path(image,source,"image.png"); file(image); file(old);
+    const uint32_t read_seconds = UINT32_C(0x10203040);
+    memset(disk,0,sizeof(disk)); seed_with_duration(old, read_seconds);
+    extra_fail=1;
+    assert(book_move_path(root,source,target,extra)==ESP_FAIL);
+    assert(!exists(source)&&exists(target)&&book_move_pending(root)&&!book_category_pending(root));
+    memset(ram,0,sizeof(ram));
+    assert(book_move_recover(root,extra)==ESP_OK && !book_move_pending(root));
+    assert(book_move_recover(root,extra)==ESP_OK);
+    verify_with_duration(old,next,read_seconds);
+    path(image,target,"image.png"); assert(exists(image));
+    assert(book_move_path(root,target,root,extra)==ESP_ERR_INVALID_ARG);
+    char renamed[288];
+    path(renamed,target,"sample.original");
+    assert(!book_move_path(root,next,renamed,extra));
+    verify_with_duration(next,renamed,read_seconds);
+    assert(!book_move_path(root,renamed,next,extra));
+    verify_with_duration(renamed,next,read_seconds);
+    remove_tree(root);
+}
 static void failure_matrix(void) {
     unsigned injected=0;
     for(int failure=1;failure<=28;++failure) {
@@ -152,6 +183,7 @@ int main(void) {
     for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);++i)assert(!book_category_name_valid(invalid[i]));
     char long_name[82];memset(long_name,'a',81);long_name[81]=0;assert(!book_category_name_valid(long_name));
     failure_matrix();
+    check_user_move();
     char root[]="/tmp/mogo-category-XXXXXX";assert(mkdtemp(root));char a[288],b[288],old[288],next[288];
     memset(disk,0,sizeof(disk));assert(!book_category_create(root,"文学",a));assert(exists(a));assert(book_category_create(root,"文学",b)==ESP_ERR_INVALID_STATE);
     assert(!book_category_rename(root,a,"文学",extra)&&!book_category_pending(root));
@@ -200,4 +232,15 @@ int main(void) {
     path(temp,root,".mogo-category-op");file(temp);assert(book_category_recover(root,extra)==ESP_ERR_INVALID_STATE);
     assert(book_category_create(root,"禁止写入",flat)==ESP_ERR_INVALID_STATE);assert(exists(next));
     remove_tree(root);assert(!chdir("/"));remove_tree(work);puts("category management: PASS (18 write/commit/erase failures, recovery, metadata, collisions, nested rename, non-destructive removal)");
+}
+
+// 此夹具隔离路径事务的进度和日志，标注侧车另由 annotations 验证。
+// This fixture isolates progress and journaling; the annotations suite tests the real sidecars.
+esp_err_t book_annotation_store_prepare_move(const char *old_path, const char *new_path) {
+    assert(old_path && new_path);
+    return ESP_OK;
+}
+esp_err_t book_annotation_store_relocate(const char *old_path, const char *new_path) {
+    assert(old_path && new_path);
+    return ESP_OK;
 }

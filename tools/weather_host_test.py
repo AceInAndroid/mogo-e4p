@@ -116,8 +116,13 @@ for name, path, following in (
 quick = function("quick_toggle_network", ROOT / "main/app/app_quick_layer.c")
 assert "network_service_set_enabled" in quick and "app_weather_cancel_join" not in quick
 loop = (ROOT / "main/app/app_loop.c").read_text()
-assert "pico_ota_auto_poll(!app_weather_busy()" in loop
-assert "app_time_service_poll(!app_weather_busy()" in loop
+idle_gate = loop.split("const bool network_idle =", 1)[1].split(";", 1)[0]
+assert "!app_weather_busy()" in idle_gate
+assert "!touch.touched" in idle_gate
+assert "ctx.now_ms - last_input_ms >= 10000" in idle_gate
+assert "ctx.now_ms - last_playback_ms >= 10000" in idle_gate
+assert "pico_ota_auto_poll(network_idle &&" in loop
+assert "app_time_service_poll(network_idle &&" in loop
 for page in ("main/apps/app_dashboard.c", "main/apps/app_components.c"):
     assert ".on_before_lock=" in (ROOT / page).read_text()
 print("PASS: weather scheduling and handoff entries for quick WiFi, lock, shutdown and both pages")

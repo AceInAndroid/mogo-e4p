@@ -17,14 +17,20 @@ unit = r'''
 #include <stdint.h>
 #include <stdio.h>
 #define READER_WIDTH 684
+#define READER_HEIGHT 1216
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int64_t now_ms;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE} app_redraw_t;
-enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_FONT_SETTINGS};
+typedef int app_reader_tap_mode_t;
+enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_AUTO_TURN,READER_PANEL_FONT_SETTINGS};
+enum {APP_READER_KEY_TOOLS = 2};
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
-static bool s_clear_confirm,s_scan_pending;
-static int panel_calls,turn_calls,last_turn;
+static bool s_clear_confirm,s_scan_pending,s_auto_turn_active;
+static unsigned s_auto_turn_interval_s=15;
+static int64_t s_last_turn_ms,s_auto_turn_next_ms;
+static int panel_calls,turn_calls,last_turn,tools_calls;
 static bool image_slots,vertical_turn,rtl_book;
+static void invalidate_prep(void){}
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){(void)ctx;(void)x;(void)y;++panel_calls;return APP_REDRAW_PAGE;}
 static app_redraw_t turn_page(app_ctx_t *ctx,int dir){(void)ctx;++turn_calls;last_turn=dir;return APP_REDRAW_PAGE;}
 static EpdRect reader_grid_tap_area(void){return (EpdRect){0,140,684,944};}
@@ -41,9 +47,9 @@ static EpdRect ui_rect_union(EpdRect a,EpdRect b){
 }
 #define APP_READER_TAP_GRID 2
 static int app_settings_reader_tap_mode(void){return vertical_turn?1:0;}
+static uint8_t app_settings_reader_center_zone(void){return 1;}
 static int app_settings_reader_tap_action(unsigned cell){(void)cell;return 0;}
-static app_redraw_t reader_key_action(app_ctx_t *ctx,int action){(void)ctx;(void)action;assert(0);return APP_REDRAW_NONE;}
-static bool app_settings_reader_vertical_turn(void){return vertical_turn;}
+static app_redraw_t reader_key_action(app_ctx_t *ctx,int action){(void)ctx;if(action==APP_READER_KEY_TOOLS){++tools_calls;return APP_REDRAW_PAGE;}assert(0);return APP_REDRAW_NONE;}
 static bool app_settings_book_vertical(void){return rtl_book;}
 '''
 unit += re.search(r'^#define s_toolbar .*', source, re.M)[0] + '\n'
@@ -60,16 +66,18 @@ unit += '    return APP_REDRAW_NONE;\n}\n'
 
 unit += r'''
 static void reset(void){
- s_view=READING;s_reader_panel=READER_PANEL_NONE;s_clear_confirm=s_scan_pending=false;
- s_page=0;image_slots=vertical_turn=rtl_book=false;panel_calls=turn_calls=last_turn=0;
+ s_view=READING;s_reader_panel=READER_PANEL_NONE;s_clear_confirm=s_scan_pending=s_auto_turn_active=false;
+ s_reader_session.position.page=0;image_slots=vertical_turn=rtl_book=false;panel_calls=turn_calls=last_turn=tools_calls=0;s_last_turn_ms=0;
 }
 int main(void){
  app_ctx_t ctx={0};
  reset();assert(reading_tap(&ctx,100,600)==APP_REDRAW_PAGE&&turn_calls==1&&last_turn==-1&&panel_calls==0);
  reset();assert(reading_tap(&ctx,500,600)==APP_REDRAW_PAGE&&turn_calls==1&&last_turn==1&&panel_calls==0);
+ reset();assert(reading_tap(&ctx,342,600)==APP_REDRAW_PAGE&&tools_calls==1&&turn_calls==0&&panel_calls==0);
  reset();vertical_turn=true;
  assert(reading_tap(&ctx,342,300)==APP_REDRAW_PAGE&&last_turn==-1&&turn_calls==1);
- reset();assert(reading_tap(&ctx,342,900)==APP_REDRAW_PAGE&&last_turn==1&&turn_calls==1);
+ reset();vertical_turn=true;
+ assert(reading_tap(&ctx,342,900)==APP_REDRAW_PAGE&&last_turn==1&&turn_calls==1);
  reset();s_reader_panel=READER_PANEL_TOOLS;
  assert(reading_tap(&ctx,100,600)==APP_REDRAW_PAGE&&panel_calls==1&&turn_calls==0);
  assert(reading_tap(&ctx,500,600)==APP_REDRAW_PAGE&&panel_calls==2&&turn_calls==0);
@@ -99,7 +107,7 @@ unit = position_state(page=0) + unit
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     path = Path(folder)
     (path / 'test.c').write_text(unit)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                     '-fsanitize=address,undefined', str(path / 'test.c'),
                     '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)

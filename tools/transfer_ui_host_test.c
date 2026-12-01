@@ -8,6 +8,10 @@
 #include "transfer_ui_test_env.h"
 #define TRANSFER_UI_RECORD_REFRESH
 #include "../main/apps/app_transfer.c"
+esp_err_t tts_config_save_json(const char *body, size_t length){(void)body;(void)length;return ESP_OK;}
+bool tts_service_stop_sync(unsigned timeout){return timeout==500;}
+esp_err_t book_annotation_store_forget(const char *path){(void)path;return ESP_OK;}
+esp_err_t book_annotation_store_relocate(const char *a,const char *b){(void)a;(void)b;return ESP_OK;}
 const char *ui_locale_tag(void){return "zh-CN";}
 #include <assert.h>
 #include "../components/wifi_transfer/transfer_signature.h"
@@ -1217,16 +1221,19 @@ int main(void) {
     wifi_recovery_regression(&ctx);
     multi_network_regression(&ctx);
     transfer_entry_regression(&ctx);
-    // 传书改名需要如实返回进度迁移失败；非书籍不调用进度存储。
-    // A transfer rename must surface a progress move failure; non-books bypass progress storage.
-    test_progress_move_error = ESP_ERR_INVALID_STATE;
-    unsigned moves = test_progress_moves;
-    assert(!transfer_file_moved("/sdcard/books/a.txt", "/sdcard/books/b.txt", 42));
-    assert(test_progress_moves == moves + 1);
+    // 先重放，再提交改名。已提交后的设置通知不重复迁移阅读状态。
+    // Replay before renaming. Post-commit settings notification does not move reading data twice.
+    unsigned moves = test_book_moves, recovers = test_book_recovers;
+    test_book_recover_error = ESP_FAIL;
+    assert(transfer_file_rename("/sdcard/books/a.txt", "/sdcard/books/b.txt") == ESP_FAIL);
+    assert(test_book_recovers == recovers + 1 && test_book_moves == moves);
+    test_book_recover_error = ESP_OK;
+    test_book_move_error = ESP_ERR_INVALID_STATE;
+    assert(transfer_file_rename("/sdcard/books/a.txt", "/sdcard/books/b.txt") == ESP_ERR_INVALID_STATE);
+    assert(test_book_recovers == recovers + 2 && test_book_moves == moves + 1);
+    test_book_move_error = ESP_OK;
+    assert(transfer_file_rename("/sdcard/pictures/a.png", "/sdcard/pictures/b.png") == ESP_OK);
     assert(transfer_file_moved("/sdcard/pictures/a.png", "/sdcard/pictures/b.png", 42));
-    assert(test_progress_moves == moves + 1);
-    test_progress_move_error = ESP_OK;
-    assert(transfer_file_moved("/sdcard/books/a.txt", "/sdcard/books/b.txt", 42));
-    assert(test_progress_moves == moves + 2);
+    assert(test_book_recovers == recovers + 3 && test_book_moves == moves + 2);
     puts("transfer_ui_host_test: PASS");
 }

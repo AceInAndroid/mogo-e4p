@@ -14,6 +14,19 @@
 #include <stdint.h>
 #include "epdiy.h"
 #include "html_text.h"
+#include "book_annotation_format.h"
+
+typedef struct {
+    uint32_t byte_start, byte_end, id;
+    uint8_t style;
+    bool has_note;
+} book_layout_mark_t;
+
+/// 借用当前章节按起点排序的标注，调用方先交还预绘。/ Borrow sorted current-chapter marks after handing prefetch back.
+void book_layout_set_tts_mark(size_t start, size_t end);
+void book_layout_set_marks(const book_layout_mark_t *marks, size_t count);
+/// 取得当前显示页触点上的持久标注 ID，未命中返回 0。/ Return a persistent mark ID at a displayed glyph, or zero.
+uint32_t book_layout_mark_at(size_t page, int x, int y);
 
 /// 重排借用文本；空文一页，失败清空布局，超过 4096 页返回 false。/ Borrow and paginate; empty text has one page, failure clears layout, over 4096 pages fails.
 bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px);

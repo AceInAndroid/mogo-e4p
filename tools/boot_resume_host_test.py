@@ -33,7 +33,7 @@ def main():
                     "main/display", "main/lock", "main/ota", "main/power", "main/services",
                     "main/settings", "main/time", "components/ble_page_turner/include",
                     "components/board_support/include", "main/app", "main/ui", "main/book",
-                    "tools/ui_gesture_stubs"]
+                    "tools/ui_gesture_stubs", "components/audio_hal/include"]
         power = out / "power.c"
         commands = [
             [sys.executable, "tools/power_dialog_host_test.py", "--input-c", str(power)],

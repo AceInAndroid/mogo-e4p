@@ -115,7 +115,7 @@ layout += r'''
 #define READER_FOOTER_PROGRESS_SPACE 19
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 enum {READING,SHELF,TOC};
-enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS};
+enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_TTS,READER_PANEL_AUTO_TURN,READER_PANEL_AI,READER_PANEL_PROGRESS,READER_PANEL_SETTINGS};
 typedef struct {int unused;} book_shake_gate_t;
 typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE} app_redraw_t;
@@ -174,6 +174,13 @@ static void prepare_inline_image(void){++prepared;}
 static void save_progress(void){++saves;}
 static void refresh_chapter_lead(void){bool fail=build_attempt<2&&(fail_mask&(1u<<build_attempt));++build_attempt;book_layout_set_chapter_lead(0,fail?10000:0);}
 static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++rendered;}
+static void reader_tts_stop(bool remember){assert(!remember);}
+static void mm_free(void *pointer){free(pointer);}
+static void *s_annotation_marks, *s_center_bookmarks;
+static int s_annotations, s_book_center_tab;
+static size_t s_center_delete;
+#define BOOK_TOC_CHAPTERS 0
+static void book_annotation_store_close(int *store){assert(store==&s_annotations);}
 static void dictionary_cancel(void){}
 static int book_excerpt_flush(const char *path){(void)path;return 0;}
 static void book_excerpt_reset(void){}

@@ -67,6 +67,10 @@ static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,enum Epd
 }
 '''
     code += host.function('ui_text_value_box', KIT) + '\n'
+    code += '#include "ui_reader_chrome.h"\n'
+    code += "static bool ui_rect_hit(EpdRect r, int x, int y);\n"
+    chrome = ROOT / 'main/ui/ui_reader_chrome.c'
+    code += re.sub(r'^#include[^\n]*\n', '', chrome.read_text(), flags=re.M) + '\n'
     code += r'''
 static void copy_text(char *out,size_t cap,const char *text){snprintf(out,cap,"%s",text);}
 static int s_px=36,s_reader_slider=-1;
@@ -159,7 +163,21 @@ static bool app_settings_reader_volume_reverse(void){return false;}
                  'draw_title_style_picker', 'draw_note_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
-    code += host.function('draw_reader_panel', BOOK) + '\n'
+    code += r'''static bool s_tts_scan_pending;
+static size_t s_tts_device_count, s_tts_pair_page;
+static int s_tts_error;
+static struct {char name[64], address[13];} s_tts_devices[16];
+static void ui_draw_button(uint8_t *fb,EpdRect rect,const char *label,bool on){
+    (void)on;
+    ui_draw_control_frame(fb,rect,10,UI_GRAY_LIGHT);
+    ui_text_box(fb,rect,24,label,EPD_DRAW_ALIGN_CENTER,false);
+}
+static void draw_reader_tts_panel(uint8_t *fb){(void)fb;}
+static void draw_reader_progress_panel(uint8_t *fb){(void)fb;}
+'''
+    code += re.search(r'^enum \{ READER_TTS_PAIR_ROWS .*', text, re.M).group() + '\n'
+    for name in ('reader_tts_pair_pager', 'reader_tts_pair_pages', 'draw_reader_panel'):
+        code += host.function(name, BOOK) + '\n'
     actions = host.function('reader_panel_action', BOOK)
     first = actions.index('    if (s_reader_panel == READER_PANEL_RULE_SETTINGS) {')
     last = actions.index('    if (s_reader_panel == READER_PANEL_FONT_PICKER)', first)
@@ -240,7 +258,14 @@ int main(int argc,char **argv){
   s_reader_panel=frame==0?READER_PANEL_TOOLS:frame==1?READER_PANEL_FONT_SETTINGS:frame==5?READER_PANEL_MORE:READER_PANEL_REFRESH_SETTINGS;
   s_reader_settings_group=frame-2;
   draw_reader_panel(fb);
+  if (frame == 0) ui_reader_chrome_draw(fb, READER_CHROME_TOP, 684, 1216, (EpdRect){0}, "阅读笔记", "", true);
   char path[1024];snprintf(path,sizeof(path),"%s/%s-%u.raw",argv[1],names[frame],font_scale);save(path,fb);
+ }
+ font_scale=100;
+ for (int kind=READER_CHROME_ACTIONS; kind<=READER_CHROME_NOTE; ++kind) {
+  background(fb);
+  ui_reader_chrome_draw(fb,kind,684,1216,(EpdRect){115,385,140,38},"一页一页，慢慢读。","从文字中看见更多。",true);
+  char path[1024];snprintf(path,sizeof(path),"%s/annotation-%d.raw",argv[1],kind);save(path,fb);
  }
  for(font_scale=100;font_scale<=200;font_scale+=50)for(s_key_tab=0;s_key_tab<4;++s_key_tab){
   s_reader_panel=READER_PANEL_KEY_SETTINGS;background(fb);draw_reader_panel(fb);
@@ -334,7 +359,7 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
         raw.unlink()
     face='/System/Library/Fonts/Supplemental/Arial Unicode.ttf'
     if Path(face).exists():
-        panels=[('toolbar','底部工具栏'),('typography','字体与排版'),('settings-page','设置 · 页面'),('settings-input','设置 · 操作')]
+        panels=[('toolbar','顶底工具栏'),('typography','字体与排版'),('settings-page','设置 · 页面'),('settings-input','设置 · 操作')]
         canvas=Image.new('RGB',(4*342+5*24,716),'#ededeb');draw=ImageDraw.Draw(canvas)
         font=ImageFont.truetype(face,20)
         for index,(name,label) in enumerate(panels):

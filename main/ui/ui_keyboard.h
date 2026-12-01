@@ -12,6 +12,10 @@ void ui_keyboard_begin(ui_text_edit_t *edit, bool ascii_only);
 void ui_keyboard_end(void);
 /// 固定 636×510 键盘，纯绘制，使用系统字体。/ Paint a fixed 636x510 keyboard using system typography only.
 void ui_keyboard_draw(uint8_t *fb, int top);
+/// 包含键盘白底的绘制范围。/ Painted bounds including the keyboard background.
+static inline EpdRect ui_keyboard_paint_bounds(int top) {
+    return (EpdRect){16, top - 12, 652, 534};
+}
 /// 键盘独占的候选翻页区域。/ Candidate paging belongs to the visible keyboard footprint.
 static inline bool ui_keyboard_contains(int x, int y, int top) {
     return x >= 24 && x < 660 && y >= top && y < top + 510;
@@ -40,9 +44,11 @@ bool ui_keyboard_page(int direction);
 typedef struct {
     EpdRect area;       ///< 实际重绘区域，宽为零表示无变化 / Actual painted bounds; zero width means unchanged
     bool layout;        ///< 布局切换用局部灰阶，其余为快速输入反馈 / Local grayscale for layout switches, fast input otherwise
-    bool field;         ///< 已重绘输入值或光标 / Input value or caret was repainted
+    bool field;         ///< 输入值或光标需要绘制 / Input value or caret changed
     bool settle;        ///< 仅词栏的全像素 GL16，不使用差分或整屏刷新 / Full-pixel GL16 for the word strip only, never a differential or whole-screen refresh
 } ui_keyboard_update_t;
+/// 自定义输入区的页面使用此入口绘制键盘并读取 field 变化。/ Paint keys and report field changes for custom editors.
+ui_keyboard_update_t ui_keyboard_update_keys(uint8_t *fb, int top);
 /// 只重绘变化的输入框、拼音、候选或键盘；仅从事件回调调用。
 /// Paint changed field, composition, candidates or keyboard only; call from event handlers only.
 ui_keyboard_update_t ui_keyboard_update(uint8_t *fb, int top, EpdRect field, int px,

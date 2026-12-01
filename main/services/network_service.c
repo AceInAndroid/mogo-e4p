@@ -153,6 +153,10 @@ static bool select_bearer_netif(network_bearer_t bearer) {
     return netif && esp_netif_set_default_netif((esp_netif_t *)netif) == ESP_OK;
 }
 
+static bool is_background_use(network_use_t use) {
+    return use == NETWORK_USE_WEATHER_BACKGROUND || use == NETWORK_USE_CLOUD_SYNC_BACKGROUND;
+}
+
 static esp_err_t acquire_bearer(network_bearer_t bearer, network_use_t use, network_lease_t *lease) {
     if (!lease) return ESP_ERR_INVALID_ARG;
     *lease = (network_lease_t){0};
@@ -166,7 +170,7 @@ static esp_err_t acquire_bearer(network_bearer_t bearer, network_use_t use, netw
     network_status_t status;
     network_service_get_status(&status);
     esp_err_t error = ESP_ERR_NOT_FOUND;
-    if (use == NETWORK_USE_WEATHER_BACKGROUND) {
+    if (is_background_use(use)) {
         // 静默刷新只借用当前路由的就绪承载，不启动或切换无线。/ Quiet refresh only borrows the selected ready bearer; never start or switch radios.
         wifi_transfer_status_t wifi = {0};
         wifi_transfer_get_status(&wifi);
@@ -714,7 +718,7 @@ network_auto_priority_t network_service_auto_priority(void) { return s_priority;
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease) {
     if (!lease) return ESP_ERR_INVALID_ARG;
     *lease = (network_lease_t){0};
-    if (use == NETWORK_USE_WEATHER_BACKGROUND) return acquire_bearer(NETWORK_BEARER_NONE, use, lease);
+    if (is_background_use(use)) return acquire_bearer(NETWORK_BEARER_NONE, use, lease);
     network_status_t status;
     network_service_get_status(&status);
     network_bearer_t first = resolve_ready_bearer(&status);
@@ -760,7 +764,7 @@ bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms) {
 bool network_service_wait_ready_cancelable(network_lease_t *lease, uint32_t timeout_ms,
                                            bool (*cancelled)(void)) {
     if (!lease || !lease->active) return false;
-    if (lease->use == NETWORK_USE_WEATHER_BACKGROUND) {
+    if (is_background_use(lease->use)) {
         network_status_t status;
         network_service_get_status(&status);
         return (!cancelled || !cancelled()) && status.active_bearer == lease->bearer &&

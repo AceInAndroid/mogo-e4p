@@ -975,6 +975,40 @@ bool display_local_feedback_ready(void) {
     return !display_needs_full() && !s_main_fault && !s_main_armed;
 }
 
+bool display_frame_diff_bounds(const EpdiyHighlevelState *hl, EpdRect *bounds) {
+    const int width = epd_width(), height = epd_height();
+    if (!hl || !hl->front_fb || !hl->back_fb || !bounds || width <= 0 || (width & 1) || height <= 0)
+        return false;
+    int left = width, right = 0, top = height, bottom = 0;
+    const size_t stride = (size_t)width / 2;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t *front = hl->front_fb + (size_t)y * stride;
+        const uint8_t *back = hl->back_fb + (size_t)y * stride;
+        if (!memcmp(front, back, stride)) continue;
+        if (y < top) top = y;
+        bottom = y + 1;
+        // 字节两端分别收紧，不能把相邻未变化像素算入。/ Trim each outer nibble independently.
+        int start = 0, end = width / 2 - 1;
+        while (front[start] == back[start]) ++start;
+        while (front[end] == back[end]) --end;
+        const int x0 = start * 2 + (((front[start] ^ back[start]) & 0x0f) == 0);
+        const int x1 = end * 2 + 2 - (((front[end] ^ back[end]) & 0xf0) == 0);
+        if (x0 < left) left = x0;
+        if (x1 > right) right = x1;
+    }
+    *bounds = (EpdRect){0};
+    if (left >= right) return true;
+    const int w = right - left, h = bottom - top;
+    switch (epd_get_rotation()) {
+        case EPD_ROT_LANDSCAPE: *bounds = (EpdRect){left, top, w, h}; break;
+        case EPD_ROT_INVERTED_LANDSCAPE: *bounds = (EpdRect){width - right, height - bottom, w, h}; break;
+        case EPD_ROT_PORTRAIT: *bounds = (EpdRect){top, width - right, h, w}; break;
+        case EPD_ROT_INVERTED_PORTRAIT: *bounds = (EpdRect){height - bottom, left, h, w}; break;
+        default: return false;
+    }
+    return true;
+}
+
 // 局刷前隔离绘图：行和圆角可跨过视口边缘，只把视口内像素拷回目标。
 // Isolate painting before a partial scan: rows and round corners may overhang, but only the viewport reaches front.
 bool display_list_paint(EpdiyHighlevelState *hl, EpdRect viewport, void (*paint)(uint8_t *)) {

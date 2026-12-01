@@ -29,11 +29,14 @@ typedef struct {
     bool touch_disabled; ///< 关闭阅读屏幕触摸 / Reader screen touch disabled
     ui_reader_settings_group_t group; ///< 当前设置分组 / Visible settings group
     bool grid_tap; ///< 九宫格点按 / Custom grid taps
+    uint8_t tap_mode; ///< 触摸区域模式 0..3 / Tap zone mode 0..3
+    uint8_t center_zone; ///< 中心唤醒区档位 0..2 / Center wake zone size 0..2
+    uint8_t orientation_mode; ///< 屏幕方向偏好 0..3 / Reader orientation mode 0..3
 } ui_reader_settings_values_t;
 
 /// 阅读设置顶部；与页面命中共用，字号限制为100至200。/ Shared sheet top for drawing and hit testing, clamped to 100–200 percent.
 int ui_reader_settings_top(unsigned system_font_size);
-/// 十项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
+/// 各项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
 ui_reader_settings_group_t ui_reader_settings_group(int index);
 /// 分组页签共用绘制和命中矩形。/ Shared tab painting and hit bounds.
 EpdRect ui_reader_settings_tab_rect(unsigned system_font_size, int index);
@@ -43,7 +46,9 @@ EpdRect ui_reader_settings_rect(unsigned system_font_size, int index);
 void ui_reader_settings_switch(uint8_t *fb, EpdRect track, bool on);
 /// 绘制整行控件；调用方先画面板壳与左上返回，不推屏、不读取或修改设置。/ Paint full-width controls after the shell and top-left Back; no presentation or settings access.
 void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *values);
-/// 绘制翻页示意与晃动开关；调用方先画面板壳和左上返回。/ Paint turn diagrams and the shake toggle after the shell and top-left Back.
+/// 绘制 2x2 触摸区域示意、中心区宽度与晃动开关；mode 按 app_reader_tap_mode_t 索引 (0..3)。
+/// Paint 2x2 tap-zone diagrams, center-zone selector and shake toggle; mode uses app_reader_tap_mode_t (0..3).
 EpdRect ui_reader_turn_mode_rect(unsigned mode);
+EpdRect ui_reader_turn_center_rect(unsigned level);
 EpdRect ui_reader_turn_shake_rect(void);
-void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake);
+void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, uint8_t center_zone, bool shake);

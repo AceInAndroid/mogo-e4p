@@ -18,6 +18,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
+    "annotations": [sys.executable, "tools/book_annotation_host_test.py"],
+    "tts_pipeline": [sys.executable, "tools/tts_pipeline_host_test.py"],
+    "audio_hal": [sys.executable, "tools/audio_hal_host_test.py"],
+    "tts_http": [sys.executable, "tools/tts_http_host_test.py"],
+    "reader_tts": [sys.executable, "tools/reader_tts_host_test.py"],
+    "reader_chrome": [sys.executable, "tools/reader_overlay_geometry_host_test.py"],
+    "sync_phase1": [sys.executable, "tools/sync_phase1_host_test.py"],
+    "cloud_sync": [sys.executable, "tools/cloud_sync_host_test.py"],
     "development": [sys.executable, "tools/dev_host_test.py"],
     "home_reading": [sys.executable, "tools/home_reading_preview.py"],
     "calendar": [sys.executable, "tools/calendar_host_test.py"],

@@ -15,6 +15,14 @@
 const EpdWaveform E0470_WAVEFORM = {.num_modes=1}, E0470_FULL_WAVEFORM = {.num_modes=2},
     E0470_FOLLOW_WAVEFORM = {.num_modes=3};
 static unsigned present_depth, completed_presentations;
+static EpdRect test_dirty;
+static bool feedback_ready = true, dirty_available;
+bool display_local_feedback_ready(void) { return feedback_ready; }
+bool display_frame_diff_bounds(const EpdiyHighlevelState *state, EpdRect *bounds) {
+    assert(state && present_depth == 1);
+    *bounds = test_dirty;
+    return dirty_available;
+}
 bool display_present_begin(void) { ++present_depth; return true; }
 void display_present_end(bool held) { assert(held && present_depth == 1); --present_depth; ++completed_presentations; }
 
@@ -148,7 +156,31 @@ static void expect(size_t i, enum call_kind kind, const EpdWaveform *wave, int m
     assert(calls[i].kind == kind && calls[i].wave == wave && calls[i].mode == mode);
     assert(memcmp(&calls[i].area, &area, sizeof(area)) == 0);
 }
+static void test_sentence_highlight(void) {
+    reader_present_request_t request = reset();
+    request.refresh = READER_PRESENT_PAGE;
+    request.turn_pending = false;
+    request.sentence_highlight = true;
+    dirty_available = true;
+    test_dirty = (EpdRect){20, 56, 73, 35};
+    assert(reader_present_output(&hl, &request).error == EPD_DRAW_SUCCESS && count == 1);
+    expect(0, DIFF, &E0470_WAVEFORM, MODE_GL16, test_dirty);
+    reset();
+    test_dirty = (EpdRect){0};
+    assert(reader_present_output(&hl, &request).error == EPD_DRAW_SUCCESS && count == 0);
+    reset();
+    feedback_ready = false;
+    assert(reader_present_output(&hl, &request).error == EPD_DRAW_SUCCESS && count == 1);
+    expect(0, WHOLE_DIFF, &page, MODE_DU, (EpdRect){0});
+    reset();
+    feedback_ready = true;
+    dirty_available = false;
+    request.refresh = READER_PRESENT_FULL;
+    assert(reader_present_output(&hl, &request).error == EPD_DRAW_SUCCESS && count == 1);
+    expect(0, FULL, NULL, 0, (EpdRect){0});
+}
 int main(void) {
+    test_sentence_highlight();
     // 正文必须先输出，再用旧短 DU 更新普通页脚。/ Present the body before the legacy short-DU footer.
     reader_present_request_t probe = reset(); probe.footer_pending = true;
     reader_present_result_t probe_out = reader_present_output(&hl, &probe);

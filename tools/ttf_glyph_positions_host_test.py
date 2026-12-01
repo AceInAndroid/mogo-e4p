@@ -13,7 +13,7 @@ static void record_position(void *context,const ttf_glyph_position_t *p){
 }
 static void check_positions(void){
  const char *sample="字体设置";size_t length=strlen(sample);int px=48,base=ttf_text_width_px(px,sample);
- ttf_glyph_observer_t observer={record_position,&positions};
+ ttf_glyph_observer_t observer={.record=record_position,.context=&positions};
  for(int style=0;style<5;++style){
   record_coverage=true;memset(pixels,15,sizeof(pixels));positions=0;
   int tracking=style==1?-2:style==2?2:0;int target=base+11;
@@ -54,7 +54,7 @@ static void check_mixed_faces(const char *base_path,const char *other_path){
  assert(ttf_font_open(base_path)==ESP_OK);size_t bytes;uint8_t *data=owned_font_copy(other_path,&bytes);
  int slot=ttf_font_open_mem(data,bytes,"dictionary-mixed");assert(slot>0);
  const char *sample="字体设置";ttf_run_t runs[]={{0,0},{6,(uint8_t)slot}};
- ttf_glyph_observer_t observer={record_position,&positions};ttf_draw_set_runs(runs,2);
+ ttf_glyph_observer_t observer={.record=record_position,.context=&positions};ttf_draw_set_runs(runs,2);
  record_coverage=true;memset(pixels,15,sizeof(pixels));
  ttf_draw_text_px(pixels,20,70,48,sample,EPD_DRAW_ALIGN_LEFT,0,15);
  uint8_t expected[sizeof(pixels)];memcpy(expected,pixels,sizeof(pixels));memset(pixels,15,sizeof(pixels));positions=0;

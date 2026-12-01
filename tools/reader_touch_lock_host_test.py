@@ -24,11 +24,15 @@ typedef struct {int64_t now_ms; bool user_activity,request_return;app_touch_t *t
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
-enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE};
+enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_TTS};
 #define ESP_OK 0
 typedef enum {APP_KEY_SINGLE,APP_KEY_DOUBLE,APP_KEY_HOLD} app_key_gesture_t;
 #define APP_KEY_UP 3
-static bool s_scan_pending,s_clear_confirm;
+static bool s_scan_pending,s_clear_confirm,s_tts_playing;
+static unsigned s_annotation_id;
+static void *s_note_editor;
+static int tts_volume_delta;
+static void tts_service_volume(int delta){tts_volume_delta+=delta;}
 static char s_open_error[8];
 #define READER_VOLUME_POLL_MS 30
 #define BOARD_VOLUME_UP 1
@@ -61,6 +65,7 @@ static unsigned app_settings_frontlight_brightness(void){return 40;}
 static unsigned app_settings_frontlight_cct(void){return 50;}
 static int frontlight_apply(bool on,unsigned brightness,unsigned cct){(void)on;(void)brightness;(void)cct;return 0;}
 static int board_read_volume_keys(uint8_t *keys){++volume_reads;*keys=volume_keys;return ESP_OK;}
+static app_redraw_t reader_volume_feedback(app_ctx_t *ctx,bool show){assert(ctx&&show);return APP_REDRAW_AREA;}
 static bool app_settings_reader_volume_turn(void){return volume_enabled;}
 static bool app_settings_reader_volume_reverse(void){return volume_reverse;}
 '''
@@ -131,6 +136,10 @@ int main(void){
  up_action=APP_READER_KEY_TOUCH;assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE&&!disabled&&!s_landscape_notice_open);
  s_view=SHELF;unsigned before=volume_reads;ctx.now_ms+=1000;reader_volume_tick(&ctx);assert(volume_reads==before);
  assert(invalidations>=10);
+ s_tts_playing=true;s_reader_panel=READER_PANEL_TTS;volume_enabled=false;
+ ctx.now_ms+=80;volume_keys=0;reader_volume_tick(&ctx);
+ ctx.now_ms+=80;volume_keys=BOARD_VOLUME_UP;
+ assert(reader_volume_tick(&ctx)==APP_REDRAW_AREA&&tts_volume_delta==5);
  puts("PASS: actual reader touch toggle prerequisites, failures, page scope, panel recovery, all twelve key bindings, up-key and volume dispatch");
 }
 '''

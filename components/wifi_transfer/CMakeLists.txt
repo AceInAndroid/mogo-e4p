@@ -12,7 +12,7 @@ execute_process(COMMAND "${web_python}" "${transfer_packer}"
 if(NOT transfer_page_result EQUAL 0)
     message(FATAL_ERROR "Transfer page compression failed")
 endif()
-idf_component_register(SRCS "wifi_transfer.c"
+idf_component_register(SRCS "wifi_transfer.c" "wifi_transfer_mdns.c"
     INCLUDE_DIRS "include"
     PRIV_REQUIRES restore_nvs
     REQUIRES memory_peak ble_page_turner book_search esp_wifi esp_netif esp_event esp_http_server nvs_flash fatfs esp_timer espressif__cjson

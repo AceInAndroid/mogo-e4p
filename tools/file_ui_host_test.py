@@ -158,7 +158,6 @@ static void mapped_path(const char *path,char out[1024]){
  assert(snprintf(out,1024,"%s%s",physical_root,path+7)<1024);
 }
 static int mapped_stat(const char *path,struct stat *st){char p[1024];mapped_path(path,p);return stat(p,st);}
-static DIR *mapped_opendir(const char *path){char p[1024];mapped_path(path,p);return opendir(p);}
 static int mapped_rename(const char *old_path,const char *new_path){
  ++rename_calls;if(rename_fails){errno=EIO;return -1;}
  char old[1024],next[1024];mapped_path(old_path,old);mapped_path(new_path,next);return rename(old,next);
@@ -166,7 +165,6 @@ static int mapped_rename(const char *old_path,const char *new_path){
 #define stat(path,st) mapped_stat(path,st)
 #define opendir(path) mapped_opendir(path)
 #define rename(old,next) mapped_rename(old,next)
-static void *heap_caps_malloc(size_t size,int caps){assert(caps==3);return malloc(size);}
 static bool nvs_put_str(const char *key,const char *value){
  assert(!strcmp(key,"bk_bg")&&strlen(value)<288);++nvs_calls;return !nvs_fails;
 }
@@ -180,10 +178,11 @@ static void app_settings_set_wallpaper_path(const char *path){assert(strlen(path
 static void app_font_activate_system(void){}
 static size_t test_strlcpy(char *dst,const char *src,size_t cap){size_t n=strlen(src);assert(n<cap);memcpy(dst,src,n+1);return n;}
 #define strlcpy test_strlcpy
-static esp_err_t book_progress_move_path(const char *old_path,const char *new_path){
- assert(old_path[0]&&new_path[0]);++book_moves;return metadata_ok?ESP_OK:ESP_FAIL;
+static esp_err_t book_bookmark_store_relocate(const char *a,const char *b,uint32_t size){(void)a;(void)b;(void)size;return ESP_OK;}
+static esp_err_t book_move_recover(const char *root,esp_err_t (*extra)(const char *,const char *,uint32_t)){
+ assert(!strcmp(root,"/sdcard")&&extra==book_bookmark_store_relocate);return ESP_OK;
 }
-static esp_err_t book_title_clear(const char *path){assert(path[0]);++book_clears;return ESP_OK;}
+static bool book_move_pending(const char *root){assert(!strcmp(root,"/sdcard"));return !metadata_ok;}
 static void book_store_notify_changed(void){++notifications;}
 static void ui_keyboard_end(void){++keyboard_ends;}
 static bool ui_keyboard_pending(void){return false;}
@@ -201,10 +200,21 @@ static char s_message[96],s_dir[288],s_editor[121],s_editor_ext[16],s_editor_not
         code += re.search(pattern, settings.read_text(), re.M)[0] + "\n"
     for name in ("app_settings_book_background_path", "app_settings_set_book_background_path"):
         code += host.function(name, settings) + "\n"
-    for name in ("file_tree_same_or_below", "target_available", "file_tree_move"):
-        code += host.function(name, ROOT / "main/apps/file_tree.c") + "\n"
-    for name in ("copy_utf8", "is_book_path", "sibling_path", "migrate_book_state", "rebased_path",
-                 "moved_settings_fit", "sync_moved_settings", "notify_moved_tree", "move_selected", "save_rename"):
+    code += host.function("file_tree_same_or_below", ROOT / "main/apps/file_tree.c") + "\n"
+    code += r"""
+static esp_err_t book_move_path(const char *root,const char *a,const char *b,esp_err_t (*extra)(const char *,const char *,uint32_t)) {
+ assert(!strcmp(root,"/sdcard")&&extra==book_bookmark_store_relocate);
+ struct stat src,dst;
+ if (stat(a,&src)) return ESP_ERR_NOT_FOUND;
+ if (file_tree_same_or_below(b,a)) return ESP_ERR_INVALID_ARG;
+ if (!stat(b,&dst)) return ESP_ERR_INVALID_STATE;
+ if (rename(a,b)) return ESP_FAIL;
+ if (S_ISDIR(src.st_mode)) {++book_moves;++book_clears;}
+ return metadata_ok ? ESP_OK : ESP_FAIL;
+}
+"""
+    for name in ("copy_utf8", "sibling_path", "rebased_path", "moved_settings_fit", "sync_moved_settings",
+                 "move_with_book_state", "move_selected", "save_rename"):
         code += host.function(name, FILES) + "\n"
     return code + (ROOT / "tools/file_ui_moves_host_test.c").read_text()
 

@@ -3,7 +3,8 @@
  * English: Bounded page-local UTF-8 selection without chapter or drawing ownership. */
 #pragma once
 #include "book_layout.h"
-#define READER_SELECTION_BYTES 128u
+#define READER_SELECTION_BYTES 512u
+#define READER_DICTIONARY_QUERY_BYTES 128u
 #define READER_SELECTION_SCALARS 32u
 
 typedef struct {
@@ -29,4 +30,4 @@ size_t reader_selection_utf8(const char *text, size_t bytes);
 size_t reader_selection_character(const char *text, size_t offset, char output[READER_SELECTION_BYTES + 1]);
 
 /// 英文词库键；不支持的选区返回 false，原选区不变。/ English index key; reject unsupported ranges without changing the original selection.
-bool reader_selection_english_key(const char *text, char output[READER_SELECTION_BYTES + 1]);
+bool reader_selection_english_key(const char *text, char output[READER_DICTIONARY_QUERY_BYTES + 1]);

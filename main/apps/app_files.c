@@ -37,6 +37,9 @@
 #include "app_transfer_mode.h"
 #include "book_store.h"
 #include "book_progress.h"
+#include "book_annotation_store.h"
+#include "book_category_ops.h"
+#include "book_bookmark_store.h"
 #include "book_title.h"
 #include "display.h"
 #include "display_refresh.h"
@@ -244,11 +247,6 @@ static bool sibling_path(const char *name, char out[288]) {
     return true;
 }
 
-static bool migrate_book_state(const char *old_path, const char *new_path) {
-    if (!is_book_path(old_path)) return true;
-    return book_progress_move_path(old_path, new_path) == ESP_OK && book_title_clear(old_path) == ESP_OK;
-}
-
 static esp_err_t copy_selected_item(char out_name[128]) {
     const char *dot = s_selected.is_dir ? NULL : strrchr(s_selected.name, '.');
     size_t stem_len = dot && dot != s_selected.name ? (size_t)(dot - s_selected.name) : strlen(s_selected.name);
@@ -322,37 +320,26 @@ static bool sync_moved_settings(const char *old_path, const char *new_path) {
     return true;
 }
 
-static bool notify_moved_tree(const char *old_path, const char *new_path, unsigned depth) {
-    if (depth > 8) return false;
+// 已提交文件移动后即更新列表，即使阅读侧车仍需日志重试。
+// Reflect a committed rename even when its reading metadata awaits replay.
+static esp_err_t move_with_book_state(const char *old_path, const char *new_path, bool *moved) {
+    *moved = false;
+    esp_err_t err = book_move_recover("/sdcard", book_bookmark_store_relocate);
+    if (err != ESP_OK) return err;
+    err = book_move_path("/sdcard", old_path, new_path, book_bookmark_store_relocate);
     struct stat st;
-    if (stat(new_path, &st)) return false;
-    if (S_ISREG(st.st_mode)) {
-        return migrate_book_state(old_path, new_path);
-    }
-    if (!S_ISDIR(st.st_mode)) return true;
-    DIR *dir = opendir(new_path);
-    if (!dir) return false;
-    char *paths = heap_caps_malloc(576, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!paths) { closedir(dir); return false; }
-    char *old_child = paths, *new_child = paths + 288;
-    bool ok = true;
-    for (;;) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry) { if (errno) ok = false; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        if (snprintf(old_child, 288, "%s/%s", old_path, entry->d_name) >= 288 ||
-            snprintf(new_child, 288, "%s/%s", new_path, entry->d_name) >= 288) { ok = false; continue; }
-        if (!notify_moved_tree(old_child, new_child, depth + 1)) ok = false;
-    }
-    free(paths);
-    return closedir(dir) == 0 && ok;
+    *moved = err == ESP_OK || (book_move_pending("/sdcard") &&
+        stat(old_path, &st) && errno == ENOENT && !stat(new_path, &st));
+    return err;
 }
 
 static void file_deleted(const char *path, bool directory, void *ctx) {
     (void)ctx;
     if (directory) return;
-    if (is_book_path(path)) (void)book_progress_forget(path);
+    if (is_book_path(path)) {
+        (void)book_annotation_store_forget(path);
+        (void)book_progress_forget(path);
+    }
     (void)book_title_clear(path);
     if (!strcmp(app_settings_system_font_path(), path)) {
         app_settings_set_system_font_path("");
@@ -410,14 +397,14 @@ static app_redraw_t move_selected(void) {
     if (!moved_settings_fit(s_selected.path, destination)) {
         snprintf(s_message, sizeof(s_message), ui_tr("设置路径过长，无法移动")); return APP_REDRAW_PAGE;
     }
-    esp_err_t err = file_tree_move(s_selected.path, destination);
-    if (err != ESP_OK) {
+    bool moved;
+    esp_err_t err = move_with_book_state(s_selected.path, destination, &moved);
+    if (!moved) {
         snprintf(s_message, sizeof(s_message), err == ESP_ERR_INVALID_STATE ? ui_tr("目标已有同名项目") :
                  err == ESP_ERR_INVALID_ARG ? ui_tr("不能移入自身文件夹") : ui_tr("移动失败，请检查 TF 卡"));
         return APP_REDRAW_PAGE;
     }
-    bool saved = sync_moved_settings(s_selected.path, destination);
-    if (!notify_moved_tree(s_selected.path, destination, 0)) saved = false;
+    bool saved = sync_moved_settings(s_selected.path, destination) && err == ESP_OK;
     book_store_notify_changed();
     leave_move(true);
     snprintf(s_message, sizeof(s_message), saved ? ui_tr("移动完成") : ui_tr("保存失败，请检查设置存储"));
@@ -962,12 +949,13 @@ static app_redraw_t save_rename(void) {
         snprintf(s_editor_notice, sizeof(s_editor_notice), ui_tr("设置路径过长"));
         return APP_REDRAW_PAGE;
     }
-    if (file_tree_move(old_path, destination) != ESP_OK) {
+    bool moved;
+    esp_err_t err = move_with_book_state(old_path, destination, &moved);
+    if (!moved) {
         snprintf(s_editor_notice, sizeof(s_editor_notice), ui_tr("重命名失败，请检查 TF 卡"));
         return APP_REDRAW_PAGE;
     }
-    bool saved = sync_moved_settings(old_path, destination);
-    if (!notify_moved_tree(old_path, destination, 0)) saved = false;
+    bool saved = sync_moved_settings(old_path, destination) && err == ESP_OK;
     book_store_notify_changed();
     copy_utf8(s_selected.path, sizeof(s_selected.path), destination);
     copy_utf8(s_selected.name, sizeof(s_selected.name), name);

@@ -53,6 +53,7 @@
 #include "../diagnostics/system_log.h"
 #include "app_loop.h"
 #include "network_service.h"
+#include "tts_service.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "../diagnostics/lock_sleep_trace.h"
 #endif
@@ -70,6 +71,7 @@
 #include "crash_note.h"
 
 #include <string.h>
+#include <time.h>
 
 #include "app_registry.h"
 #include "app_content_open.h"
@@ -94,6 +96,7 @@
 #include "frontlight.h"
 #include "time_service.h"
 #include "weather_service.h"
+#include "cloud_sync_service.h"
 #include "home_components.h"
 #include "ota_auto.h"
 #include "ui_kit.h"
@@ -758,6 +761,7 @@ void app_loop_run(const app_loop_config_t* config) {
     int64_t last_network_poll_ms = 0;
     int64_t last_weather_poll_ms = 0;
     int64_t last_input_ms = esp_timer_get_time() / 1000;
+    int64_t last_playback_ms = last_input_ms;
     uint32_t last_ble_input = ble_pt_input_serial();
     unsigned idle_minutes = app_settings_auto_lock_minutes();
     unsigned cover_policy = (unsigned)app_settings_main_refresh_mode() | ((unsigned)app_settings_system_contrast() << 8);
@@ -1003,8 +1007,11 @@ void app_loop_run(const app_loop_config_t* config) {
             last_network_poll_ms = ctx.now_ms;
             app_weather_reap_cancelled();
             network_service_poll();
+            tts_service_poll();
             TD_TIME("transfer_poll", wifi_transfer_service_poll());
-            pico_ota_auto_poll(!app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+            const bool network_idle = !app_weather_busy() && !touch.touched &&
+                ctx.now_ms - last_input_ms >= 10000 && ctx.now_ms - last_playback_ms >= 10000;
+            pico_ota_auto_poll(network_idle &&
                 !current->holds_pmu && !usb_storage_active() && !ble_pt_connected() &&
                 current != &app_transfer && !power_dialog_open && !menu_open &&
                 (current != &app_device_settings || app_navigation_main_page_ready(&ctx, current)) &&
@@ -1014,8 +1021,12 @@ void app_loop_run(const app_loop_config_t* config) {
             // Background sync is a system service like app_media_poll or the font retry, with its
             // guards inside time_service; idle gating stays upstream: no touch, no recent input,
             // pages holding the PMU, USB or an online update.
-            app_time_service_poll(!app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+            app_time_service_poll(network_idle &&
                 !current->holds_pmu && !usb_storage_active() && !pico_online_busy() && !ble_pt_connected());
+            cloud_sync_auto_poll(network_idle &&
+                !current->holds_pmu && !usb_storage_active() && !pico_online_busy() && !ble_pt_connected() &&
+                current != &app_transfer && !power_dialog_open && !menu_open && !app_quick_layer_is_open(),
+                ctx.now_ms, (uint32_t)time(NULL));
         }
         bool selected_from_menu = false;
         const bool power_input_owned = power_dialog_open;
@@ -1417,6 +1428,10 @@ void app_loop_run(const app_loop_config_t* config) {
             app_boot_resume_cancel(&pending_resume);
             last_input_ms = ctx.now_ms; ctx.user_activity = false;
         }
+        if (ctx.playback_activity) {
+            last_playback_ms = ctx.now_ms;
+            ctx.playback_activity = false;
+        }
         uint32_t ble_input = ble_pt_input_serial();
         if (ble_input != last_ble_input) {
             app_boot_resume_cancel(&pending_resume);
@@ -1433,8 +1448,9 @@ void app_loop_run(const app_loop_config_t* config) {
             ctx.request_app || ctx.request_menu || ctx.request_return;
         if (idle_blocked || requested_idle != idle_minutes) last_input_ms = ctx.now_ms;
         idle_minutes = requested_idle;
+        const int64_t last_awake_ms = last_input_ms > last_playback_ms ? last_input_ms : last_playback_ms;
         if (!idle_blocked && ctx.now_ms >= s_lock_ignore_until_ms &&
-            auto_lock_due(ctx.now_ms, last_input_ms, idle_minutes)) {
+            auto_lock_due(ctx.now_ms, last_awake_ms, idle_minutes)) {
             panel_key_cancel(&key_hold);
             up_key_cancel(&up_key);
             app_input_cancel_gesture(&ctx, current, &gesture);

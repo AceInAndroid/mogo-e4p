@@ -166,7 +166,7 @@ int main(void){uint8_t fb[1]={0};
    assert((ttf_draws-ttf_before)==(face==0?0u:2u));
    for(s_reader_settings_group=0;s_reader_settings_group<UI_READER_SETTINGS_GROUP_COUNT;++s_reader_settings_group){
     draw_reading_settings(fb);
-    for(int i=0;i<10;++i){EpdRect a=reading_setting_rect(i);
+    for(int i=0;i<11;++i){EpdRect a=reading_setting_rect(i);
      if(ui_reader_settings_group(i)!=s_reader_settings_group){assert(!a.width&&!a.height);continue;}
      assert(a.width==612&&a.y>=reading_settings_top()+196&&a.y+a.height<=1200);
      for(int j=0;j<i;++j)if(ui_reader_settings_group(j)==s_reader_settings_group)assert(!overlap(a,reading_setting_rect(j)));

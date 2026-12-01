@@ -51,9 +51,10 @@ enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT, EPD_DRAW_ALIGN_CENTER, EPD_DRAW_ALIGN_RI
 #define CHROME_SLOT_GAP 24
 #define CHROME_ICON_W 42
 #define CHROME_SLOT_TEXT_MAX 64
-enum {READER_PANEL_NONE,READER_PANEL_BACKGROUND_PREVIEW};
+enum {READER_PANEL_NONE,READER_PANEL_BACKGROUND_PREVIEW,READER_PANEL_TOOLS};
 // 正文带提取真实几何；帧缓冲按旋转后的 684×1216、4bpp 行距取字节。
 // Extract the real body geometry and use the rotated 684x1216 footprint at 4bpp row pitch.
+static void reader_tts_draw_volume(uint8_t *fb){(void)fb;}
 static const int row_bytes=UI_LOCK_WIDTH/2;
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 static int s_margin[MARGIN_COUNT]={36,36,0,0};
@@ -165,8 +166,27 @@ static void ui_nav_battery_draw(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)
 static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.date="11-07"};}
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
-static struct {bool active;char query[8];} s_dictionary_selection;
-static int s_dictionary_view;
+static struct {bool active,dragging;char query[8];} s_dictionary_selection;
+static struct {bool open;} s_dictionary_view;
+enum {READER_CHROME_TOP,READER_CHROME_NOTE};
+#define BOOK_ANNOTATION_MAX_QUOTE 256
+#define BOOK_ANNOTATION_MAX_NOTE 1024
+typedef struct {
+    struct {size_t quote_len,note_len;} header;
+    const char *quote,*note;
+} book_annotation_view_t;
+static unsigned s_annotation_id;
+static int s_selection_chrome;
+static EpdRect s_selection_anchor;
+static bool s_annotation_delete_confirm;
+static void *s_note_editor;
+static struct {struct {char title[64];} book;} s_reader_session;
+static bool bookmark_is_current(void){return false;}
+static bool annotation_find(unsigned id,book_annotation_view_t *out){(void)id;(void)out;return false;}
+static void ui_reader_chrome_draw(uint8_t *fb,int overlay,int w,int h,EpdRect r,const char *title,const char *note,bool mark){
+    (void)fb;(void)overlay;(void)w;(void)h;(void)r;(void)title;(void)note;(void)mark;
+}
+static void ui_note_editor_draw(uint8_t *fb,void *editor,int w,int h){(void)fb;(void)editor;(void)w;(void)h;}
 static struct {char query[8];} s_dictionary_result;
 static const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *count){(void)page;*count=0;return NULL;}
 static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;}

@@ -43,6 +43,15 @@ static bool s_chrome_visible[2]={true,true};
 static const char *s_text="text";
 static size_t s_text_len=900,s_block_count,s_jump_offset;
 static void *s_blocks;
+static bool s_tts_playing, s_tts_restart_pending;
+static void reader_tts_stop(bool remember){
+ assert(!remember);
+ s_tts_playing=s_tts_restart_pending=false;
+}
+#define BOOK_TOC_CHAPTERS 0
+static void book_center_select(app_ctx_t *ctx,int tab){(void)ctx;assert(tab==BOOK_TOC_CHAPTERS);}
+static unsigned s_annotation_id;
+static void *s_note_editor;
 static struct {bool active;} s_dictionary_selection;
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static int s_px=48,s_reader_panel=READER_PANEL_NONE,s_reader_slider=-1,s_view=READING;
@@ -160,6 +169,10 @@ int main(void){
   assert(book_layout_page_start_offset(s_page)==destination);
   assert(!reflows&&r==APP_REDRAW_PAGE&&!s_water_turn_pending&&!s_reader_turn_pending);
  }
+ // A manual page turn cancels a queued narration restart.
+ reset(false,false,2,0);
+ s_tts_restart_pending=true;
+ assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&s_page==3&&!s_tts_restart_pending);
  // 普通文字恢复正式版的翻页与周期清屏标志。/ Restore release text-turn and periodic-cleanup state.
  effect=0;
  for(int tools=0;tools<2;++tools)for(int full=0;full<2;++full)for(int prior=0;prior<2;++prior){

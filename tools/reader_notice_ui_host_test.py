@@ -35,6 +35,7 @@ def unit():
     messages += ['"书签已添加"', landscape]
     base += "\nstatic const char *messages[]={" + ",".join(messages) + "};\n"
     base += r'''
+static void reader_tts_draw_volume(uint8_t *fb){(void)fb;}
 static void bounds(uint8_t *fb,EpdRect area){
     unsigned ink=0;
     for(int y=0;y<epd_rotated_display_height();++y)for(int x=0;x<epd_rotated_display_width();++x){

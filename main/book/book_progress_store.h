@@ -7,7 +7,13 @@
 #include "esp_err.h"
 
 #define PROGRESS_HEADER 24
-#define PROGRESS_CAP (PROGRESS_HEADER + BOOK_STORE_PATH_MAX)
+#define PROGRESS_TIME_BYTES 4
+#define PROGRESS_CAP (PROGRESS_HEADER + BOOK_STORE_PATH_MAX + PROGRESS_TIME_BYTES)
+
+// RPB3 appends the reading seconds after the NUL-terminated path. RPB1/2 have no trailer.
+static inline size_t progress_path_len(const uint8_t *row) {
+    return row[22] + ((size_t)row[23] << 8);
+}
 void progress_key(const char* path, char key[11]);
 bool progress_record_valid(const char* key, const uint8_t* data, size_t len);
 /// 调用者先挂载内部卷；未找到与 I/O 或坏数据严格区分。/ Caller mounts first; distinguish absence from I/O and corruption.

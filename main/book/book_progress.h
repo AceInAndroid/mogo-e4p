@@ -46,6 +46,8 @@ typedef struct {
     uint8_t pct;
     /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
     uint32_t last_open_s;
+    /// 全书累计阅读秒数；旧记录读取为 0。/ Lifetime reading seconds, zero for legacy records.
+    uint32_t read_seconds;
 } book_progress_t;
 
 /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
@@ -72,8 +74,8 @@ typedef bool (*book_progress_visit_fn)(const char* path, const book_progress_t* 
 /// Enumerate every path with saved progress; skip unusable or unknown-version records and keep
 /// going. Order is unspecified. Returns ESP_OK when the walk finishes, including an empty set.
 esp_err_t book_progress_list(book_progress_visit_fn visit, void* ctx);
-/// 保存 v2 进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
-/// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
+/// 保存进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
+/// Save progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
 /// 清除此路径的进度，不删除碰撞记录。/ Clear this path without deleting colliding records.
 esp_err_t book_progress_clear(const char* path);

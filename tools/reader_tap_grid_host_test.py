@@ -34,6 +34,8 @@ static int64_t s_stats_activity_ms,s_reader_notice_until;
 static char s_reader_notice[128];
 static bool s_reader_tools_toggle, s_clear_confirm, s_landscape_notice_open;
 static char *s_text="book";
+static unsigned s_annotation_id;
+static void *s_note_editor;
 static struct {bool active;} s_dictionary_selection;
 static EpdRect current_body={36,96,612,1104};
 static bool status_bar, s_chrome_visible[2], s_reader_progress_bar=true;
@@ -104,7 +106,7 @@ for name in ('ui_reader_tap_cancel_rect','ui_reader_tap_save_rect','ui_reader_ta
     unit += function(name,UI)+'\n'
 for name in ('ui_reader_turn_mode_rect','ui_reader_turn_shake_rect'):
     unit += function(name,ROOT/'main/ui/ui_reader_settings.c')+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_swipe_direction'):
+for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_swipe_direction'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){

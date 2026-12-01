@@ -23,6 +23,7 @@
  * Frozen: clear a matching regular replacement backup before deletion; restore backup-only books first and preserve recovery on failure.
  */
 #include "book_store.h"
+#include "book_annotation_store.h"
 #include "book_progress.h"
 #include "settings.h"
 
@@ -391,5 +392,6 @@ esp_err_t book_store_delete(const char* path, bool* removed) {
         if (unlink(path) != 0 && errno != ENOENT) return ESP_FAIL;
     }
     *removed = true;
-    return book_progress_forget(path);
+    esp_err_t cleanup = book_annotation_store_forget(path);
+    return cleanup == ESP_OK ? book_progress_forget(path) : cleanup;
 }

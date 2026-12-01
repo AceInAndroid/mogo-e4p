@@ -98,6 +98,7 @@ static unsigned recovery_calls,recovery_invalidations;
 static bool network_service_stop_local_wifi(void){return transfer_idle;}
 static void cancel_auto_resume(void){}
 bool book_cover_jobs_quiesce(unsigned timeout){assert(timeout==2000);return cover_idle;}
+static esp_err_t book_bookmark_store_relocate(const char *a,const char *b,uint32_t n){(void)a;(void)b;(void)n;return ESP_OK;}
 static esp_err_t category_extra_state(const char *old,const char *next,uint32_t size){(void)old;(void)next;(void)size;return ESP_OK;}
 static esp_err_t test_recover(const char *root,esp_err_t (*extra)(const char *,const char *,uint32_t)){
     assert(!strcmp(root,"/sdcard/books")&&extra==category_extra_state);++recovery_calls;if(recovery_error==ESP_OK)pending=false;return recovery_error;
@@ -141,6 +142,7 @@ static bool s_input_settle,s_reader_tools_toggle,s_shelf_key_paint_pending;
 // 分类和书架保持竖屏，宿主夹具不触发阅读方向切换。/ Category and shelf fixtures stay portrait without reader rotation.
 static bool reader_orientation_sync(void){return false;}
 static bool s_dictionary_feedback_pending;
+static void *s_note_editor;
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){
     (void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;
 }
@@ -156,6 +158,7 @@ static bool fail_ink,in_ink_group,fail_authors;
 static bool display_present_begin(void){assert(!in_ink_group);in_ink_group=true;return true;}
 static void display_present_end(bool held){assert(held&&in_ink_group);in_ink_group=false;}
 static int input_intent;
+static bool s_tts_sentence_highlight;
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static enum EpdDrawError display_refresh_area(display_state_t *hl,int intent,EpdRect area,unsigned flags){

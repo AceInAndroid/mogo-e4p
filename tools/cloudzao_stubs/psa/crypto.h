@@ -26,3 +26,9 @@ static inline int psa_hash_finish(psa_hash_operation_t *hash, uint8_t *out, size
     return cap >= 32 && CZ_SHA_FINAL(out, hash) ? 0 : -1;
 }
 static inline int psa_hash_abort(psa_hash_operation_t *hash) { (void)hash; return 0; }
+
+static inline int psa_hash_compute(int alg, const uint8_t *data, size_t length, uint8_t *out, size_t capacity, size_t *size) {
+    psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
+    return psa_hash_setup(&hash, alg) || psa_hash_update(&hash, data, length) ||
+        psa_hash_finish(&hash, out, capacity, size) ? -1 : PSA_SUCCESS;
+}

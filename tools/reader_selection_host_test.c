@@ -26,11 +26,29 @@ int main(void) {
     assert(reader_selection_character("　\n踽",0,one)==7&&!strcmp(one,"踽"));
     const char *invalid[]={"\xc0\xaf","\xed\xa0\x80","\xf4\x90\x80\x80","\xe4\xb8"};
     for(unsigned i=0;i<4;++i)assert(!reader_selection_utf8(invalid[i],strlen(invalid[i])));
-    char many[34];memset(many,'a',33);many[33]=0;book_layout_glyph_t cells[33];
-    for(int i=0;i<33;++i)cells[i]=(book_layout_glyph_t){i,1,i*5,0,5,10};
-    assert(reader_selection_begin(&s,many,33,cells,33,1,2,1,1));
-    assert(!reader_selection_move(&s,many,33,cells,33,163,1));assert(!strcmp(s.query,"a"));
-    assert(reader_selection_move(&s,many,33,cells,33,158,1)&&strlen(s.query)==32);
+    char many[READER_SELECTION_BYTES + 2];
+    book_layout_glyph_t cells[READER_SELECTION_BYTES + 1];
+    memset(many, 'a', sizeof(many) - 1);
+    many[sizeof(many) - 1] = 0;
+    for (unsigned i = 0; i <= READER_SELECTION_BYTES; ++i)
+        cells[i] = (book_layout_glyph_t){i, 1, i % 32 * 5, i / 32 * 10, 5, 10};
+    assert(reader_selection_begin(&s, many, sizeof(cells)/sizeof(*cells), cells, READER_SELECTION_BYTES + 1, 1, 2, 1, 1));
+    assert(reader_selection_move(&s, many, READER_SELECTION_BYTES + 1, cells, READER_SELECTION_BYTES + 1, 156, 151));
+    assert(strlen(s.query) == READER_SELECTION_BYTES);
+    assert(!reader_selection_move(&s, many, READER_SELECTION_BYTES + 1, cells, READER_SELECTION_BYTES + 1, 1, 161));
+    assert(strlen(s.query) == READER_SELECTION_BYTES);
+    assert(!reader_selection_english_key(s.query, one));
+    many[33] = 0;
+    assert(!reader_selection_english_key(many, one));
+    many[32] = 0;
+    assert(reader_selection_english_key(many, one) && strlen(one) == 32);
+    memset(many, ' ', 129);
+    memcpy(many + 124, "word", 4);
+    many[128] = 0;
+    assert(reader_selection_english_key(many, one) && !strcmp(one, "word"));
+    many[128] = ' ';
+    many[129] = 0;
+    assert(!reader_selection_english_key(many, one));
     const char *phrase="中take off, don’t well‑being中";
     book_layout_glyph_t latin[40]; size_t count=0;
     for(size_t at=0;at<strlen(phrase);) {

@@ -106,6 +106,7 @@ static enum EpdDrawError epd_hl_update_screen_from_white(void *h,int mode,int te
 static void app_font_begin_lock(app_lock_font_t *s){assert(panel[0]==(feedback_seen?0xff:current_background));s->active=true;++font_begin;}
 static void app_font_end_lock(app_lock_font_t *s){assert(s->active);++font_end;}
 static bool theme_idle = true;
+static bool tts_service_stop_sync(unsigned timeout_ms){assert(timeout_ms==500);return true;}
 static bool theme_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return theme_idle;}
 static bool network_service_pause_for_sleep(void){
     ++pause;

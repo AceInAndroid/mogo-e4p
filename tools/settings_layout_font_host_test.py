@@ -99,6 +99,7 @@ static bool home_full;
 static void ttf_font_scan(void){++font_scans;}
 static void app_transfer_request_wifi_setup(void){++wifi_requests;}
 static void settings_bluetooth_open(void){}
+static void settings_cloud_sync_open(void){}
 static bool app_settings_home_full_refresh(void){return home_full;}
 static void app_settings_set_home_full_refresh(bool v){home_full=v;}
 static void profile_editor_open(bool signature){assert(signature);++profile_edits;}
@@ -130,12 +131,12 @@ int main(void){
    assert(l.font_title<l.first&&l.first+l.slots*l.row_height<UI_NAV_TOP);
    for(int i=0;i<l.slots;++i){EpdRect r=system_font_item_rect(i);assert(r.y+r.height<UI_NAV_TOP);if(i)assert(system_font_item_rect(i-1).y+system_font_item_rect(i-1).height<r.y);}
    assert(SETTINGS_WIRELESS_Y>=180+settings_profile_height()+70);
-   assert(SETTINGS_DISPLAY_Y>SETTINGS_WIRELESS_Y+3*SETTINGS_ROW_H);
+   assert(SETTINGS_DISPLAY_Y>SETTINGS_WIRELESS_Y+4*SETTINGS_ROW_H);
    assert(SETTINGS_PERSONAL_Y>SETTINGS_DISPLAY_Y+8*SETTINGS_ROW_H);
    const int tops[]={SETTINGS_WIRELESS_Y,SETTINGS_DISPLAY_Y,SETTINGS_PERSONAL_Y,SETTINGS_MAINTENANCE_Y,SETTINGS_POWER_Y};
-   const int counts[]={3,8,9,2,3};
+   const int counts[]={4,8,9,2,3};
    assert(SETTINGS_DISPLAY_ROWS==8&&SETTINGS_MAINTENANCE_ROWS==2&&SETTINGS_POWER_ROWS==3);
-   const int destinations[][9]={{-1,SETTINGS_BLUETOOTH,SETTINGS_TIME},
+   const int destinations[][9]={{-1,SETTINGS_BLUETOOTH,SETTINGS_TIME,SETTINGS_CLOUD_SYNC},
      {SETTINGS_SYSTEM_FONT,SETTINGS_SYSTEM_CONTRAST,SETTINGS_MAIN_REFRESH,-2,SETTINGS_AUTO_LOCK,SETTINGS_POWER_SLEEP,-6,-7},
      {SETTINGS_SHELF_STYLE,SETTINGS_LOCK_STYLE,SETTINGS_LOCK_PIN,-3,SETTINGS_HAPTIC,SETTINGS_GESTURES,SETTINGS_READING_BG,-5,SETTINGS_QUICK_BAR},
      {SETTINGS_CONFIG,SETTINGS_UPGRADE},{SETTINGS_BATT_CALIBRATION,SETTINGS_POWER_LOG,SETTINGS_CHARGE_CURRENT}};

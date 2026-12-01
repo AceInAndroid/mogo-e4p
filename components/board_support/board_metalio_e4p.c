@@ -809,3 +809,32 @@ esp_err_t board_motor(bool on) {
     }
     return p0_write();
 }
+
+bool board_audio_pins(board_audio_pins_t *pins) {
+    if (!pins) return false;
+    // 原厂 E-INK4 Plus config.h，f9c15614146f；此接口仅供 S31 产品使用。
+    // Vendor E-INK4 Plus config.h, f9c15614146f; expose these pins on the S31 product only.
+#if CONFIG_IDF_TARGET_ESP32S31
+    *pins = (board_audio_pins_t){.bclk = 42, .ws = 43, .dout = 44, .uart_tx = 39, .uart_rx = 38};
+    return true;
+#else
+    return false;
+#endif
+}
+
+esp_err_t board_audio_amplifier(bool enabled) {
+    if (!s_ioe_ok) return ESP_ERR_INVALID_STATE;
+    esp_err_t error = board_i2c_lock(50);
+    if (error != ESP_OK) return error;
+    uint8_t previous = s_p0_extra;
+    if (enabled) s_p0_extra |= IOE_BIT(IO_PA_EN);
+    else s_p0_extra &= (uint8_t)~IOE_BIT(IO_PA_EN);
+    error = ioe_write(2, p0_value());
+    if (error != ESP_OK) {
+        // 仅撤销功放位，保留并发改变的马达位。/ Roll back only the amplifier flag, preserving concurrent motor changes.
+        if (previous & IOE_BIT(IO_PA_EN)) atomic_fetch_or(&s_p0_extra, IOE_BIT(IO_PA_EN));
+        else atomic_fetch_and(&s_p0_extra, (uint8_t)~IOE_BIT(IO_PA_EN));
+    }
+    board_i2c_unlock();
+    return error;
+}

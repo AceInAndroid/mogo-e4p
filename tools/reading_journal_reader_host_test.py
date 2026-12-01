@@ -24,7 +24,9 @@ static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
 #define s_toolbar (s_reader_panel!=READER_PANEL_NONE)
 static const char *s_text="text";
 static int64_t s_stats_last_ms,s_stats_activity_ms;
-static uint32_t s_stats_pending_ms,s_session_read_ms,s_stats_pending_turns;
+static uint32_t s_stats_pending_ms,s_session_read_ms,s_stats_pending_turns,s_book_checkpoint_seconds;
+enum { READER_PROGRESS_SAVE_TURNS = 8 };
+static int s_unsaved;
 static struct {struct {char path[128],title[128];uint32_t file_size;}book;struct {unsigned chapter,page;}position;}s_reader_session={.book={"/book.epub","Book",500},.position={3,2}};
 static uint32_t journal_ms,ticket_seconds,ticket_turns;
 static unsigned records,polls,flushes,latest,saves,overlay_calls,live_sets;
@@ -65,6 +67,7 @@ static void shelf_category_remember(app_ctx_t *ctx){(void)ctx;}
 static void book_shelf_categories_menu_close(int *value){(void)value;}
 static void lock_draw(void){}
 static void invalidate_prep(void){}
+static void reader_tts_stop(bool remember){assert(remember);}
 static void dictionary_cancel(void){}
 static int s_orientation;
 static void reader_orientation_cancel(int *state){(void)state;}

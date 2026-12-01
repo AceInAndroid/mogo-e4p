@@ -93,11 +93,17 @@ typedef struct {
     test_touch_t *touch;
     void *acc;
 } app_ctx_t;
-typedef enum {APP_REDRAW_PAGE,APP_REDRAW_AREA,APP_REDRAW_NONE,APP_REDRAW_FULL} app_redraw_t;
+typedef enum {APP_REDRAW_PAGE,APP_REDRAW_AREA,APP_REDRAW_NONE,APP_REDRAW_FULL,APP_REDRAW_DONE} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
 typedef struct {ui_gesture_type_t type;int x0,y0;} ui_gesture_event_t;
 static struct {bool active;} s_dictionary_selection;
+static unsigned s_annotation_id;
+static void *s_note_editor;
+static bool s_tts_playing, s_tts_restart_pending;
+static void reader_tts_stop(bool remember){(void)remember;s_tts_playing=false;}
+static enum { BOOK_TOC_CHAPTERS, BOOK_TOC_NOTES, BOOK_TOC_BOOKMARKS } s_book_center_tab;
+static struct {size_t count;} s_annotations, *s_center_bookmarks;
 static struct {bool open;} s_dictionary_view;
 static int64_t s_dictionary_notice_until;
 static void dictionary_cancel(void){s_dictionary_selection.active=false;}
@@ -181,7 +187,7 @@ static bool pico_boot_asset_allowed(const char *path){(void)path;return true;}
 static void ui_header_bg_sync(void){}
 static unsigned s_store_revision;
 typedef struct {char path[288];bool is_flash;} book_store_root_t;
-typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px,pct;uint32_t last_open_s;} book_progress_t;
+typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px,pct;uint32_t last_open_s,read_seconds;} book_progress_t;
 typedef bool (*book_progress_visit_fn)(const char*,const book_progress_t*,void*);
 typedef struct {char path[BOOK_STORE_PATH_MAX];book_progress_t value;} test_progress_t;
 static test_progress_t test_progress[8];
@@ -242,6 +248,7 @@ static int64_t s_resume_next_ms,s_resume_deadline_ms;
 static int test_open_calls;
 static char* s_text;
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
+static uint32_t s_book_read_seconds,s_book_checkpoint_seconds,s_session_read_ms;
 static int s_unsaved,s_px=48,s_margin[MARGIN_COUNT]={36,36,0,0},s_line_spacing=130;
 static bool s_book_fonts_applied;
 static bool app_settings_book_fonts(void){return false;}
@@ -582,7 +589,7 @@ for name in ("inline_ink_gray", "reader_margin_level", "reader_margin_value", "s
     fragment = function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
 unit += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", source.read_text(), re.M).group(0) + "\n"
-for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame", "reader_progress_tick"):
+for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame", "reader_progress_tick", "on_power_short"):
     unit += function(name) + "\n"
 turn_src = function("turn_page")
 assert ".save = NULL" in turn_src and "reader_progress_note_turn(chapter_changed);" in turn_src
@@ -603,6 +610,7 @@ unit += reflow_code("layout", "option_locked")
 for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
     unit += function(name) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"
+unit += 'esp_err_t book_annotation_store_forget(const char *path) { (void)path; return ESP_OK; }\n'
 manage_source = source.parents[1] / "book/book_shelf_manage.c"
 unit += service_hooks
 unit += re.search(r"#define BOOK_SCAN_DEPTH_LIMIT [^\n]+\ntypedef struct \{[^{}]+\} shelf_scan_frame_t;", scan_source.read_text()).group(0) + "\n"
@@ -679,6 +687,23 @@ static void test_idle_progress(void) {
     ++ctx.now_ms;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++calls);
     assert(!s_unsaved&&test_saved_progress.chapter==8&&test_saved_progress.byte_off==200);
+
+    // 听书可在频繁高亮期间保存，但仍须等画面成功显示且用户空闲。
+    // Checkpoint during frequent speech highlights once the frame is shown and input is idle.
+    s_tts_playing=true;s_chapter=9;s_page=1;
+    reader_progress_note_turn(true);
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
+    test_clock_us=ctx.now_ms*1000;reader_progress_note_frame(true);
+    ctx.last_input_ms=ctx.now_ms;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
+    ctx.now_ms+=READER_PROGRESS_IDLE_MS;
+    test_clock_us=(ctx.now_ms-1)*1000;reader_progress_note_frame(true);
+    ctx.user_activity=true;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
+    ctx.user_activity=false;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++calls);
+    assert(!s_unsaved&&test_saved_progress.chapter==9&&test_saved_progress.byte_off==100);
+    s_tts_playing=false;
 
     // 失败不紧循环，退避后以新位置重试；显式保存不受帧和空闲门槛限制。
     // Back off on failure and retry at the new position; explicit saves bypass frame and idle gates.
@@ -1283,6 +1308,13 @@ int main(void) {
     assert(!open_error_input_owned(&ctx));
     show_open_error();
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!open_error_input_owned(&ctx));
+    // 播放时电源短按进入系统锁屏，平时沿用用户设置。/ Lock during playback and respect the normal power key binding otherwise.
+    s_view=READING;s_text="text";test_power_turn=true;test_turn_direction=0;
+    s_tts_playing=true;
+    assert(on_power_short(&ctx)==APP_REDRAW_NONE&&test_turn_direction==0);
+    s_tts_playing=false;
+    assert(on_power_short(&ctx)==APP_REDRAW_DONE&&test_turn_direction==1);
+    test_power_turn=false;
     test_idle_progress();
     test_close_progress();
     // 连续失败必须解锁后关书，且不写空布局进度或准备插图。/ Double failures close after unlock without saving empty-layout progress or preparing images.

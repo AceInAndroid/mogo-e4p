@@ -20,6 +20,7 @@
 #define MAX_NODES 1000
 #define MAX_DEPTH 12
 #define JOURNAL ".mogo-category-op"
+#define MOVE_JOURNAL ".mogo-book-move"
 typedef struct { uint32_t magic, tree, size, checksum; char old[CAP], next[CAP]; } intent_t;
 static void *buffer(size_t n) {
 #ifdef ESP_PLATFORM
@@ -45,6 +46,11 @@ static bool below(const char *root, const char *path) {
         if (end && !*p) return false;
     }
     return true;
+}
+static bool movable_path(const char *root, const char *path) {
+    if (!below(root, path)) return false;
+    // 固件侧车、意图日志等隐藏路径不属于用户移动。/ Keep service sidecars and journals out of user moves.
+    return path[strlen(root) + 1] != '.' && !strstr(path + strlen(root) + 1, "/.");
 }
 static bool category(const char *root, const char *path) {
     return below(root, path) && !strchr(path + strlen(root) + 1, '/') && path[strlen(root) + 1] != '.';
@@ -90,19 +96,22 @@ static esp_err_t vacant(const char *path) {
     if (!stat(path, &st)) return ESP_ERR_INVALID_STATE;
     return errno == ENOENT ? ESP_OK : ESP_FAIL;
 }
-bool book_category_pending(const char *root) {
+static bool journal_pending(const char *root, const char *journal) {
     char path[CAP]; struct stat st;
-    if (!root || !join(root, JOURNAL, path)) return true;
+    if (!root || !join(root, journal, path)) return true;
     return !stat(path, &st) || errno != ENOENT;
 }
+bool book_category_pending(const char *root) { return journal_pending(root, JOURNAL); }
+bool book_move_pending(const char *root) { return journal_pending(root, MOVE_JOURNAL); }
+
 static uint32_t checksum(const intent_t *in) {
     intent_t copy = *in; copy.checksum = 0;
     const unsigned char *bytes = (const unsigned char *)&copy; uint32_t h = UINT32_C(2166136261);
     for (size_t i = 0; i < sizeof(copy); ++i) h = (h ^ bytes[i]) * UINT32_C(16777619);
     return h;
 }
-static esp_err_t save_intent(const char *root, const intent_t *in) {
-    char path[CAP]; if (!join(root, JOURNAL, path)) return ESP_ERR_INVALID_SIZE;
+static esp_err_t save_intent(const char *root, const char *journal, const intent_t *in) {
+    char path[CAP]; if (!join(root, journal, path)) return ESP_ERR_INVALID_SIZE;
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return ESP_ERR_INVALID_STATE;
     bool ok = write(fd, in, sizeof(*in)) == sizeof(*in) && fsync(fd) == 0;
@@ -112,13 +121,13 @@ static esp_err_t save_intent(const char *root, const intent_t *in) {
     return ok ? ESP_OK : ESP_FAIL;
 }
 static esp_err_t walk(const char *old, const char *next, unsigned depth, unsigned *nodes,
-                       bool apply, book_path_state_extra_fn extra) {
+                       bool apply, bool user_move, book_path_state_extra_fn extra) {
     if (depth > MAX_DEPTH || ++*nodes > MAX_NODES) return ESP_ERR_INVALID_SIZE;
     const char *path = apply ? next : old;
     struct stat st;
     if (inspect(path, &st)) return ESP_FAIL;
     if (S_ISREG(st.st_mode)) {
-        if (!book_file(path)) return ESP_OK;
+        if (!book_file(old) && (!user_move || !book_file(next))) return ESP_OK;
         if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) return ESP_ERR_INVALID_SIZE;
         if (apply) return book_path_state_relocate(old,next,(uint32_t)st.st_size,extra);
         esp_err_t err=book_path_state_prepare(old,next);
@@ -134,7 +143,7 @@ static esp_err_t walk(const char *old, const char *next, unsigned depth, unsigne
         if (!entry) { if (errno) err = ESP_FAIL; break; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         if (!join(old, entry->d_name, paths) || !join(next, entry->d_name, paths + CAP)) { err = ESP_ERR_INVALID_SIZE; break; }
-        err = walk(paths, paths + CAP, depth + 1, nodes, apply, extra);
+        err = walk(paths, paths + CAP, depth + 1, nodes, apply, user_move, extra);
         if (err != ESP_OK) break;
 #ifdef ESP_PLATFORM
         vTaskDelay(1);
@@ -143,7 +152,8 @@ static esp_err_t walk(const char *old, const char *next, unsigned depth, unsigne
     free(paths); if (closedir(dir)) err = ESP_FAIL;
     return err;
 }
-static esp_err_t finish_intent(const char *root, intent_t *in, book_path_state_extra_fn extra) {
+static esp_err_t finish_intent(const char *root, const char *journal, intent_t *in,
+                               bool user_move, book_path_state_extra_fn extra) {
     struct stat a, b;
     int from = stat(in->old, &a), from_errno = errno;
     int to = stat(in->next, &b), to_errno = errno;
@@ -153,13 +163,13 @@ static esp_err_t finish_intent(const char *root, intent_t *in, book_path_state_e
     } else if (!(from < 0 && from_errno == ENOENT && to == 0)) return ESP_ERR_INVALID_STATE;
     if (stat(in->next, &b) || (in->tree ? !S_ISDIR(b.st_mode) : (!S_ISREG(b.st_mode) || b.st_size != in->size))) return ESP_ERR_INVALID_STATE;
     unsigned nodes = 0;
-    esp_err_t err = walk(in->old, in->next, 0, &nodes, true, extra);
+    esp_err_t err = walk(in->old, in->next, 0, &nodes, true, user_move, extra);
     if (err != ESP_OK) return err;
-    char path[CAP]; if (!join(root, JOURNAL, path)) return ESP_ERR_INVALID_SIZE;
+    char path[CAP]; if (!join(root, journal, path)) return ESP_ERR_INVALID_SIZE;
     return unlink(path) ? ESP_FAIL : ESP_OK;
 }
-esp_err_t book_category_recover(const char *root, book_path_state_extra_fn extra) {
-    char path[CAP]; if (!root || !join(root, JOURNAL, path)) return ESP_ERR_INVALID_ARG;
+static esp_err_t recover(const char *root, const char *journal, bool user_move, book_path_state_extra_fn extra) {
+    char path[CAP]; if (!root || !join(root, journal, path)) return ESP_ERR_INVALID_ARG;
     FILE *file = fopen(path, "rb");
     if (!file) return errno == ENOENT ? ESP_OK : ESP_FAIL;
     intent_t *in = buffer(sizeof(*in));
@@ -168,23 +178,48 @@ esp_err_t book_category_recover(const char *root, book_path_state_extra_fn extra
     if (fclose(file)) ok = false;
     ok = ok && in->magic == UINT32_C(0x4d434f31) && in->tree <= 1 && in->checksum == checksum(in) &&
         memchr(in->old, 0, CAP) && memchr(in->next, 0, CAP) && below(root, in->old) && below(root, in->next) &&
-        strcmp(in->old, in->next) && (in->tree ? (category(root, in->old) && category(root, in->next)) : (book_file(in->old) && book_file(in->next)));
-    esp_err_t err = ok ? finish_intent(root, in, extra) : ESP_ERR_INVALID_STATE;
+        strcmp(in->old, in->next);
+    if (ok && user_move) ok = movable_path(root, in->old) && movable_path(root, in->next) &&
+        !below(in->old, in->next);
+    else if (ok) ok = in->tree ? category(root, in->old) && category(root, in->next) :
+        book_file(in->old) && book_file(in->next);
+    esp_err_t err = ok ? finish_intent(root, journal, in, user_move, extra) : ESP_ERR_INVALID_STATE;
     free(in); return err;
 }
-static esp_err_t transact(const char *root, const char *old, const char *next, bool tree, book_path_state_extra_fn extra) {
-    esp_err_t err = book_category_recover(root, extra);
+esp_err_t book_category_recover(const char *root, book_path_state_extra_fn extra) {
+    return recover(root, JOURNAL, false, extra);
+}
+esp_err_t book_move_recover(const char *root, book_path_state_extra_fn extra) {
+    return recover(root, MOVE_JOURNAL, true, extra);
+}
+static esp_err_t transact(const char *root, const char *old, const char *next, bool tree,
+                          bool user_move, book_path_state_extra_fn extra) {
+    const char *journal = user_move ? MOVE_JOURNAL : JOURNAL;
+    esp_err_t err = recover(root, journal, user_move, extra);
     if (err != ESP_OK) return err;
     err = vacant(next); if (err != ESP_OK) return err;
     unsigned nodes = 0;
-    err = walk(old, next, 0, &nodes, false, NULL); if (err != ESP_OK) return err;
+    err = walk(old, next, 0, &nodes, false, user_move, NULL); if (err != ESP_OK) return err;
     struct stat st; if (stat(old, &st)) return ESP_ERR_NOT_FOUND;
     intent_t *in = buffer(sizeof(*in)); if (!in) return ESP_ERR_NO_MEM;
     memset(in, 0, sizeof(*in)); in->magic = UINT32_C(0x4d434f31); in->tree = tree;
     in->size = tree ? 0 : (uint32_t)st.st_size; strcpy(in->old, old); strcpy(in->next, next); in->checksum = checksum(in);
-    err = save_intent(root, in);
-    if (err == ESP_OK) err = finish_intent(root, in, extra);
+    err = save_intent(root, journal, in);
+    if (err == ESP_OK) err = finish_intent(root, journal, in, user_move, extra);
     free(in); return err;
+}
+esp_err_t book_move_path(const char *root, const char *old, const char *next, book_path_state_extra_fn extra) {
+    if (!movable_path(root, old) || !movable_path(root, next) || !strcmp(old, next) || below(old, next))
+        return ESP_ERR_INVALID_ARG;
+    struct stat st;
+    if (inspect(old, &st)) return ESP_ERR_NOT_FOUND;
+    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return ESP_ERR_NOT_SUPPORTED;
+    if (S_ISREG(st.st_mode) && !book_file(old) && !book_file(next)) {
+        // 普通文件无阅读侧车，仍使用同卷重命名。/ Ordinary files have no reading sidecars; use a same-volume rename.
+        esp_err_t err = vacant(next);
+        return err != ESP_OK ? err : rename(old, next) ? ESP_FAIL : ESP_OK;
+    }
+    return transact(root, old, next, S_ISDIR(st.st_mode), true, extra);
 }
 esp_err_t book_category_create(const char *root, const char *name, char out[CAP]) {
     if (!root || !out || !book_category_name_valid(name) || !join(root, name, out) || !category(root, out)) return ESP_ERR_INVALID_ARG;
@@ -198,14 +233,14 @@ esp_err_t book_category_check_rename(const char *root,const char *source,const c
     if (!category(root,source) || !book_category_name_valid(name) || !join(root,name,next)) return ESP_ERR_INVALID_ARG;
     if (!strcmp(next,source)) return ESP_OK;
     esp_err_t err=vacant(next);
-    return err==ESP_OK ? walk(source,next,0,&nodes,false,check) : err;
+    return err==ESP_OK ? walk(source,next,0,&nodes,false,false,check) : err;
 }
 esp_err_t book_category_rename(const char *root, const char *source, const char *name, book_path_state_extra_fn extra) {
     char next[CAP]; struct stat st;
     if (!category(root, source) || !book_category_name_valid(name) || !join(root, name, next)) return ESP_ERR_INVALID_ARG;
     if (inspect(source, &st) || !S_ISDIR(st.st_mode)) return ESP_ERR_NOT_FOUND;
     if (!strcmp(source, next)) return book_category_pending(root) ? ESP_ERR_INVALID_STATE : ESP_OK;
-    return transact(root, source, next, true, extra);
+    return transact(root, source, next, true, false, extra);
 }
 static esp_err_t move_target(const char *root, const char *source, const char *destination, char next[CAP]) {
     struct stat st;
@@ -222,7 +257,7 @@ static esp_err_t move_target(const char *root, const char *source, const char *d
 esp_err_t book_category_move(const char *root, const char *source, const char *destination, book_path_state_extra_fn extra) {
     char next[CAP]; esp_err_t err = move_target(root, source, destination, next);
     if (err != ESP_OK || !strcmp(source, next)) return err;
-    return transact(root, source, next, false, extra);
+    return transact(root, source, next, false, false, extra);
 }
 esp_err_t book_category_plan_move(const char *root, const char *source, const char *destination, char next[CAP]) {
     if (!root || !source || !destination || !next) return ESP_ERR_INVALID_ARG;

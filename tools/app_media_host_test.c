@@ -58,6 +58,9 @@ bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void theme_bg_on_media_lost(void){}
 void theme_bg_on_media_ready(void){}
+void cloud_sync_media_lost(void){}
+const void *sync_apply_firmware_ops(void){return NULL;}
+int sync_inbox_process(const char *root_dir,const void *ops,void *summary){(void)root_dir;(void)ops;(void)summary;return 0;}
 void ui_header_bg_release(void){}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
@@ -172,3 +175,5 @@ int main(void) {
     puts("PASS: media loss ordering, mount recovery/throttling, USB ownership, optional callbacks and font retry boundaries");
     return 0;
 }
+
+bool storage_jobs_annotation_export_quiesce(unsigned timeout){(void)timeout;return true;}

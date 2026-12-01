@@ -84,6 +84,16 @@ static void slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item
     case APP_READER_SLOT_DATE:
         chrome_copy(buf, cap, d->date ? d->date : "");
         break;
+    case APP_READER_SLOT_CHAPTER_REMAIN: {
+        unsigned remain = d->page_count > d->page + 1 ? d->page_count - d->page - 1 : 0;
+        if (!remain) chrome_copy(buf, cap, ui_tr("本章末页"));
+        else {
+            unsigned mins = (remain * 2 + 2) / 3;
+            if (!mins) mins = 1;
+            snprintf(buf, cap, ui_tr("本章剩%u页·约%u分"), remain, mins);
+        }
+        break;
+    }
     default:
         break; // 不显示与电量图标在这里都没有文本。/ Blank and the battery icon carry no text here.
     }
@@ -275,6 +285,7 @@ const char *reader_chrome_item_label(app_reader_slot_item_t item) {
         [APP_READER_SLOT_BATTERY] = "电量",
         [APP_READER_SLOT_DATE] = "日期星期",
         [APP_READER_SLOT_ICON_BATTERY] = "电量图标",
+        [APP_READER_SLOT_CHAPTER_REMAIN] = "本章剩余",
     };
     return labels[item >= 0 && item < APP_READER_SLOT_COUNT ? item : APP_READER_SLOT_BLANK];
 }

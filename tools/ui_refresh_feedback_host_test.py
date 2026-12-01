@@ -93,7 +93,7 @@ static void ui_notepad_line(uint8_t *fb,int r,bool selecting,bool selected,bool 
     (void)fb;(void)selecting;(void)selected;(void)pressed;(void)fast;(void)title;
     assert(r==9&&!strcmp(author,"Test")&&pct==100);++test_notepad_draws;
 }
-static bool s_cover_batch_present_pending,s_reader_tools_toggle,s_reader_footer_strong,s_reader_stable_frame;
+static bool s_cover_batch_present_pending,s_reader_tools_toggle,s_reader_footer_strong,s_reader_stable_frame,s_tts_sentence_highlight;
 static bool s_shelf_selecting, test_header_background;
 static unsigned test_header_applies;
 static EpdRect test_header_area;
@@ -105,11 +105,19 @@ static EpdRect shelf_header_action_rect(int);
 static EpdRect shelf_manage_rect(void){return shelf_header_action_rect(0);}
 static EpdRect shelf_import_rect(void){return shelf_header_action_rect(1);}
 static bool display_present_begin(void){return true;}
+static bool display_local_feedback_ready(void){return false;}
+static bool display_frame_diff_bounds(const void *hl,EpdRect *bounds){(void)hl;(void)bounds;return false;}
 static void display_present_end(bool held){assert(held);}
 static app_redraw_t dictionary_dismiss(void);
 static int s_presented_panel;
 static bool s_dictionary_presented,s_dictionary_feedback_pending;
 static bool s_reader_notice_presented;
+static unsigned s_annotation_id;
+static void *s_note_editor;
+static bool s_tts_playing, s_tts_restart_pending;
+static void reader_tts_stop(bool remember){assert(!remember);s_tts_playing=false;}
+#define BOOK_TOC_CHAPTERS 0
+static void book_center_select(app_ctx_t *ctx,int tab){(void)ctx;assert(tab==BOOK_TOC_CHAPTERS);}
 static struct {bool active;} s_dictionary_selection;
 static struct {bool open;int top;} s_dictionary_view;
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;s_dictionary_view.open=false;return APP_REDRAW_PAGE;}

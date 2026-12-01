@@ -8,6 +8,7 @@
 
 typedef struct {
     reader_session_t *session; ///< 同步借用书源与书籍信息 / Synchronously borrowed source and book metadata
+    uint32_t *read_seconds; ///< 可选，成功后返回已保存时长 / Optional saved duration after a successful open
     int *px; ///< 页面正文字号，在选好进度后按全局设置更新 / Page body size, updated from global settings after progress selection
     bool (*reserve)(const char *path); ///< 幂等预留待保存进度；旧书交还前后各一次 / Idempotent pending-progress reservation, once before and once after old-book handoff
     void (*replace)(void); ///< 保存旧进度、释放旧书，再激活阅读字体，显隐沿用当前设置 / Save old progress, release the old book, then activate reading fonts using current bar settings

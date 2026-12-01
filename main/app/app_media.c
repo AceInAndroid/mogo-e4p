@@ -14,12 +14,14 @@
 #include "ui_avatar.h"
 #include "ui_header_bg.h"
 #include "theme_bg_service.h"
+#include "cloud_sync_service.h"
 #include "book/book_cover_jobs.h"
 #include "book/book_lock_collage.h"
 #include "book/reader_prefetch.h"
 #include "storage_jobs.h"
 #include "lock_style_images.h"
 #include "usb_storage.h"
+#include "sync_apply_engine.h"
 
 // 失效锁存后卡回位的自动重挂间隔；重挂本身失败时下次再试。
 // Auto-remount interval once a latched card is back; a failed remount retries next time.
@@ -78,11 +80,15 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     *mounted = ready;
     if (ready) *invalidated = false;
     if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); }
-    if (gained) theme_bg_on_media_ready();
+    if (gained) {
+        theme_bg_on_media_ready();
+        (void)sync_inbox_process("/sdcard", sync_apply_firmware_ops(), NULL);
+    }
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;
     *invalidated = true;
     theme_bg_on_media_lost();
+    cloud_sync_media_lost();
     ui_header_bg_release();
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     cloudzao_media_lost();

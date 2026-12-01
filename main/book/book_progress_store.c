@@ -31,15 +31,16 @@ static unsigned bucket(const char* path) {
     return digest(path, strlen(path)) % BUCKETS;
 }
 static size_t row_len(const uint8_t* row) {
-    return PROGRESS_HEADER + row[22] + ((size_t)row[23] << 8);
+    return PROGRESS_HEADER + progress_path_len(row) + (row[3] == 3 ? PROGRESS_TIME_BYTES : 0);
 }
 bool progress_record_valid(const char* key, const uint8_t* data, size_t len) {
     if (!key || !data || len <= PROGRESS_HEADER + 1 || len > PROGRESS_CAP ||
-        memcmp(data, "RPB", 3) || (data[3] != 1 && data[3] != 2) ||
+        memcmp(data, "RPB", 3) || (data[3] < 1 || data[3] > 3) ||
         (data[3] == 1 && len > PROGRESS_HEADER + 160) || row_len(data) != len)
         return false;
     const char* owner = (const char*)data + PROGRESS_HEADER;
-    if (strnlen(owner, len - PROGRESS_HEADER) != len - PROGRESS_HEADER - 1) return false;
+    size_t path_len = progress_path_len(data);
+    if (path_len < 2 || path_len > BOOK_STORE_PATH_MAX || strnlen(owner, path_len) != path_len - 1) return false;
     char expected[11];
     progress_key(owner, expected);
     return !strcmp(expected, key);
@@ -91,13 +92,17 @@ static esp_err_t read_file(const char* file, unsigned id, block_t* b) {
             for (size_t i = 0; e == ESP_OK && i < b->len;) {
                 const uint8_t* r = b->data + i;
                 if (b->len - i < PROGRESS_HEADER || row_len(r) > b->len - i ||
-                    row_len(r) > PROGRESS_CAP || row_len(r) <= PROGRESS_HEADER ||
-                    r[row_len(r) - 1]) {
+                    row_len(r) > PROGRESS_CAP || row_len(r) <= PROGRESS_HEADER) {
                     e = ESP_ERR_INVALID_STATE;
                     break;
                 }
                 const char* p = (const char*)r + PROGRESS_HEADER;
                 char key[11];
+                size_t path_len = progress_path_len(r);
+                if (path_len < 2 || p[path_len - 1] != 0) {
+                    e = ESP_ERR_INVALID_STATE;
+                    break;
+                }
                 progress_key(p, key);
                 if (!progress_record_valid(key, r, row_len(r)) || bucket(p) != id)
                     e = ESP_ERR_INVALID_STATE;

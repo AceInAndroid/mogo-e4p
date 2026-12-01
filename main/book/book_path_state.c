@@ -1,6 +1,7 @@
 /* 中文：保留进度原始序号、书签、收藏、书名和隐藏状态；先复制、后清理。
  * English: Preserve raw progress order, bookmarks, favorites, titles and hidden state; copy before cleanup. */
 #include "book_path_state.h"
+#include "book_annotation_store.h"
 #include "book_bookmark_format.h"
 #include "book_progress.h"
 #include "nvs.h"
@@ -112,7 +113,7 @@ esp_err_t book_path_state_prepare(const char *old, const char *next) {
         esp_err_t err = check_or_copy(k, old, next, false);
         if (err != ESP_OK) return err;
     }
-    return ESP_OK;
+    return book_annotation_store_prepare_move(old, next);
 }
 esp_err_t book_path_state_relocate(const char *old, const char *next, uint32_t size, book_path_state_extra_fn extra) {
     if (!paths_ok(old, next)) return ESP_ERR_INVALID_ARG;
@@ -133,6 +134,7 @@ esp_err_t book_path_state_relocate(const char *old, const char *next, uint32_t s
         if (err == ESP_OK) err = nvs_commit(h);
     }
     nvs_close(h);
+    if (err == ESP_OK) err = book_annotation_store_relocate(old, next);
     if (err == ESP_OK && extra) err = extra(old, next, size);
     if (err != ESP_OK) return err;
     // 全部副本及附属记录可靠后再清旧键；任一步失败都由卡上日志重试。

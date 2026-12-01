@@ -38,6 +38,11 @@
  * Provisioning lists and confirmation keep the main tabs active; the password editor keeps its input actions, and connected STA persists after exit.
  * Navigation waits for an active upload; USB exit disconnects the host before local remount.
  */
+#include "tts_http_client.h"
+#include "tts_service.h"
+#include "ai_http_client.h"
+#include "ai_service.h"
+#include "sync_apply_engine.h"
 #include "../ui/ui_locale.h"
 #include <stdio.h>
 #include <string.h>
@@ -46,6 +51,9 @@
 #include "app.h"
 #include "book_store.h"
 #include "book_progress.h"
+#include "book_annotation_store.h"
+#include "book_category_ops.h"
+#include "book_bookmark_store.h"
 #include "book_title.h"
 #include "display.h"
 #include "display_refresh.h"
@@ -109,6 +117,37 @@ static int64_t s_usb_retry_ms;
 static bool s_usb_host_connected;
 static uint64_t s_usb_capacity_bytes;
 
+static esp_err_t transfer_sync_info(char *json_out, size_t cap) {
+    if (!json_out || !cap) return ESP_ERR_INVALID_ARG;
+    const char *name = app_settings_device_name();
+    int n = snprintf(json_out, cap,
+                     "{\"name\":\"%s\",\"screen\":\"684x1216\",\"proto\":1,\"sd\":%s,\"free_bytes\":%llu}",
+                     name ? name : "mogo", s_root.is_flash ? "false" : "true",
+                     (unsigned long long)book_store_free_bytes(&s_root));
+    return (n > 0 && (size_t)n < cap) ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+static esp_err_t transfer_sync_push(const char *envelope_json, size_t envelope_len,
+                                    const char *staged_path, char *resp_json, size_t resp_cap) {
+    sync_envelope_t env = {0};
+    if (!sync_envelope_parse_json(envelope_json, envelope_len, &env)) {
+        if (resp_json && resp_cap) snprintf(resp_json, resp_cap, "{\"error\":\"invalid envelope\"}");
+        return ESP_ERR_INVALID_ARG;
+    }
+    sync_apply_result_t res = {0};
+    esp_err_t err = sync_apply_staged_file(s_root.path, &env, staged_path, sync_apply_firmware_ops(), &res);
+    if (resp_json && resp_cap) {
+        if (err == ESP_OK) {
+            snprintf(resp_json, resp_cap, "{\"ok\":true,\"kind\":\"%s\",\"applied\":%s,\"ota_ready\":%s}",
+                     sync_kind_name(env.kind), res.applied ? "true" : "false", res.ota_ready ? "true" : "false");
+        } else {
+            snprintf(resp_json, resp_cap, "{\"ok\":false,\"error\":\"%s\"}",
+                     res.message[0] ? res.message : esp_err_to_name(err));
+        }
+    }
+    return err;
+}
+
 static uint32_t s_signature_revision, s_signature_seen;
 static bool transfer_signature_get(char *out, size_t cap) {
     const char *text = app_settings_status_signature();
@@ -129,6 +168,7 @@ static bool transfer_book_file(const char *path) {
 
 static void transfer_file_deleted(const char *path) {
     if (transfer_book_file(path)) {
+        (void)book_annotation_store_forget(path);
         (void)book_progress_forget(path);
         (void)book_title_clear(path);
     }
@@ -137,14 +177,17 @@ static void transfer_file_deleted(const char *path) {
     if (!strcmp(app_settings_wallpaper_path(), path)) app_settings_set_wallpaper_path("");
 }
 
+static esp_err_t transfer_file_rename(const char *old_path, const char *new_path) {
+    esp_err_t err = book_move_recover("/sdcard", book_bookmark_store_relocate);
+    return err == ESP_OK ? book_move_path("/sdcard", old_path, new_path, book_bookmark_store_relocate) : err;
+}
+
 static bool transfer_file_moved(const char *old_path, const char *new_path, uint32_t size) {
     (void)size;
-    bool saved = !transfer_book_file(old_path) || (book_progress_move_path(old_path, new_path) == ESP_OK &&
-        book_title_clear(old_path) == ESP_OK);
     if (!strcmp(app_settings_system_font_path(), old_path)) app_settings_set_system_font_path(new_path);
     if (!strcmp(app_settings_font_path(), old_path)) app_settings_set_font_path(new_path);
     if (!strcmp(app_settings_wallpaper_path(), old_path)) app_settings_set_wallpaper_path(new_path);
-    return saved;
+    return true;
 }
 
 static bool transfer_set_wallpaper(const char *path) {
@@ -2324,6 +2367,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         }
         if (s_usb_retry_ms && ctx->now_ms - s_usb_retry_ms < 250) return APP_REDRAW_NONE;
         s_usb_retry_ms = ctx->now_ms;
+        if (!tts_service_stop_sync(500)) return APP_REDRAW_NONE;
         esp_err_t err = usb_storage_start();
         if (err == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
         s_usb_start_pending = false;
@@ -2347,10 +2391,14 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                 .root_dir = s_root.path, .is_flash = s_root.is_flash,
                 .locale = ui_locale_tag(), .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_capacity_roots[s_root.is_flash],
                 .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
+                .file_rename_cb = transfer_file_rename,
                 .file_moved_cb = transfer_file_moved,
                 .wallpaper_set_cb = transfer_set_wallpaper,
                 .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                 .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,
+                .tts_config_cb = tts_config_save_json,
+                .ai_config_cb = ai_config_save_json,
+                .sync_info_cb = transfer_sync_info, .sync_push_cb = transfer_sync_push,
                 .title_get_cb = NULL, .title_set_cb = NULL};
             err = start_owned_session(&cfg);
             if (err == ESP_OK) s_free = book_store_free_bytes(&s_root);

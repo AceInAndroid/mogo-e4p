@@ -21,6 +21,7 @@ typedef struct {
     EpdRect body_area; ///< 阅读正文带 / Reader body band
     EpdRect status_area; ///< 随翻页更新的顶部带 / Top band refreshed with page turns
     EpdRect footer_area; ///< 可见页脚带 / Visible footer band
+    EpdRect tools_top_area; ///< 工具顶部覆盖带 / Top toolbar band
     EpdRect tools_area; ///< 阅读工具栏覆盖带 / Reader tools band
     EpdRect screen_area; ///< 完整逻辑屏幕 / Complete logical screen
     e0470_turn_dir_t water_dir; ///< 水波纹方向 / Water-turn direction
@@ -37,6 +38,7 @@ typedef struct {
     bool closing_panel_to_text; ///< 面板收起回到纯文字 / Closing a panel onto text
     bool closing_notice; ///< 提示收起后整屏归一 / Normalize the whole screen after dismissing a notice
     bool feedback; ///< 书架按压局部反馈 / Shelf press feedback
+    bool sentence_highlight; ///< 当前页只切换朗读句。/ The spoken sentence changed on the same page.
     bool turn_pending; ///< 普通文字或整页漫画翻页 / Ordinary text or full-page comic turn
     bool water_turn_pending; ///< 已允许水波纹翻页 / Approved water turn
     bool status_pending; ///< 本次翻页顶部状态有变化 / Top status changed for this turn

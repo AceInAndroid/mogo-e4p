@@ -3,6 +3,7 @@
  * English: Execute shelf management synchronously, retaining deletion reservation, metadata retries and batch compaction order.
  */
 #include "book_shelf_manage.h"
+#include "book_annotation_store.h"
 #include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -61,7 +62,8 @@ book_shelf_manage_result_t book_shelf_manage_one(const book_shelf_management_t *
         } else delete_retry_discard(management->retries, entry->path);
     } else {
         management->discard_progress(entry->path);
-        err = book_progress_forget(entry->path);
+        err = delete_file && *removed ? book_annotation_store_forget(entry->path) : ESP_OK;
+        if (err == ESP_OK) err = book_progress_forget(entry->path);
     }
     if (err == ESP_OK) delete_retry_discard(management->retries, entry->path);
     return (book_shelf_manage_result_t){err, false};

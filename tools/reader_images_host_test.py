@@ -42,6 +42,8 @@ unit = r'''
 #include "book_policy.h"
 #define ui_tr(s) (s)
 #include "reader_chapter.h"
+static reader_chapter_t s_tts_next_content;
+static size_t s_tts_staged_chapter=SIZE_MAX;
 #include "book_source.h"
 static reader_session_t s_reader_session = {.position = {.chapter = 3}, .book = {.path = "test"}};
 #define s_chapter s_reader_session.position.chapter
@@ -49,6 +51,7 @@ static reader_session_t s_reader_session = {.position = {.chapter = 3}, .book = 
 esp_err_t book_open(const char *path){(void)path;return ESP_OK;}
 void book_close(void){}
 static void reader_bind_chapter(void);
+static void annotations_bind(size_t chapter){(void)chapter;}
 void verify_recovered_image_output(bool page_redraw, bool image_page, bool gray_refresh);
 typedef struct {bool touched;} test_touch_t;
 typedef struct {int leaf; int64_t now_ms,last_input_ms; bool consumed,pressed,released,request_app,request_menu,request_return; test_touch_t *touch;} app_ctx_t;

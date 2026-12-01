@@ -10,7 +10,8 @@
 static bool shutdown_ok, image_ok, cover_ok, avatar_ok, library_ok;
 static unsigned expected_timeout, calls;
 
-static bool font_ok=true, theme_bg_ok=true;
+static bool export_ok=true, font_ok=true, theme_bg_ok=true;
+bool storage_jobs_annotation_export_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout);return export_ok;}
 bool font_download_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout);return font_ok;}
 bool theme_bg_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout);return theme_bg_ok;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms) {
@@ -50,12 +51,16 @@ int main(void) {
                 avatar_ok = avatar;
                 library_ok = library;
                 calls = 0;
-                assert(storage_jobs_quiesce(expected_timeout) == (shutdown_ok && image_ok && cover_ok && avatar_ok && library_ok));
+                bool have = storage_jobs_quiesce(expected_timeout);
+                bool want = shutdown_ok && image_ok && cover_ok && avatar_ok && library_ok;
+                if (have != want) fprintf(stderr, "handoff: have=%d want=%d export=%d font=%d theme=%d completed=%u timeout=%u\n", have, want, export_ok, font_ok, theme_bg_ok, calls, expected_timeout);
+                assert(have == want);
                 assert(calls == (!shutdown_ok?1u:!image_ok?2u:!cover_ok?3u:avatar_ok?5u:4u));
             }
         }
     }
     calls=0;font_ok=false;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
     font_ok=true;theme_bg_ok=false;calls=0;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
+    theme_bg_ok=true;export_ok=false;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
     puts("PASS: shutdown art and lock images before cover, avatar and mini-library, short-circuit failure, repeated handoffs and per-job timeout propagation");
 }

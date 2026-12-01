@@ -155,3 +155,9 @@ esp_err_t board_ioe_wake(void);
 #ifdef __cplusplus
 }
 #endif
+
+/// E-INK4 Plus 音频协处理器连线，GPIO 号为 S31 侧。/ E-INK4 Plus coprocessor wiring, numbered on the S31 side.
+typedef struct { int bclk, ws, dout, uart_tx, uart_rx; } board_audio_pins_t;
+bool board_audio_pins(board_audio_pins_t *pins);
+/// 控制 P04 功放使能，保留 P14 的 4G/蓝牙共享电源。/ Control P04 amp enable, preserving the P14 shared 4G/Bluetooth rail.
+esp_err_t board_audio_amplifier(bool enabled);

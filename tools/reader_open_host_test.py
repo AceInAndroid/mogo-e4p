@@ -88,6 +88,7 @@ static bool s_reader_entry_full,s_reader_image_refresh_pending,s_clear_confirm,s
 static bool s_landscape_notice_open,s_landscape_notice_mute;
 static int s_shelf_key_delta,s_shelf_key_pressed,s_px,s_view,s_reader_panel;
 static unsigned s_stats_last_ms,s_stats_activity_ms,s_session_read_ms,s_session_turns,s_turns,s_unsaved;
+static uint32_t s_book_read_seconds,s_book_checkpoint_seconds;
 static size_t s_selected_toc,s_jump_offset,s_chapter_lead_skip,s_chapter_lead_height,s_chapter_lead_width;
 static reader_dims_ctx_t s_reader_dims_ctx;
 static const char *s_text;
@@ -211,6 +212,21 @@ static void copy_text(char *dst,size_t cap,const char *src);
 static pending_progress_t *pending_find(const char *path);
 static void pending_discard(const char *path);
 static bool pending_reserve(const char *path);
+typedef struct {bool headset;char address[13];} tts_audio_default_t;
+static struct {bool headset;char address[13];} s_tts_options;
+static tts_audio_default_t tts_audio_default_load(void){return (tts_audio_default_t){0};}
+static void reader_tts_stop(bool remember){assert(!remember);}
+static void *s_annotation_marks, *s_center_bookmarks;
+typedef struct {unsigned count;} mock_annotations_t;
+static mock_annotations_t s_annotations;
+static int s_book_center_tab;
+static size_t s_center_delete;
+#define BOOK_TOC_CHAPTERS 0
+static void mm_free(void *pointer){free(pointer);}
+static void book_annotation_store_close(mock_annotations_t *store){assert(store==&s_annotations);}
+static int book_annotation_store_open(mock_annotations_t *store,const char *path){assert(store==&s_annotations && path && *path);return 0;}
+static void annotations_bind(size_t chapter){(void)chapter;}
+void book_layout_set_marks(const book_layout_mark_t *marks,size_t count){assert(!marks&&!count);}
 static void free_book(void);
 static void save_progress(void){event('S');if(!*s_reader_session.book.path)return;pending_progress_t *p=pending_find(s_reader_session.book.path);assert(p);if(save_fails){p->dirty=true;p->value=(book_progress_t){.file_size=s_reader_session.book.file_size,.chapter=4,.byte_off=321,.px=20};}else p->dirty=false;}
 '''

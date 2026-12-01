@@ -22,3 +22,9 @@ esp_err_t book_category_remove(const char *root, const char *source, const char 
 /// 卡内只有一个未完成操作；先恢复它再允许扫描/新写操作，失败保留日志。
 /// One unfinished operation per card; recover before scanning/new mutations, retaining the journal on failure.
 esp_err_t book_category_recover(const char *root, book_path_state_extra_fn extra);
+
+/// 文件页和网页共用的同卷重命名。已移动但附属记录失败时由意图日志恢复。
+/// Shared same-volume move for device and web; replay an intent if metadata failed after the rename.
+bool book_move_pending(const char *root);
+esp_err_t book_move_recover(const char *root, book_path_state_extra_fn extra);
+esp_err_t book_move_path(const char *root, const char *old, const char *next, book_path_state_extra_fn extra);

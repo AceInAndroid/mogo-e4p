@@ -166,7 +166,12 @@ typedef struct {
     int x, y, width, height; ///< 推进字格 / Pen advance cell
 } ttf_glyph_position_t;
 typedef void (*ttf_glyph_observer_fn)(void *context, const ttf_glyph_position_t *position);
-typedef struct { ttf_glyph_observer_fn record; void *context; } ttf_glyph_observer_t;
+typedef uint8_t (*ttf_glyph_background_fn)(void *context, size_t start, size_t end, uint8_t background);
+typedef struct {
+    ttf_glyph_observer_fn record;
+    void *context;
+    ttf_glyph_background_fn background;
+} ttf_glyph_observer_t;
 
 /// 可选逐字观察；空观察器保持原像素与推进。/ Optional observation with unchanged pixels and advances.
 void ttf_draw_text_px_observed(uint8_t *fb, int x, int y, int px, const char *text,

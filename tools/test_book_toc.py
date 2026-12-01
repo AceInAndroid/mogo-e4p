@@ -122,6 +122,11 @@ esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
 }
 size_t book_navigation_chapter(size_t position){return position+nav_shift;}
 int main(void){
+    assert(book_toc_tab_at(239,155)==BOOK_TOC_CHAPTERS);
+    assert(book_toc_tab_at(240,155)==BOOK_TOC_NOTES);
+    assert(book_toc_tab_at(443,216)==BOOK_TOC_NOTES);
+    assert(book_toc_tab_at(444,216)==BOOK_TOC_BOOKMARKS);
+    assert(book_toc_tab_at(648,210)==-1 && book_toc_tab_at(342,217)==-1);
     assert(book_toc_pages(0)==1 && book_toc_pages(7)==1 && book_toc_pages(8)==2);
     assert(book_toc_hit(58,110,0,8)==BOOK_TOC_BACK);
     assert(book_toc_hit(100,270,0,8)==0);

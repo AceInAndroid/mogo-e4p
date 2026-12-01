@@ -579,7 +579,36 @@ static void test_comic_regions(void) {
     puts("comic: one GC16 scan, all rotation and bar combinations, exact odd edges, error baseline and original-table fallback");
 }
 
+static void test_frame_diff_bounds(void) {
+    const size_t stride = 1216 / 2, bytes = stride * 684;
+    uint8_t *front = calloc(bytes, 1), *back = calloc(bytes, 1);
+    assert(front && back);
+    const EpdiyHighlevelState state = {.front_fb = front, .back_fb = back};
+    EpdRect result;
+    full_size_fb = true;
+    const enum EpdRotation saved = rotation;
+    rotation = EPD_ROT_LANDSCAPE;
+    assert(display_frame_diff_bounds(&state, &result));
+    assert(!result.width && !result.height);
+    // 两端分别改变同字节高低位，另保留一个区间内部差异。
+    // Change opposite nibbles at the outer edges, plus a difference within the result.
+    front[2 * stride + 3] = 0x10;
+    front[4 * stride + 25] = 0x01;
+    front[6 * stride + 16] = 0x01;
+    const EpdRect expected[] = {{7,2,44,5}, {2,1165,5,44}, {1165,677,44,5}, {677,7,5,44}};
+    const enum EpdRotation orientations[] = {EPD_ROT_LANDSCAPE, EPD_ROT_PORTRAIT, EPD_ROT_INVERTED_LANDSCAPE, EPD_ROT_INVERTED_PORTRAIT};
+    for (unsigned i = 0; i < sizeof(orientations) / sizeof(orientations[0]); ++i) {
+        rotation = orientations[i];
+        assert(display_frame_diff_bounds(&state, &result));
+        assert(memcmp(&result, &expected[i], sizeof(result)) == 0);
+    }
+    rotation = saved;
+    full_size_fb = false;
+    free(front);
+    free(back);
+}
 int main(void) {
+    test_frame_diff_bounds();
     uint8_t front[FB_BYTES], back[FB_BYTES];
     for (size_t i = 0; i < FB_BYTES; ++i) target[i] = (uint8_t)(i * 37U + 3U);
     memcpy(front, target, FB_BYTES);

@@ -2,28 +2,67 @@
  * 中文：实际键盘与离线组词回归，覆盖词组、跨候选页、模式切换、密码和中途光标。
  * English: Real keyboard/IME regressions for phrases, paging, modes, passwords and mid-text carets.
  */
-#include "../main/ui/ui_keyboard.c"
-#include <assert.h>
-#include <time.h>
-#include "../main/ui/ui_ime_phrases.h"
-int html_test_fail_after = -1;
-static const char *case_label;
-static void draw_rect(EpdRect r) { assert(r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x + r.width <= 684 && r.y + r.height <= 1102); }
-void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){(void)fb;(void)radius;(void)gray;draw_rect(r);}
-void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){(void)fb;(void)radius;(void)gray;draw_rect(r);}
-void epd_draw_line(int a,int b,int c,int d,uint8_t gray,uint8_t *fb){(void)gray;(void)fb;assert(a>=0&&c>=0&&a<684&&c<684&&b>=0&&d>=0&&b<1102&&d<1102);}
-void ui_text_fixed_vc(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFlags align,bool inverse){(void)fb;(void)align;(void)inverse;assert(x>=0&&x<=684&&y>=0&&y<1102&&px>0);assert(text);if(x==64&&y==930)case_label=text;if(!s_panel&&y>=740&&y<964)assert(!strpbrk(text,"0123456789"));}
-int ui_text_fixed_width_px(int px,const char *text){int n=0;for(const unsigned char *p=(const unsigned char *)text;*p;++p)if((*p&192)!=128)n+=*p>=128?px:px/2;return n;}
-void ui_text_input_composition(uint8_t *fb,const char *text,EpdRect r,int px){(void)fb;(void)text;(void)px;draw_rect(r);}
-bool ui_rect_hit(EpdRect r,uint16_t x,uint16_t y){return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;}
-void epd_fill_rect(EpdRect r,uint8_t gray,uint8_t *fb){(void)gray;(void)fb;draw_rect(r);}
-void ui_clear_rect_fast(uint8_t *fb,EpdRect r){(void)fb;draw_rect(r);}
-EpdRect ui_rect_union(EpdRect a,EpdRect b){int x=a.x<b.x?a.x:b.x,y=a.y<b.y?a.y:b.y;int r=a.x+a.width>b.x+b.width?a.x+a.width:b.x+b.width,d=a.y+a.height>b.y+b.height?a.y+a.height:b.y+b.height;return(EpdRect){x,y,r-x,d-y};}
-void ui_text_input_draw(uint8_t *fb,const ui_text_edit_t *edit,EpdRect r,int px,bool masked,const char *suffix){(void)fb;(void)edit;(void)px;(void)masked;(void)suffix;draw_rect(r);}
+#include "keyboard_paint_fixture.inc"
+
 static void type(const char *roman) { s_nine=false; for(;*roman;++roman)letter_key(*roman); }
-static size_t find(const char *text) {for(size_t i=0;i<s_candidates->count;++i)if(!strcmp(s_candidates->items[i].text,text))return i;assert(!"missing candidate");return 0;}
 static void t9(const char *digits) {for(;*digits;++digits){int key=*digits-'1';assert(key>=1&&key<=8);ui_keyboard_tap(120+(key%3)*150,742+(key/3)*78,560,0);}}
 static void no_visible_digits(void) {char shown[UI_IME_RAW_MAX*7+1];composition_text(shown);assert(!strpbrk(shown,"0123456789"));ui_keyboard_draw(NULL,560);for(size_t i=0;i<s_candidates->count;i++)assert(!strpbrk(s_candidates->items[i].text,"0123456789"));}
+
+static void multiline_note(int width, int height) {
+    ui_note_editor_t editor;
+    int keyboard_top = ui_note_editor_keyboard_top(height);
+    int button_y = width > height ? 400 : 408;
+    const int save_x = width - 100;
+    const int newline_x = width > height ? 925 : 342;
+    note_width = width;
+    note_height = height;
+    ui_note_editor_begin(&editor, "摘录", strlen("摘录"), NULL, 0);
+    // Press feedback stays within one key rectangle and leaves the input untouched.
+    assert(ui_keyboard_press(270, keyboard_top + 260, keyboard_top, 1));
+    EpdRect pressed = ui_note_editor_update(NULL, &editor, width, height).area;
+    assert(pressed.y >= keyboard_top && pressed.width < 160 && pressed.height < 80);
+    assert(!editor.text[0] && !ui_keyboard_pending());
+    assert(ui_keyboard_release());
+    (void)ui_note_editor_update(NULL, &editor, width, height);
+    for (unsigned row = 0; row < 3; ++row) {
+        for (const char *digit = "64426"; *digit; ++digit) {
+            int key = *digit - '1';
+            assert(ui_note_editor_tap(&editor, width, height, 120 + key % 3 * 150,
+                keyboard_top + 182 + key / 3 * 78, 0) == UI_NOTE_EDITED);
+            ui_keyboard_update_t update = ui_note_editor_update(NULL, &editor, width, height);
+            assert(update.area.y >= keyboard_top && !update.field && !update.layout);
+        }
+        assert(ui_note_editor_tap(&editor, width, height, save_x, button_y, 0) == UI_NOTE_NONE);
+        size_t index = find("你好");
+        EpdRect candidates[5];
+        while (index >= s_page + visible(s_page, candidates, keyboard_top)) {
+            assert(ui_keyboard_page(1));
+            assert(s_window == 0);
+        }
+        assert(index >= s_page);
+        EpdRect choice = candidates[index - s_page];
+        assert(ui_note_editor_tap(&editor, width, height, choice.x + 1, choice.y + 1, 0) == UI_NOTE_EDITED);
+        assert(ui_note_editor_update(NULL, &editor, width, height).field);
+        if (row < 2) {
+            assert(ui_note_editor_tap(&editor, width, height, newline_x, button_y, 0) == UI_NOTE_EDITED);
+            ui_keyboard_update_t newline = ui_note_editor_update(NULL, &editor, width, height);
+            assert(newline.field && newline.area.x >= (width > height ? 674 : 24) && newline.area.height == 172);
+        }
+    }
+    assert(!strcmp(editor.text, "你好\n你好\n你好"));
+    note_rows = 0;
+    ui_note_editor_draw(NULL, &editor, width, height);
+    assert(note_rows == 3);
+    assert(!ui_note_editor_update(NULL, &editor, width, height).area.width);
+    assert(ui_keyboard_idle_tick(false, 10) == UI_KEYBOARD_NONE);
+    assert(ui_keyboard_idle_tick(false, 410) == UI_KEYBOARD_CHANGED);
+    ui_keyboard_update_t settled = ui_note_editor_update(NULL, &editor, width, height);
+    assert(settled.settle && !settled.field && settled.area.y == keyboard_top + 52 && settled.area.height == 114);
+    assert(ui_note_editor_tap(&editor, width, height, save_x, button_y, 0) == UI_NOTE_SAVE);
+    ui_note_editor_end();
+    assert(!s_edit && !s_candidates);
+}
+
 int main(void) {
     char text[96]="";ui_text_edit_t edit;ui_text_edit_init(&edit,text,sizeof(text));
     ui_keyboard_begin(&edit,false); type("nihao"); assert(ui_keyboard_pending());commit(find("你好"));assert(!strcmp(text,"你好"));
@@ -138,5 +177,8 @@ int main(void) {
     size_t selection=s_page;char chosen[UI_IME_TEXT_MAX];strcpy(chosen,s_candidates->items[selection].text);
     assert(commit(selection));assert(!strcmp(s_raw,"zzz")&&!strcmp(text,chosen));
     ui_keyboard_end();
+    multiline_note(684, 1216);
+    multiline_note(1216, 684);
+    puts("note editor: multiple Pinyin rows, pending save gate and portrait/landscape paint passed");
     puts("keyboard/IME: PASS (T9, QWERTY, phrases, continuations, pending input, bounds, OOM, passwords and carets)");
 }

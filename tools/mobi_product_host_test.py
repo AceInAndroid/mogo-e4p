@@ -20,9 +20,21 @@ unit = r'''
 #include <strings.h>
 #define ESP_OK 0
 static char last[288],old_path[288],new_path[288];
-static unsigned saves,forgets,titles; static bool full;
+static unsigned saves,forgets,titles,annotation_moves,annotation_deletes; static bool full;
 static int book_progress_forget(const char *p){assert(!strcmp(p,old_path));++forgets;return 0;}
-static int book_progress_move_path(const char *old,const char *next){assert(!strcmp(old,old_path)&&!strcmp(next,new_path));if(full)return -1; ++saves;strcpy(last,next);return book_progress_forget(old);}
+typedef int esp_err_t;
+static bool transfer_book_file(const char *path);
+static int book_bookmark_store_relocate(const char *a,const char *b,uint32_t n){assert(*a&&*b&&n);return ESP_OK;}
+static int book_move_recover(const char *root,int (*extra)(const char*,const char*,uint32_t)){
+ assert(!strcmp(root,"/sdcard")&&extra==book_bookmark_store_relocate);return ESP_OK;
+}
+static int book_move_path(const char *root,const char *old,const char *next,int (*extra)(const char*,const char*,uint32_t)){
+ assert(!strcmp(root,"/sdcard")&&!strcmp(old,old_path)&&!strcmp(next,new_path)&&extra==book_bookmark_store_relocate);
+ if (!transfer_book_file(old)) return ESP_OK;
+ if (full) return -1;
+ ++saves;++annotation_moves;++titles;strcpy(last,next);return book_progress_forget(old);
+}
+static int book_annotation_store_forget(const char *p){assert(!strcmp(p,old_path));++annotation_deletes;return ESP_OK;}
 static int book_title_clear(const char *p){assert(!strcmp(p,old_path));++titles;return 0;}
 static const char *app_settings_system_font_path(void){return "";}
 static const char *app_settings_font_path(void){return "";}
@@ -31,7 +43,7 @@ static void app_settings_set_system_font_path(const char *p){(void)p;assert(fals
 static void app_settings_set_font_path(const char *p){(void)p;assert(false);}
 static void app_settings_set_wallpaper_path(const char *p){(void)p;assert(false);}
 '''
-for name in ('transfer_book_file', 'transfer_file_deleted', 'transfer_file_moved'):
+for name in ('transfer_book_file', 'transfer_file_deleted', 'transfer_file_rename', 'transfer_file_moved'):
     unit += function(name, page) + '\n'
 unit += r'''
 int main(void){
@@ -39,11 +51,12 @@ int main(void){
  for(unsigned i=0;i<7;++i){
   snprintf(old_path,sizeof(old_path),"/sdcard/books/old.%s",extensions[i]);
   snprintf(new_path,sizeof(new_path),"/sdcard/books/new.%s",extensions[i]);strcpy(last,old_path);
-  saves=forgets=titles=0;bool book=i<6;
-  assert(transfer_book_file(old_path)==book); full=true; assert(transfer_file_moved(old_path,new_path,77)==!book && !saves && !forgets && !titles); full=false; assert(transfer_file_moved(old_path,new_path,77));
-  assert(saves==book&&forgets==book&&titles==book&&!strcmp(last,book?new_path:old_path));
+  saves=forgets=titles=annotation_moves=annotation_deletes=0;bool book=i<6;
+  assert(transfer_book_file(old_path)==book); full=true; assert((transfer_file_rename(old_path,new_path)==ESP_OK)==!book && !saves && !forgets && !titles && !annotation_moves);
+  annotation_moves=0; full=false; assert(!transfer_file_rename(old_path,new_path)&&transfer_file_moved(old_path,new_path,77));
+  assert(annotation_moves==book&&saves==book&&forgets==book&&titles==book&&!strcmp(last,book?new_path:old_path));
   saves=forgets=titles=0;transfer_file_deleted(old_path);
-  assert(!saves&&forgets==book&&titles==book);
+  assert(!saves&&forgets==book&&titles==book&&annotation_deletes==book);
  }
  assert(!transfer_book_file("/sdcard/bad.mobi.exe"));
  assert(!transfer_book_file("/sdcard/bad.azw3.exe"));

@@ -46,6 +46,7 @@ set(main_requires
     esp_app_format
     app_update
     esp_http_client
+    audio_hal
     esp-tls
     mbedtls
     espressif__cjson
@@ -110,6 +111,7 @@ idf_component_register(
         "power/cache_wake_restore.c"
         "power/s31_sleep_compat.c"
         "services/storage_jobs.c"
+        "services/annotation_export_job.c"
         "services/memory_manager.c"
         "services/memory_inventory.c"
         "services/network_policy.c"
@@ -166,6 +168,23 @@ idf_component_register(
         "ui/ui_text_edit.c"
         "ui/ui_text_input.c"
         "ui/ui_ime.c"
+        "ui/ui_note_editor.c"
+        "ui/ui_reader_chrome.c"
+        "ui/ui_reader_typography.c"
+        "ui/ui_auto_turn_bar.c"
+        "ui/ui_reader_search.c"
+        "ui/ui_ai_sheet.c"
+        "ui/ui_tts_bar.c"
+        "book/book_text_search.c"
+        "book/tts_text_segmenter.c"
+        "services/tts_service.c"
+        "services/tts_http_client.c"
+        "services/tts_decoder.c"
+        "services/ai_http_client.c"
+        "services/ai_service.c"
+        "services/sync_apply_engine.c"
+        "services/ble_wake_protocol.c"
+        "services/cloud_sync_service.c"
         "ui/ui_keyboard.c"
         "ui/ui_gesture.c"
         "ui/ui_pinpad.c"
@@ -195,6 +214,7 @@ idf_component_register(
         "apps/file_tree.c"
         "apps/app_device_settings.c"
         "apps/settings_bluetooth.c"
+        "apps/settings_cloud_sync.c"
         "apps/app_image.c"
         "apps/app_transfer.c"
         "services/usb_storage.c"
@@ -218,6 +238,7 @@ idf_component_register(
         "book/book_progress_store.c"
         "book/book_path_state.c"
         "book/book_bookmark_store.c"
+        "book/book_annotation_store.c"
         "book/book_category_ops.c"
         "book/book_folder_plan.c"
         "apps/book_category_ui.c"

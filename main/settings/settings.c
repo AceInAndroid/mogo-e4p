@@ -244,6 +244,8 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_READER_PROGRESS "rd_progress"
 #define NVS_KEY_VERTICAL_TURN "rd_vertical"
 #define NVS_KEY_TAP_CONFIG "rd_tap_grid"
+#define NVS_KEY_TAP_CENTER "rd_tap_ctr"
+#define NVS_KEY_ORIENT_MODE "rd_orient"
 #define NVS_KEY_BLE_TURNER "ble_turn"
 #define NVS_KEY_SHELF_RECENT "shelf_recent"
 #define NVS_KEY_BOOK_LINE "bk_line"
@@ -377,6 +379,8 @@ static uint8_t s_reader_chrome[6] = {
 };
 static bool s_reader_vertical_turn;
 static app_reader_tap_mode_t s_reader_tap_mode;
+static uint8_t s_reader_center_zone = 1;
+static app_reader_orientation_mode_t s_reader_orient_mode = APP_READER_ORIENT_PORTRAIT;
 #define READER_TAP_DEFAULT_ACTIONS \
     APP_READER_KEY_PREV, APP_READER_KEY_NEXT, APP_READER_KEY_NEXT, \
     APP_READER_KEY_PREV, APP_READER_KEY_TOOLS, APP_READER_KEY_NEXT, \
@@ -391,7 +395,7 @@ bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
         action != APP_READER_KEY_LEGACY_FULLSCREEN;
 }
 static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
-    if (mode > APP_READER_TAP_GRID || !actions) return false;
+    if (mode > APP_READER_TAP_ONE_HAND || !actions) return false;
     for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i)
         if (!app_settings_reader_tap_action_valid((app_reader_key_action_t)actions[i])) return false;
     return true;
@@ -399,7 +403,7 @@ static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
 // 先按原字节校验旧存储，再迁移动作；公开设置入口不接纳退役编号。
 // Validate original stored bytes before migration; public setters reject retired IDs.
 static bool reader_tap_stored_valid(unsigned mode, const uint8_t *actions) {
-    if (mode > APP_READER_TAP_GRID || !actions) return false;
+    if (mode > APP_READER_TAP_ONE_HAND || !actions) return false;
     for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i)
         if (actions[i] != APP_READER_KEY_LEGACY_FULLSCREEN &&
             !app_settings_reader_tap_action_valid((app_reader_key_action_t)actions[i])) return false;
@@ -864,6 +868,10 @@ void app_settings_init(void) {
         }
     }
     s_reader_vertical_turn = s_reader_tap_mode == APP_READER_TAP_VERTICAL;
+    uint8_t tap_center = 1, orient_mode = APP_READER_ORIENT_PORTRAIT;
+    if (nvs_get_u8(h, NVS_KEY_TAP_CENTER, &tap_center) == ESP_OK && tap_center <= 2) s_reader_center_zone = tap_center;
+    if (nvs_get_u8(h, NVS_KEY_ORIENT_MODE, &orient_mode) == ESP_OK && orient_mode < APP_READER_ORIENT_COUNT)
+        s_reader_orient_mode = (app_reader_orientation_mode_t)orient_mode;
     uint8_t hide_images = 0, recent_sort = 0, ble_turner = 0, book_fonts = 1, book_vertical = 0;
     if (nvs_get_u8(h, NVS_KEY_HIDE_IMAGES, &hide_images) == ESP_OK) s_reader_hide_images = hide_images == 1;
     if (nvs_get_u8(h, NVS_KEY_BLE_TURNER, &ble_turner) == ESP_OK) s_ble_turner = ble_turner == 1;
@@ -1840,6 +1848,34 @@ bool app_settings_set_reader_tap_config(app_reader_tap_mode_t mode, const uint8_
 }
 void app_settings_set_reader_vertical_turn(bool on) {
     (void)app_settings_set_reader_tap_config(on ? APP_READER_TAP_VERTICAL : APP_READER_TAP_HORIZONTAL, s_reader_tap_actions);
+}
+uint8_t app_settings_reader_center_zone(void) { return s_reader_center_zone; }
+bool app_settings_set_reader_center_zone(uint8_t level) {
+    if (level > 2) return false;
+    if (s_reader_center_zone == level) return true;
+    nvs_handle_t h;
+    esp_err_t err = settings_write_open(&h);
+    if (err != ESP_OK) return false;
+    err = nvs_set_u8(h, NVS_KEY_TAP_CENTER, level);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    s_reader_center_zone = level;
+    return true;
+}
+app_reader_orientation_mode_t app_settings_reader_orientation_mode(void) { return s_reader_orient_mode; }
+bool app_settings_set_reader_orientation_mode(app_reader_orientation_mode_t mode) {
+    if (mode >= APP_READER_ORIENT_COUNT) return false;
+    if (s_reader_orient_mode == mode) return true;
+    nvs_handle_t h;
+    esp_err_t err = settings_write_open(&h);
+    if (err != ESP_OK) return false;
+    err = nvs_set_u8(h, NVS_KEY_ORIENT_MODE, (uint8_t)mode);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    s_reader_orient_mode = mode;
+    return true;
 }
 void app_settings_set_reader_hold_refresh(bool on) {
     if (s_reader_hold_refresh == on) return;

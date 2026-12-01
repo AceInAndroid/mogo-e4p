@@ -96,6 +96,8 @@ reader_present_result_t reader_present_output(EpdiyHighlevelState *hl,
              !(request->closing_tools_to_text)) {
         result.tools_band = true;
         err = display_refresh_area(hl, DISPLAY_REFRESH_READER_BODY, request->tools_area, DISPLAY_REFRESH_DEFAULT);
+        if (err == EPD_DRAW_SUCCESS && request->tools_top_area.width > 0)
+            err = display_refresh_area(hl, DISPLAY_REFRESH_READER_BODY, request->tools_top_area, DISPLAY_REFRESH_DEFAULT);
     }
     else if (request->refresh == READER_PRESENT_AREA && request->feedback) {
         // 抽出与复位只驱动发生变化的像素，避免整张封面被反复压黑。
@@ -143,6 +145,19 @@ reader_present_result_t reader_present_output(EpdiyHighlevelState *hl,
     else if (request->refresh == READER_PRESENT_PAGE && request->reader_body &&
              request->closing_panel_to_text) {
         err = display_refresh_area(hl, DISPLAY_REFRESH_RESTORE, request->screen_area, request->hold_gray ? DISPLAY_REFRESH_HOLD_GRAY : DISPLAY_REFRESH_DEFAULT);
+    }
+    else if (request->sentence_highlight && request->refresh == READER_PRESENT_PAGE &&
+             request->reader_body && request->prior_reader && !request->turn_pending &&
+             !request->water_turn_pending && display_local_feedback_ready()) {
+        EpdRect dirty;
+        if (display_frame_diff_bounds(hl, &dirty)) {
+            // 旧句擦除和新句高亮合并到一次差分。/ Commit the old and new highlights in one differential update.
+            err = dirty.width && dirty.height
+                ? display_refresh_area(hl, DISPLAY_REFRESH_DETAIL, dirty, DISPLAY_REFRESH_DEFAULT)
+                : EPD_DRAW_SUCCESS;
+            goto done;
+        }
+        err = display_refresh_screen(hl, DISPLAY_REFRESH_READER_BODY, frame_flags);
     }
     else err = request->reading
         ? display_refresh_screen(hl, DISPLAY_REFRESH_READER_BODY, frame_flags |

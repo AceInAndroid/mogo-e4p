@@ -137,11 +137,125 @@ const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {
     return map->glyphs;
 }
 
+/* ---- 正文标注 / Text annotations ---- */
+
+static const book_layout_mark_t *s_marks;
+static size_t s_mark_count, s_mark_line_first, s_mark_line_end;
+static bool s_mark_line_background;
+static book_layout_mark_t s_tts_mark;
+
+void book_layout_set_tts_mark(size_t start, size_t end) {
+    s_tts_mark = (book_layout_mark_t){.byte_start = start, .byte_end = end, .style = BOOK_MARK_TTS_ACTIVE};
+}
+static uint8_t *s_mark_fb;
+static EpdRect s_mark_clip;
+
+void book_layout_set_marks(const book_layout_mark_t *marks, size_t count) {
+    s_marks = marks;
+    s_mark_count = marks ? count : 0;
+}
+
+static bool is_mark_background(const book_layout_mark_t *mark) {
+    return mark->style == BOOK_MARK_HIGHLIGHT_GRAY || mark->style == BOOK_MARK_TTS_ACTIVE;
+}
+
+static bool mark_overlaps(const book_layout_mark_t *mark, size_t start, size_t end) {
+    return start < mark->byte_end && end > mark->byte_start;
+}
+
+static void mark_line(size_t start, size_t end) {
+    s_mark_line_first = s_mark_count;
+    s_mark_line_end = 0;
+    s_mark_line_background = s_tts_mark.byte_end > s_tts_mark.byte_start && mark_overlaps(&s_tts_mark, start, end);
+    for (size_t i = 0; i < s_mark_count && s_marks[i].byte_start < end; ++i) {
+        if (s_marks[i].byte_end <= start) continue;
+        if (s_mark_line_first == s_mark_count) s_mark_line_first = i;
+        s_mark_line_end = i + 1;
+        s_mark_line_background |= is_mark_background(&s_marks[i]);
+    }
+}
+
+static uint8_t mark_background(void *context, size_t start, size_t end, uint8_t background) {
+    (void)context;
+    if (start >= s_line_source_bytes) return background;
+    if (s_tts_mark.byte_end > s_tts_mark.byte_start &&
+        mark_overlaps(&s_tts_mark, s_glyph_base + start, s_glyph_base + end)) return 13;
+    for (size_t i = s_mark_line_first; i < s_mark_line_end; ++i) {
+        const book_layout_mark_t *mark = &s_marks[i];
+        if (mark->byte_start >= s_glyph_base + end) break;
+        if (is_mark_background(mark) && mark_overlaps(mark, s_glyph_base + start, s_glyph_base + end)) return 13;
+    }
+    return background;
+}
+
+static void mark_rect(EpdRect rect, uint8_t shade) {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    int right = rect.x + rect.width, bottom = rect.y + rect.height;
+    if (rect.x < s_mark_clip.x) rect.x = s_mark_clip.x;
+    if (rect.y < s_mark_clip.y) rect.y = s_mark_clip.y;
+    if (right > s_mark_clip.x + s_mark_clip.width) right = s_mark_clip.x + s_mark_clip.width;
+    if (bottom > s_mark_clip.y + s_mark_clip.height) bottom = s_mark_clip.y + s_mark_clip.height;
+    rect.width = right - rect.x;
+    rect.height = bottom - rect.y;
+    if (rect.width > 0 && rect.height > 0) epd_fill_rect(rect, shade, s_mark_fb);
+}
+
+static void fill_mark_glyph(void *context, const ttf_glyph_position_t *p) {
+    if (mark_background(context, p->start, p->end, 15) == 13)
+        mark_rect((EpdRect){p->x, p->y, p->width, p->height}, 0xd0);
+}
+
+static void draw_mark_glyph(const ttf_glyph_position_t *p) {
+    if (p->start >= s_line_source_bytes) return;
+    size_t start = s_glyph_base + p->start, end = s_glyph_base + p->end;
+    bool solid = false, wave = false, note = false;
+    for (size_t i = s_mark_line_first; i < s_mark_line_end; ++i) {
+        const book_layout_mark_t *mark = &s_marks[i];
+        if (mark->byte_start >= end) break;
+        if (!mark_overlaps(mark, start, end)) continue;
+        solid |= mark->style == BOOK_MARK_UNDERLINE_SOLID;
+        wave |= mark->style == BOOK_MARK_UNDERLINE_WAVE;
+        note |= mark->has_note && mark->byte_end <= end;
+    }
+    int edge = s_vertical ? p->x + p->width + 1 : p->y + p->height + 1;
+    int first = s_vertical ? p->y : p->x;
+    int length = s_vertical ? p->height : p->width;
+    if (solid) {
+        mark_rect(s_vertical ? (EpdRect){edge, first, 2, length} : (EpdRect){first, edge, length, 2}, 0x20);
+    } else if (wave) {
+        for (int i = first; i < first + length; ++i) {
+            int shift = i % 4;
+            if (shift > 2) shift = 4 - shift;
+            mark_rect(s_vertical ? (EpdRect){edge + shift, i, 1, 1} : (EpdRect){i, edge + shift, 1, 1}, 0x20);
+        }
+    }
+    if (note) {
+        mark_rect(s_vertical ? (EpdRect){edge, first + length - 4, 4, 4}
+                             : (EpdRect){first + length - 4, edge, 4, 4}, 0x40);
+    }
+}
+
+uint32_t book_layout_mark_at(size_t page, int x, int y) {
+    size_t count;
+    const book_layout_glyph_t *glyphs = book_layout_glyphs(page, &count);
+    for (size_t g = 0; g < count; ++g) {
+        const book_layout_glyph_t *glyph = &glyphs[g];
+        if (x < glyph->x || y < glyph->y || x >= glyph->x + glyph->width || y >= glyph->y + glyph->height) continue;
+        uint32_t id = 0;
+        for (size_t i = 0; i < s_mark_count && s_marks[i].byte_start < glyph->start + glyph->length; ++i) {
+            if (s_marks[i].id > id && mark_overlaps(&s_marks[i], glyph->start, glyph->start + glyph->length)) id = s_marks[i].id;
+        }
+        return id;
+    }
+    return 0;
+}
+
 static void record_link_glyph(const ttf_glyph_position_t *p);
 
 static void record_glyph(void *context, const ttf_glyph_position_t *p) {
     (void)context;
     record_link_glyph(p);
+    if (s_mark_line_end) draw_mark_glyph(p);
     glyph_map_t *map = s_glyph_out;
     if (!map || !map->glyphs || map->overflow) return;
     // 行尾补出的连字符没有原文字节，也不应成为可选字形。
@@ -156,7 +270,10 @@ static void record_glyph(void *context, const ttf_glyph_position_t *p) {
         .start = (uint32_t)(s_glyph_base + p->start), .length = (uint16_t)(p->end - p->start),
         .x = p->x, .y = p->y, .width = p->width, .height = p->height};
 }
-static const ttf_glyph_observer_t s_glyph_observer = {record_glyph, NULL};
+static const ttf_glyph_observer_t s_glyph_observer = {.record = record_glyph};
+static const ttf_glyph_observer_t s_glyph_fill = {.record = fill_mark_glyph};
+static const ttf_glyph_observer_t s_glyph_marked = {.record = record_glyph, .background = mark_background};
+static const ttf_glyph_observer_t s_glyph_mark_background = {.background = mark_background};
 
 typedef struct { int start, end; bool vertical; } reading_guide_span_t;
 static void record_reading_guide_glyph(void *context, const ttf_glyph_position_t *p) {
@@ -405,6 +522,7 @@ static uint32_t codepoint_value(const char* text, size_t n) {
 static size_t s_glyph_link, s_line_hit_first;
 static void begin_glyph_line(size_t start, size_t end) {
     s_glyph_base = start;
+    mark_line(start, end);
     s_line_hit_first = *s_link_hits_out_count;
     size_t lo = 0, hi = s_link_count;
     while (lo < hi) {
@@ -1300,11 +1418,12 @@ static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch,
         if (glyphs > 1 && slack > 0) extra = slack / (glyphs - 1);
     }
     reading_guide_span_t guide = {.start = INT_MAX, .end = INT_MIN, .vertical = true};
-    ttf_glyph_observer_t guide_observer = {record_reading_guide_glyph, &guide};
+    ttf_glyph_observer_t guide_observer = {.record = record_reading_guide_glyph, .context = &guide,
+                                          .background = s_mark_line_background ? mark_background : NULL};
     // 直接观察实际落笔，避免字体引擎放弃两端对齐后仍画出目标宽度。
     // Observe actual pens, including cases where the font engine declines justification.
     const ttf_glyph_observer_t *observer = s_reading_line && s_reading_line_follow_text
-        ? &guide_observer : &s_glyph_observer;
+        ? &guide_observer : s_mark_line_background ? &s_glyph_marked : &s_glyph_observer;
     EpdRect guide_area = {0, rect.y, 2, rect.height};
     if (s_reading_line) {
         // 阅读线跟着列走，位置在列的右侧：把整页逆时针转 90° 来读这一列，横排的「字下」正落在这里。
@@ -1321,6 +1440,8 @@ static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch,
         if (!s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
     }
     ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
+    if (s_mark_line_background)
+        (void)ttf_draw_text_px_vertical_observed(NULL, cell, y, px, s_line, s_tracking_px + extra, 0, 15, &s_glyph_fill);
     (void)ttf_draw_text_px_vertical_observed(fb, cell, y, px, s_line, s_tracking_px + extra, 0, 15, observer);
     if (s_reading_line && s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
     // 画完把游标还回去：页面其它文字、界面和状态栏都按系统字体走。
@@ -1481,10 +1602,12 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
         used += gap + leading;
         pending_gap = 0;
         if (s_line[0]) {
+            begin_glyph_line(line_start, line_end);
             reading_guide_span_t guide = {.start = INT_MAX, .end = INT_MIN};
-            ttf_glyph_observer_t guide_observer = {record_reading_guide_glyph, &guide};
+            ttf_glyph_observer_t guide_observer = {.record = record_reading_guide_glyph, .context = &guide,
+                                          .background = s_mark_line_background ? mark_background : NULL};
             const ttf_glyph_observer_t *observer = s_reading_line && s_reading_line_follow_text
-                ? &guide_observer : &s_glyph_observer;
+                ? &guide_observer : s_mark_line_background ? &s_glyph_marked : &s_glyph_observer;
             int guide_y = rect.y + (int)used + line_px + (line_height - line_px) / 2 +
                           s_reading_line_offset;
             if (guide_y > rect.y + rect.height - 2) guide_y = rect.y + rect.height - 2;
@@ -1506,7 +1629,6 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // Drawing follows the runs: width, tracking and justification math are untouched,
             // only the slot each glyph comes from changes.
             ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
-            begin_glyph_line(line_start, line_end);
             int justify_target = 0;
             if (!heading && !align && (!final_line || line_width > available)) {
                 // 完整正文行对齐到统一右边界；悬挂标点最多使用少量右侧留白。
@@ -1520,16 +1642,20 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // An offset or bottom clamp may enter glyph cells; repaint that row over the guide without recording it twice.
             bool follow = s_reading_line && s_reading_line_follow_text;
             unsigned passes = follow && guide_y < rect.y + (int)used + line_px ? 2 : 1;
-            for (unsigned pass = 0; pass < passes; ++pass) {
+            for (int pass = s_mark_line_background ? -1 : 0; pass < (int)passes; ++pass) {
+                uint8_t *target = pass < 0 ? NULL : fb;
+                const ttf_glyph_observer_t *draw_observer = pass < 0 ? &s_glyph_fill : observer;
                 if (justify_target)
-                    ttf_draw_text_px_fitted_observed(fb, x, baseline, line_px, s_line, s_tracking_px,
-                                                   justify_target, 0, 15, observer);
+                    ttf_draw_text_px_fitted_observed(target, x, baseline, line_px, s_line, s_tracking_px,
+                                                   justify_target, 0, 15, draw_observer);
                 else if (s_tracking_px && !heading)
-                    ttf_draw_text_px_spaced_observed(fb, x, baseline, line_px, s_line, s_tracking_px, 0, 15, observer);
+                    ttf_draw_text_px_spaced_observed(target, x, baseline, line_px, s_line, s_tracking_px, 0, 15, draw_observer);
                 else
-                    ttf_draw_text_px_observed(fb, x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15, observer);
-                if (follow && !pass) draw_reading_guide(fb, guide_area, guide);
-                observer = NULL;
+                    ttf_draw_text_px_observed(target, x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15, draw_observer);
+                if (!pass) {
+                    if (follow) draw_reading_guide(fb, guide_area, guide);
+                    observer = s_mark_line_background ? &s_glyph_mark_background : NULL;
+                }
             }
             // 画完把游标还回去：页面其它文字、界面和状态栏都按系统字体走。
             // Hand the cursor back: every other page, the UI and the status bar use the system
@@ -1559,6 +1685,8 @@ void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
     }
     map->complete = false;
     s_glyph_out = map;
+    s_mark_fb = fb;
+    s_mark_clip = rect;
     draw_page_impl(fb, page, rect, px);
     s_glyph_out = NULL;
     map->complete = !s_idle_draw || (s_idle_draw->complete && !s_idle_draw->failed);

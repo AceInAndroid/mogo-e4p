@@ -346,6 +346,7 @@ typedef enum {
     APP_READER_TAP_HORIZONTAL,
     APP_READER_TAP_VERTICAL,
     APP_READER_TAP_GRID,
+    APP_READER_TAP_ONE_HAND,
 } app_reader_tap_mode_t;
 #define APP_READER_TAP_CELLS 9
 app_reader_tap_mode_t app_settings_reader_tap_mode(void);
@@ -354,6 +355,21 @@ app_reader_key_action_t app_settings_reader_tap_action(unsigned cell);
 bool app_settings_reader_tap_action_valid(app_reader_key_action_t action);
 /// 模式与九格一起原子保存；失败不改变当前配置。/ Atomically persist the mode and all nine cells, retaining the current configuration on failure.
 bool app_settings_set_reader_tap_config(app_reader_tap_mode_t mode, const uint8_t actions[APP_READER_TAP_CELLS]);
+/// 中心菜单唤醒区宽度档位：0 紧凑(34%)、1 标准(50%，默认)、2 宽松(60%)。
+/// Center menu-wake zone width preset: 0 compact (34%), 1 standard (50%, default), 2 wide (60%).
+uint8_t app_settings_reader_center_zone(void);
+bool app_settings_set_reader_center_zone(uint8_t level);
+/// 阅读屏幕方向偏好：0 竖屏（默认）、1 横屏左、2 横屏右、3 重力自动。
+/// Reader orientation preference: 0 portrait (default), 1 landscape-left, 2 landscape-right, 3 gravity auto.
+typedef enum {
+    APP_READER_ORIENT_PORTRAIT = 0,        ///< 锁定竖屏 / Locked portrait
+    APP_READER_ORIENT_LANDSCAPE_LEFT = 1,  ///< 锁定横屏左 / Locked landscape left
+    APP_READER_ORIENT_LANDSCAPE_RIGHT = 2, ///< 锁定横屏右 / Locked landscape right
+    APP_READER_ORIENT_AUTO = 3,            ///< 重力自动旋转 / Gravity auto-rotate
+    APP_READER_ORIENT_COUNT
+} app_reader_orientation_mode_t;
+app_reader_orientation_mode_t app_settings_reader_orientation_mode(void);
+bool app_settings_set_reader_orientation_mode(app_reader_orientation_mode_t mode);
 typedef enum {
     APP_KEY_SINGLE, ///< 单击 / Single press
     APP_KEY_DOUBLE, ///< 双击 / Double press
@@ -399,6 +415,7 @@ typedef enum {
     APP_READER_SLOT_BATTERY,       ///< 电量百分比 / Battery percentage
     APP_READER_SLOT_DATE,          ///< 日期与星期 / Date and weekday
     APP_READER_SLOT_ICON_BATTERY,  ///< 电量图标 / Battery icon
+    APP_READER_SLOT_CHAPTER_REMAIN,///< 本章剩余页数与预计时间 / Remaining chapter pages and est. minutes
     APP_READER_SLOT_COUNT
 } app_reader_slot_item_t;
 /// 槽位内容，bar 0=页眉 1=页脚，slot 0/1/2=左/中/右；越界回落「不显示」。

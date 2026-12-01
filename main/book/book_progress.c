@@ -100,7 +100,8 @@ static bool decode(const uint8_t* data, book_progress_t* out) {
                               .byte_off = get32(data + 10),
                               .px = data[14],
                               .pct = data[15],
-                              .last_open_s = data[3] == 2 ? get32(data + 16) : 0 };
+                              .last_open_s = data[3] >= 2 ? get32(data + 16) : 0,
+                              .read_seconds = data[3] == 3 ? get32(data + HEADER_SIZE + progress_path_len(data)) : 0 };
     return true;
 }
 bool book_progress_load_handle(uintptr_t h, const char* path, uint32_t size, book_progress_t* out) {
@@ -283,7 +284,7 @@ esp_err_t book_progress_migrate(size_t limit, size_t* moved) {
         }
         // 双份只认可完全相同或本固件已提交的更新序号。/ Accept an identical copy or a verified newer sequence after interrupted cleanup.
         if (e == ESP_OK && !(n == len && !memcmp(other, data, len)) &&
-            !(other[3] == 2 && get32(other + 16) > (data[3] == 2 ? get32(data + 16) : 0)))
+            !(other[3] >= 2 && get32(other + 16) > (data[3] >= 2 ? get32(data + 16) : 0)))
             e = ESP_ERR_INVALID_STATE;
         if (e == ESP_OK) e = erase_legacy(h, keys[i]);
         if (e == ESP_OK)
@@ -350,13 +351,18 @@ esp_err_t book_progress_copy_path(const char* old, const char* next, bool copy) 
                 from[3] = 2;
                 put32(from + 16, 0);
             }
+            uint32_t read_seconds = from[3] == 3 ? get32(from + n - PROGRESS_TIME_BYTES) : 0;
             n = strlen(next) + 1;
             from[22] = (uint8_t)n;
             from[23] = (uint8_t)(n >> 8);
             memcpy(from + HEADER_SIZE, next, n);
             n += HEADER_SIZE;
-            if (dst == ESP_OK && (n != m || memcmp(from, to, n)))
-                e = ESP_ERR_INVALID_STATE;
+            if (from[3] == 3) {
+                put32(from + n, read_seconds);
+                n += PROGRESS_TIME_BYTES;
+            }
+            if (dst == ESP_OK)
+                e = n == m && !memcmp(from, to, n) ? ESP_OK : ESP_ERR_INVALID_STATE;
             else
                 e = progress_store_put(next, from, n);
         }
@@ -384,7 +390,7 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress)
     if (!path_valid(path) || progress == NULL || progress->px < BOOK_READER_PX_MIN ||
         progress->px > BOOK_READER_PX_MAX || progress->pct > 100)
         return ESP_ERR_INVALID_ARG;
-    uint8_t data[RECORD_CAP] = { 'R', 'P', 'B', 2 };
+    uint8_t data[RECORD_CAP] = { 'R', 'P', 'B', progress->read_seconds ? 3 : 2 };
     put32(data + 4, progress->file_size);
     data[8] = (uint8_t)progress->chapter;
     data[9] = (uint8_t)(progress->chapter >> 8);
@@ -395,6 +401,11 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress)
     data[22] = (uint8_t)path_len;
     data[23] = (uint8_t)(path_len >> 8);
     memcpy(data + HEADER_SIZE, path, path_len);
+    size_t record_len = HEADER_SIZE + path_len;
+    if (data[3] == 3) {
+        put32(data + record_len, progress->read_seconds);
+        record_len += PROGRESS_TIME_BYTES;
+    }
     char key[11];
     progress_key(path, key);
     nvs_handle_t h;
@@ -413,7 +424,7 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress)
     if (err == ESP_OK) err = nvs_set_u32(h, "seq", ++sequence);
     if (err == ESP_OK) err = nvs_commit(h);
     put32(data + 16, sequence);
-    if (err == ESP_OK) err = progress_store_put(path,data,HEADER_SIZE + path_len);
+    if (err == ESP_OK) err = progress_store_put(path,data,record_len);
     if (err == ESP_OK && had) err = erase_legacy(h,key);
     nvs_close(h);
     book_progress_notify_changed();

@@ -132,10 +132,13 @@ int main(void) {
     assert(put(0,key,NVS_TYPE_BLOB,progress,24+path_len)==ESP_OK);
     const char *other = "/sdcard/books/two.txt";
     size_t other_len = strlen(other)+1;
-    progress[10]=19; progress[15]=73; progress[22]=(uint8_t)other_len;
+    progress[3]=3; progress[10]=19; progress[15]=73; progress[22]=(uint8_t)other_len;
     memcpy(progress+24,other,other_len);
     snprintf(key,sizeof(key),"b_%08x",hash_bytes(UINT32_C(2166136261),other,strlen(other)));
-    assert(put(0,key,NVS_TYPE_BLOB,progress,24+other_len)==ESP_OK);
+    put32(progress+24+other_len, UINT32_C(0x12345678));
+    assert(!valid_record(0,NVS_TYPE_BLOB,key,progress,24+other_len+3));
+    assert(!valid_record(0,NVS_TYPE_BLOB,key,progress,24+other_len+5));
+    assert(put(0,key,NVS_TYPE_BLOB,progress,24+other_len+4)==ESP_OK);
     uint8_t stats[32]={0}; uint32_t stats_magic=UINT32_C(0x52505431); memcpy(stats,&stats_magic,4); stats[8]=77;
     assert(put(1,"stats",NVS_TYPE_BLOB,stats,sizeof(stats))==ESP_OK);
     uint8_t heat[244]={0}; uint32_t heat_magic=UINT32_C(0x52504831); memcpy(heat,&heat_magic,4); heat[4]=7;

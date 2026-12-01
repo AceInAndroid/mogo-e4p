@@ -1,6 +1,6 @@
 # 阅读字典 / Reader Dictionary
 
-在阅读正文上长按约半秒选中一个字，继续拖动可选词语，松手打开释义卡片。长按选区两端的圆点可调整范围。卡片显示在上半屏或下半屏；点「关闭」、卡片外的正文、翻页手势或翻页键先关闭卡片，本次操作不翻书。目录从底部工具栏的「目录」进入，正文和留白长按均不再打开目录。
+在阅读正文上长按约半秒选中一个字，继续拖动可选词语，松手后点「查词」打开释义卡片。长按选区两端的圆点可调整范围。卡片显示在上半屏或下半屏；点「关闭」、卡片外的正文、翻页手势或翻页键先关闭卡片，本次操作不翻书。目录从底部工具栏的「目录」进入，正文和留白长按均不再打开目录。
 Hold body text for about half a second, drag to select a phrase, then release to look it up. Hold either endpoint to adjust the range. Close, an outside tap or a turn action dismisses the sheet without turning the book. Use the toolbar for the TOC; body and blank holds no longer open it.
 
 关闭卡片回到纯文字页时，整屏做一次归一化刷新，使覆盖区与其余正文墨度一致；有阅读背景时保留背景灰阶。插图页保留图片刷新路径。端点拖动中只做跟手刷新，取消后抬手再归一。

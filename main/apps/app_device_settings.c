@@ -62,6 +62,8 @@
 #include "app_content_open.h"
 #include "app_device_settings_mode.h"
 #include "settings_bluetooth.h"
+#include "settings_cloud_sync.h"
+#include "cloud_sync_service.h"
 #include "app_components_mode.h"
 #include "app_registry.h"
 #include "app_transfer_mode.h"
@@ -149,6 +151,7 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_NETWORK, SETTINGS_TIME,
                SETTINGS_POWER_LOG, SETTINGS_BATT_CALIBRATION, SETTINGS_CHARGE_CURRENT,
                SETTINGS_PROFILE, SETTINGS_AVATAR,
                SETTINGS_BLUETOOTH,
+               SETTINGS_CLOUD_SYNC,
                SETTINGS_MEMORY,
                SETTINGS_QUICK_BAR,
                SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_GESTURES } settings_page_t;
@@ -479,7 +482,7 @@ static int settings_main_row_height(void) {
 static int settings_wireless_rows(void) {
     network_status_t network = {0};
     network_service_get_status(&network);
-    return network.cellular_capable ? 4 : 3;
+    return network.cellular_capable ? 5 : 4;
 }
 #define SETTINGS_DISPLAY_Y (SETTINGS_WIRELESS_Y + settings_wireless_rows() * SETTINGS_ROW_H + 78)
 #define SETTINGS_PERSONAL_Y (SETTINGS_DISPLAY_Y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78)
@@ -948,6 +951,7 @@ static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
         UI_ICON_LIBRARY_BIG,       // 21 组件库 / components
         UI_ICON_MOGO_CELLULAR_SIGNAL, // 22 移动网络
         UI_ICON_MAXIMIZE_2,         // 23 手势操作 / Gesture controls
+        UI_ICON_REFRESH_CW,         // 24 伴侣与云同步 / Companion & cloud sync
     };
     if (index < 0 || index >= (int)(sizeof(icons) / sizeof(icons[0]))) return;
     ui_draw_icon(fb, cx, cy, SETTINGS_ICON_PX, icons[index], SETTINGS_ICON_INK);
@@ -2082,6 +2086,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         return;
     }
     if (s_page == SETTINGS_BLUETOOTH) { settings_bluetooth_render(fb); return; }
+    if (s_page == SETTINGS_CLOUD_SYNC) { settings_cloud_sync_render(fb); return; }
     paint_main_list(fb);
     // 主列表也要有一行提示位：确认、修复结果都写在这里，不然点了没有任何回音。
     // The main list needs a notice line too: confirmation and the repair result land here, or a tap
@@ -2124,9 +2129,9 @@ static void paint_main_list(uint8_t *fb) {
     char wifi[56];snprintf(wifi,sizeof(wifi),"%s",s_main_wifi_saved?s_main_wifi:ui_tr("未配置"));
     network_status_t network;
     network_service_get_status(&network);
-    const char *connection_labels[4];
-    const char *connection_values[4];
-    int connection_icons[4];
+    const char *connection_labels[5];
+    const char *connection_values[5];
+    int connection_icons[5];
     int connection_rows = 0;
     connection_labels[connection_rows] = "WiFi";
     connection_values[connection_rows] = wifi;
@@ -2143,6 +2148,9 @@ static void paint_main_list(uint8_t *fb) {
     connection_labels[connection_rows] = "日期与时间";
     connection_values[connection_rows] = "设置";
     connection_icons[connection_rows++] = 6;
+    connection_labels[connection_rows] = "伴侣与云同步";
+    connection_values[connection_rows] = cloud_sync_status().bound ? "已绑定" : "未登录";
+    connection_icons[connection_rows++] = 24;
     setting_group(fb,SETTINGS_WIRELESS_Y-49,"连接与时间",SETTINGS_WIRELESS_Y,
                   connection_icons,connection_labels,connection_values,connection_rows);
     char font_name[96],contrast[24],idle[24],signature[96],standby[48];
@@ -2453,6 +2461,10 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (s_page == SETTINGS_BLUETOOTH && !(ctx->touch && ctx->touch->touched) &&
         settings_bluetooth_tick(ctx->now_ms)) return APP_REDRAW_PAGE;
+    if (s_page == SETTINGS_CLOUD_SYNC) {
+        app_redraw_t cloud_redraw = settings_cloud_sync_tick(ctx);
+        if (cloud_redraw != APP_REDRAW_NONE) return cloud_redraw;
+    }
     if (s_page == SETTINGS_POWER_LOG && !(ctx->touch && ctx->touch->touched) &&
         ctx->now_ms >= s_syslog_next_ms) {
         s_syslog_next_ms = ctx->now_ms + 2000;
@@ -2759,6 +2771,33 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             }
         }
         return settings_bluetooth_gesture(ev) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    }
+    if (s_page == SETTINGS_CLOUD_SYNC) {
+        if (ev->type == UI_GESTURE_TAP) {
+            int tab = ui_nav_hit(ev->x0, ev->y0);
+            if (tab >= 0) {
+                settings_cloud_sync_close(); s_page = SETTINGS_MAIN;
+                ui_nav_request(ctx, tab); return APP_REDRAW_PAGE;
+            }
+            if (ev->x0 < 170 && ev->y0 < 140) {
+                if (settings_cloud_sync_back()) return APP_REDRAW_PAGE;
+                settings_cloud_sync_close();
+                s_page = SETTINGS_MAIN; settings_prepare_profile(); return APP_REDRAW_PAGE;
+            }
+        }
+        app_redraw_t redraw = settings_cloud_sync_gesture(ctx, ev);
+        settings_cloud_transfer_t act = settings_cloud_sync_take_transfer();
+        if (act != SETTINGS_CLOUD_TRANSFER_NONE) {
+            settings_cloud_sync_close();
+            s_page = SETTINGS_MAIN;
+            extern const app_desc_t app_transfer;
+            if (act == SETTINGS_CLOUD_TRANSFER_WIFI) app_transfer_request_wifi_upload();
+            else if (act == SETTINGS_CLOUD_TRANSFER_HOTSPOT) app_transfer_request_hotspot_start();
+            else if (act == SETTINGS_CLOUD_TRANSFER_USB) app_transfer_request_usb_start();
+            ctx->request_app = &app_transfer;
+            return APP_REDRAW_NONE;
+        }
+        return redraw;
     }
     if (s_page == SETTINGS_MAIN) {
         app_redraw_t redraw;
@@ -3165,7 +3204,11 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         if(row==bluetooth_row) {
             s_page=SETTINGS_BLUETOOTH;settings_bluetooth_open();return APP_REDRAW_PAGE;
         }
-        s_page=SETTINGS_TIME;return APP_REDRAW_PAGE;
+        const int time_row = network.cellular_capable ? 3 : 2;
+        if(row==time_row) {
+            s_page=SETTINGS_TIME;return APP_REDRAW_PAGE;
+        }
+        s_page=SETTINGS_CLOUD_SYNC;settings_cloud_sync_open();return APP_REDRAW_PAGE;
     }
     if(y>=SETTINGS_DISPLAY_Y && y<SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H) {
         row=(y-SETTINGS_DISPLAY_Y)/SETTINGS_ROW_H;
@@ -3253,6 +3296,10 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
         settings_bluetooth_close();
         if (!home && s_ble_shortcut_back) { s_ble_shortcut_back = false; ctx->request_return = true; return APP_REDRAW_NONE; }
     }
+    if (s_page == SETTINGS_CLOUD_SYNC) {
+        if (!home && settings_cloud_sync_back()) return APP_REDRAW_PAGE;
+        settings_cloud_sync_close();
+    }
     if (s_page==SETTINGS_LOCK_STYLE) {
         if(!home && ui_lock_style_back())return APP_REDRAW_PAGE;
         ui_lock_style_close();s_page=SETTINGS_MAIN;
@@ -3307,7 +3354,7 @@ static void settings_exit(app_ctx_t *ctx) {
     s_font_sync_confirm=false;s_font_sync_path[0]=0;
     pin_setup_close();
     s_upgrade_job = UPGRADE_JOB_NONE;
-    (void)ctx; ui_keyboard_end(); pico_online_cancel_join(); settings_bluetooth_close();
+    (void)ctx; ui_keyboard_end(); pico_online_cancel_join(); settings_bluetooth_close(); settings_cloud_sync_close();
 }
 static void on_before_lock(app_ctx_t *ctx) {
     if (s_recovery >= RECOVERY_OFFER) s_recovery = RECOVERY_RETRY;
@@ -3328,8 +3375,9 @@ static void on_before_lock(app_ctx_t *ctx) {
         reading_bg_thumbnails_release();
     }
     if (s_page == SETTINGS_PIN_ENTRY) { pin_setup_close(); s_page = SETTINGS_LOCK_PIN; }
+    if (s_page == SETTINGS_CLOUD_SYNC && settings_cloud_sync_editing_url()) s_page = SETTINGS_MAIN;
     s_upgrade_job = UPGRADE_JOB_NONE;
-    (void)ctx; pico_online_cancel_join(); settings_bluetooth_close();
+    (void)ctx; pico_online_cancel_join(); settings_bluetooth_close(); settings_cloud_sync_close();
     (void)ble_pt_stop(2000);
 }
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
@@ -3381,7 +3429,8 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
 }
 static app_horizontal_zone_t settings_zone(app_ctx_t *ctx, int x, int y) {
     (void)ctx;
-    if (s_page == SETTINGS_TEXT_EDIT) return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
+    if (s_page == SETTINGS_TEXT_EDIT || (s_page == SETTINGS_CLOUD_SYNC && settings_cloud_sync_editing_url()))
+        return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
     return s_page == SETTINGS_LOCK_STYLE ? ui_lock_style_zone(x, y) : APP_HORIZONTAL_DEFAULT;
 }
 static app_redraw_t settings_step_tab(app_ctx_t *ctx, int delta) {

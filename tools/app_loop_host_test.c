@@ -511,6 +511,13 @@ static app_redraw_t tick(app_ctx_t*c) {
     if(home_on_tick){c->request_return=true;home_on_tick=false;}
     return full_tick ? APP_REDRAW_FULL : APP_REDRAW_NONE;
 }
+static app_redraw_t playback_tick(app_ctx_t *ctx) {
+    static int64_t initial_input_ms;
+    if (step == 0) initial_input_ms = ctx->last_input_ms;
+    if (step <= 2) assert(ctx->last_input_ms == initial_input_ms);
+    ctx->playback_activity = step < 2;
+    return APP_REDRAW_NONE;
+}
 // 模拟采样事务先开始、主循环读队列后才发布，再与抬手帧一起回放。
 // Model a sample that starts before the loop polls, publishes afterwards, and replays with the lift.
 static app_redraw_t queue_touch_lift(app_ctx_t *c) {
@@ -1171,6 +1178,12 @@ int main(void) {
     add(0,0,0,0);run();assert(!idle_locks);
     reset();idle_minutes=1;time_step=60000000;shake_activity=true;
     add(0,0,0,0);add(0,0,0,0);run();assert(idle_locks==1&&wake_clean_requests==1); /* Activity is consumed once, not latched. */
+    reset();idle_minutes=1;time_step=30000000;first.on_tick=playback_tick;
+    for (int i = 0; i < 3; ++i) add(0,0,0,0);
+    run();assert(!idle_locks);
+    reset();idle_minutes=1;time_step=30000000;first.on_tick=playback_tick;
+    for (int i = 0; i < 4; ++i) add(0,0,0,0);
+    run();assert(idle_locks==1);
     reset();idle_minutes=0;time_step=600000000;
     add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks);
     reset();idle_minutes=1;time_step=600000000;online_busy=true;
@@ -1620,6 +1633,11 @@ bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void theme_bg_on_media_lost(void){}
 void theme_bg_on_media_ready(void){}
+bool cloud_sync_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+void cloud_sync_media_lost(void){}
+void cloud_sync_auto_poll(bool idle, int64_t now_ms, uint32_t utc_now){(void)idle;(void)now_ms;(void)utc_now;}
+const void *sync_apply_firmware_ops(void){return NULL;}
+int sync_inbox_process(const char *root_dir,const void *ops,void *summary){(void)root_dir;(void)ops;(void)summary;return 0;}
 void ui_header_bg_release(void){}
 bool ui_header_bg_active(void){return false;}
 void ui_header_bg_apply(uint8_t *fb, EpdRect area, const ui_header_bg_protect_t *protect){(void)fb;(void)area;(void)protect;}
@@ -1631,3 +1649,8 @@ esp_err_t ble_pt_stop(uint32_t timeout) { (void)timeout; return ESP_OK; }
 esp_err_t ble_pt_stop_for_sleep(uint32_t timeout) { (void)timeout; return ESP_OK; }
 
 bool app_device_settings_navigation_busy(void) { return false; }
+
+bool storage_jobs_annotation_export_quiesce(unsigned timeout){(void)timeout;return true;}
+bool tts_service_stop_sync(unsigned timeout){assert(timeout==500);return true;}
+void tts_service_request_stop(void){}
+void tts_service_poll(void){}

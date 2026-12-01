@@ -4,6 +4,39 @@
  * English: Stub BLE/settings/network services; Python compiles the real controller and native drawing.
  */
 #include <strings.h>
+typedef struct {bool headset;char address[13];} tts_audio_default_t;
+typedef struct {char address[13],name[64];} bt_audio_device_t;
+static tts_audio_default_t audio_pref;
+static bool audio_pending, audio_ready;
+static unsigned audio_cancels, audio_saves;
+static char audio_selected[13];
+static esp_err_t tts_service_select_headset(const char *address) {
+    assert(!audio_pending);
+    snprintf(audio_selected, sizeof(audio_selected), "%s", address);
+    audio_pending = true;
+    return ESP_OK;
+}
+static esp_err_t tts_service_scan_headsets(void) {
+    assert(!audio_pending);
+    audio_pending = true;
+    return ESP_OK;
+}
+static bool tts_service_headsets(bt_audio_device_t *devices, size_t *count, esp_err_t *error) {
+    assert(audio_pending);
+    if (!audio_ready) return false;
+    audio_pending = audio_ready = false;
+    *devices = (bt_audio_device_t){.address = "001122334455", .name = "Host headphones"};
+    *count = 7;
+    for (size_t i = 1; i < *count; ++i) {
+        snprintf(devices[i].address, sizeof(devices[i].address), "%012zx", i);
+        snprintf(devices[i].name, sizeof(devices[i].name), "Headphone %zu", i + 1);
+    }
+    *error = ESP_OK;
+    return true;
+}
+static tts_audio_default_t tts_audio_default_load(void) { return audio_pref; }
+static esp_err_t tts_audio_default_save(const tts_audio_default_t *value) { audio_pref = *value; ++audio_saves; return ESP_OK; }
+static void tts_service_request_stop(void) { audio_pending = false; ++audio_cancels; }
 static bool enabled, running, connected, connecting, scanning, wifi_busy, cellular_busy, save_error, scan_error;
 static int connect_error, bind_error, mutations, scan_starts, scan_stops, disconnects, connects, forgets, binds, learn_begins;
 static int failure_resets, recent_cancels, raw_count, raw_at, key_count;
@@ -77,6 +110,32 @@ static bool tap(int x,int y){ui_gesture_event_t ev={.type=UI_GESTURE_TAP,.x0=x,.
 static bool press(ble_control_t id){EpdRect r=control_rect(id);return tap(r.x+r.width/2,r.y+r.height/2);}
 static void queue_press(void){raw_count=1;raw_at=0;reports[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb1}}};key_count=1;}
 static void enter_scan(void){assert(press(CONTROL_ADD));assert(s_view==BLE_SCAN);assert(settings_bluetooth_tick(1));assert(scan_starts==1);}
+static void check_audio_workflow(void) {
+    reset();
+    assert(press(CONTROL_AUDIO) && s_view == BLE_AUDIO);
+    assert(press(CONTROL_AUDIO_SCAN) && !settings_bluetooth_tick(1) && !s_audio_count);
+    audio_ready = true;
+    assert(settings_bluetooth_tick(2) && s_audio_count == 7);
+    assert(!press(CONTROL_SCAN_PREV) && press(CONTROL_SCAN_NEXT) && s_audio_page == 1);
+    assert(!press(CONTROL_SCAN_NEXT));
+    EpdRect blank = peer_rect(1, true);
+    assert(!tap(blank.x + 20, blank.y + 20));
+    assert(press(CONTROL_SCAN_PREV) && s_audio_page == 0);
+    assert(press(CONTROL_SCAN_NEXT));
+    EpdRect row = peer_rect(0, true);
+    assert(tap(row.x + 20, row.y + 20) && !strcmp(audio_selected, "000000000006"));
+    assert(!settings_bluetooth_tick(3) && !audio_saves);
+    audio_ready = true;
+    assert(settings_bluetooth_tick(4) && audio_saves == 1 && audio_pref.headset && s_audio_headset_confirmed);
+    assert(press(CONTROL_AUDIO_ROUTE) && !audio_pref.headset && s_audio_headset_confirmed);
+    assert(press(CONTROL_AUDIO_LINK) && !audio_selected[0]);
+    audio_ready = true;
+    assert(settings_bluetooth_tick(5) && !audio_pref.headset && !s_audio_headset_confirmed);
+    assert(press(CONTROL_AUDIO_SCAN) && settings_bluetooth_back() && audio_cancels == 1 && !audio_pending);
+    assert(press(CONTROL_AUDIO) && !strcmp(s_audio_default.address, "000000000006"));
+    assert(settings_bluetooth_back());
+    puts("PASS: audio settings wait for confirmed pairing, keep route distinct from the default, and cancel outstanding scans on Back");
+}
 static void check_workflows(void){
     reset();save_error=true;assert(press(CONTROL_TOGGLE)&&enabled&&strstr(s_ble_notice,"保存失败"));
     assert(!failure_resets);save_error=false;assert(press(CONTROL_TOGGLE)&&!enabled&&bond_count==3&&failure_resets==1&&recent_cancels==1);
@@ -149,7 +208,7 @@ static void check_workflows(void){
     puts("PASS: asynchronous scan/disconnect, named 24-device paging, stable peer identity, learning/save faults, WiFi/off guards and Back/Home/origin lifecycle");
 }
 int main(int argc,char **argv){
-    assert(argc==2);check_workflows();assert(ttf_font_open_builtin()==ESP_OK);
+    assert(argc==2);check_audio_workflow();check_workflows();assert(ttf_font_open_builtin()==ESP_OK);
     uint8_t *fb=malloc(684*1216/2);assert(fb);char path[2048];
     const char *names[]={"01-connected","02-scan","03-learning","04-off","05-empty","06-scan-empty",
         "07-max-bonds","08-wifi-paused","09-learned","10-device-detail","11-scan-confirm","12-forget-confirm",

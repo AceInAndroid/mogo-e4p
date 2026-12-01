@@ -10,7 +10,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-p
 build/book-tests/text-input
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -Itools/ui_gesture_stubs -Itools/html_text_stubs -Imain/ui -Imain/font \
-    -Icomponents/book_search/include tools/keyboard_host_test.c \
+    -Icomponents/book_search/include -Imain/book tools/keyboard_host_test.c main/ui/ui_note_editor.c \
     main/ui/ui_ime.c main/ui/ui_text_edit.c components/book_search/book_search.c \
     -o build/book-tests/keyboard
 build/book-tests/keyboard

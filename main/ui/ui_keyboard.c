@@ -225,7 +225,7 @@ static void paint_syllables(uint8_t *fb, int top) {
 }
 void ui_keyboard_draw(uint8_t *fb, int top) {
     if (!s_probe && !s_keys_only) {
-    epd_fill_rect(rect(16, -12, 652, 534, top), UI_GRAY_WHITE, fb);
+    epd_fill_rect(ui_keyboard_paint_bounds(top), UI_GRAY_WHITE, fb);
     }
     key_paint(fb, rect(24, 0, 144, 44, top), "九宫格", 24, s_nine, s_ascii || !s_candidates);
     key_paint(fb, rect(176, 0, 144, 44, top), "全键盘", 24, !s_nine, false);
@@ -452,19 +452,13 @@ ui_keyboard_result_t ui_keyboard_tap(int x, int y, int top, int64_t now_ms) {
 static void include(ui_keyboard_update_t *update, EpdRect area) {
     update->area = update->area.width ? ui_rect_union(update->area, area) : area;
 }
-ui_keyboard_update_t ui_keyboard_update(uint8_t *fb, int top, EpdRect field, int px,
-                                        bool masked, const char *suffix, bool force_field) {
+static ui_keyboard_update_t update_keys(uint8_t *fb, int top, bool force_field) {
     ui_keyboard_update_t update = {.layout = (s_dirty & DIRTY_LAYOUT) != 0,
-        .settle = s_dirty == DIRTY_WORDS_SETTLE && !force_field};
+        .field = s_edit && (s_dirty & DIRTY_FIELD), .settle = s_dirty == DIRTY_WORDS_SETTLE && !force_field};
     if (!s_edit) return update;
-    if (force_field || (s_dirty & DIRTY_FIELD)) {
-        ui_clear_rect_fast(fb, field);
-        ui_text_input_draw(fb, s_edit, field, px, masked, suffix);
-        include(&update, field); update.field = true;
-    }
     if (update.layout) {
         ui_keyboard_draw(fb, top);
-        include(&update, rect(16, -12, 652, 534, top));
+        include(&update, ui_keyboard_paint_bounds(top));
         s_word_updates = 0; s_words_idle_since = -1;
     } else {
         if (s_dirty & (DIRTY_WORDS | DIRTY_WORDS_SETTLE)) {
@@ -489,5 +483,24 @@ ui_keyboard_update_t ui_keyboard_update(uint8_t *fb, int top, EpdRect field, int
         include(&update, s_feedback_area);
     }
     s_feedback_area = (EpdRect){0}; s_dirty = 0;
+    return update;
+}
+
+ui_keyboard_update_t ui_keyboard_update_keys(uint8_t *fb, int top) {
+    return update_keys(fb, top, false);
+}
+
+ui_keyboard_update_t ui_keyboard_update(uint8_t *fb, int top, EpdRect field, int px,
+                                        bool masked, const char *suffix, bool force_field) {
+    bool paint_field = s_edit && (force_field || (s_dirty & DIRTY_FIELD));
+    if (paint_field) {
+        ui_clear_rect_fast(fb, field);
+        ui_text_input_draw(fb, s_edit, field, px, masked, suffix);
+    }
+    ui_keyboard_update_t update = update_keys(fb, top, force_field);
+    if (paint_field) {
+        include(&update, field);
+        update.field = true;
+    }
     return update;
 }

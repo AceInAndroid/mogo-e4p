@@ -98,7 +98,7 @@ int main(void) {
     const int setting_count=7;
     const unsigned flag_count=32;
 #else
-    const int setting_count=10;
+    const int setting_count=11;
     const unsigned flag_count=256;
 #endif
     for (unsigned si = 0; si < sizeof(scales) / sizeof(*scales); ++si) {

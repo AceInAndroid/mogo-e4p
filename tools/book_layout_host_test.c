@@ -500,7 +500,46 @@ static void uniform_book_styles(void) {
     drawn[0] = 0;
 }
 
+static void annotation_paint(void) {
+    const char *text = "甲乙丙丁戊己庚辛";
+    EpdRect rect = {12, 12, 100, 100};
+    book_layout_mark_t marks[] = {{0, 6, 1, BOOK_MARK_HIGHLIGHT_GRAY, false},
+                                {6, 12, 2, BOOK_MARK_UNDERLINE_WAVE, true}};
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical != 0);
+        book_layout_enable_selection(true);
+        assert(book_layout_build(text, strlen(text), rect, 10));
+        size_t pages = book_layout_page_count();
+        size_t anchor = book_layout_page_start_offset(0);
+        book_layout_set_marks(marks, 2);
+        book_layout_set_tts_mark(3, 9);
+        uint8_t fb = 0;
+        test_guide_segments = 0;
+        book_layout_draw_page(&fb, 0, rect, 10);
+        int painted = test_guide_segments;
+        assert(painted >= 3);
+        size_t count = 0;
+        const book_layout_glyph_t *glyphs = book_layout_glyphs(0, &count);
+        assert(glyphs && count >= 4 && glyphs[1].start == 3);
+        assert(book_layout_mark_at(0, glyphs[0].x, glyphs[0].y) == 1);
+        assert(book_layout_mark_at(0, glyphs[2].x, glyphs[2].y) == 2);
+        book_layout_enable_selection(false);
+        test_guide_segments = 0;
+        book_layout_draw_cursor_t cursor = {0};
+        int step;
+        do { step = book_layout_draw_slice(&fb, 0, rect, 10, &cursor); } while (!step);
+        assert(step > 0 && test_guide_segments == painted);
+        book_layout_set_marks(NULL, 0);
+        book_layout_set_tts_mark(0, 0);
+        assert(book_layout_page_count() == pages && book_layout_page_start_offset(0) == anchor);
+        drawn[0] = 0;
+    }
+    book_layout_set_vertical(false);
+    test_guide_segments = 0;
+}
+
 int main(void) {
+    annotation_paint();
     uniform_book_styles();
     session_layout_lifecycle();
     const char *size_text="甲乙丙丁戊己庚辛壬癸。天地玄黄宇宙洪荒。";

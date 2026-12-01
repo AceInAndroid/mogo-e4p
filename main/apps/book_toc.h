@@ -40,3 +40,7 @@ void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
 void book_toc_render_jump(uint8_t *fb, book_toc_jump_mode_t mode,
                           size_t chapters, int percent,
                           const char *preview_label, const char *preview_title);
+
+typedef enum { BOOK_TOC_CHAPTERS, BOOK_TOC_NOTES, BOOK_TOC_BOOKMARKS } book_toc_tab_t;
+void book_toc_draw_tabs(uint8_t *fb, book_toc_tab_t tab);
+int book_toc_tab_at(int x, int y);

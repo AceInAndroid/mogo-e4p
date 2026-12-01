@@ -54,15 +54,17 @@ for name in ('TITLE_STYLE_SHEET_TOP',):
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 unit+=function('reader_tools_swipe',book)+'\n'+function('reader_swipe_direction',book)+'\n'
 action=function('reader_panel_action',book)
-a=action.index('        if (ui_rect_hit(s_title_style_card, x, y)) {')
-b=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {',a)
-unit+='static app_redraw_t tap_title(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
+a=action.index('        if (hit == UI_TYPO_TITLE_STYLE) {')
+b=action.index('        if (hit == UI_TYPO_READING_LINE) {',a)
+unit+='enum {UI_TYPO_TITLE_STYLE=16, UI_TYPO_ANTIALIAS=14};\n'
+unit+='static int ui_reader_typo_hit_stub(int x,int y){if(ui_rect_hit(s_title_style_card,x,y))return UI_TYPO_TITLE_STYLE;if(ui_rect_hit(s_antialias_card,x,y))return UI_TYPO_ANTIALIAS;return -1;}\n'
+unit+='static app_redraw_t tap_title(int x,int y){\nint hit=ui_reader_typo_hit_stub(x,y);\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
 a=action.index('        if (y < TITLE_STYLE_SHEET_TOP || ui_rect_hit(reader_sheet_back_rect(TITLE_STYLE_SHEET_TOP), x, y)) {')
 b=action.index('        // 槽位坐标',a)
 unit+='static app_redraw_t title_back(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
-a=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {')
-b=action.index('        if (ui_rect_hit(layout, x, y)) {',a)
-unit+='static app_redraw_t tap_aa(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
+a=action.index('        if (hit == UI_TYPO_ANTIALIAS) {')
+b=action.index('        if (hit == UI_TYPO_MORE_LAYOUT) {',a)
+unit+='static app_redraw_t tap_aa(int x,int y){\nint hit=ui_reader_typo_hit_stub(x,y);\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
 unit+=r'''
 static void reset(app_ctx_t *ctx){
  s_view=READING;s_text="text";s_reader_panel=READER_PANEL_NONE;s_clear_confirm=s_scan_pending=s_landscape_notice_open=false;

@@ -6,6 +6,8 @@
  * English: Bluetooth status, paged discovery, peer management and inline key learning.
  * 冻结：采用用户确认的 WiFi 同款版式；绘制与点击共用几何和可见设备快照。
  * Frozen: use the approved WiFi-style layout and shared geometry/visible peer snapshots.
+ * 冻结修订：经典蓝牙听书耳机独立管理，不改变翻页器开关、扫描和学习。
+ * Frozen revision: manage Classic Bluetooth audio separately from the page turner switch, discovery and key learning.
  * 蓝牙协议、最近设备和持久化仍由 ble_page_turner 持有；协议栈启停仍由主循环协调。
  * The BLE component owns protocol, recent peers and persistence; the app loop owns stack lifecycle.
  */
@@ -19,10 +21,11 @@
 #include "settings.h"
 #include "ui_kit.h"
 #include "ui_nav.h"
+#include "tts_service.h"
 
 #define BLE_ROWS 6
 #define BLE_ROW_H 88
-typedef enum { BLE_HOME, BLE_SCAN, BLE_DETAIL, BLE_SCAN_CONFIRM, BLE_FORGET_CONFIRM } ble_view_t;
+typedef enum { BLE_HOME, BLE_SCAN, BLE_DETAIL, BLE_SCAN_CONFIRM, BLE_FORGET_CONFIRM, BLE_AUDIO } ble_view_t;
 typedef struct {
     bool enabled, running, connected, connecting, scanning, network_busy, cellular_busy;
     bool bound[2];
@@ -38,6 +41,14 @@ static int s_scan_page, s_ble_learning;
 static char s_ble_notice[96], s_ble_feedback[64], s_learning_addr[18], s_connect_addr[18];
 static bool s_scan_drop_requested, s_scan_started, s_disconnect_pending;
 static int64_t s_scan_retry_at, s_sample_at;
+static tts_audio_default_t s_audio_default;
+static bt_audio_device_t s_audio_devices[TTS_HEADSETS_MAX];
+static size_t s_audio_count, s_audio_page;
+static enum { AUDIO_IDLE, AUDIO_SCAN, AUDIO_CONNECT, AUDIO_LOCAL } s_audio_action;
+static char s_audio_target[13];
+static const char *s_audio_status;
+// 仅记设置页最后一次确认结果。/ Remember only this settings page's last confirmed route.
+static bool s_audio_headset_confirmed;
 
 // 无广播名的地址回落结果不进入产品列表。/ Omit unnamed address-only discovery results.
 static bool ble_scan_visible(const ble_pt_device_t *dev) { return dev && dev->has_name; }
@@ -144,9 +155,14 @@ static ble_layout_t ble_layout(void) {
 }
 typedef enum { CONTROL_TOGGLE, CONTROL_DISCONNECT, CONTROL_ADD, CONTROL_LEARN_PREV, CONTROL_LEARN_NEXT,
                CONTROL_SCAN_PREV, CONTROL_SCAN_NEXT, CONTROL_CONNECT, CONTROL_FORGET,
-               CONTROL_CONFIRM, CONTROL_CANCEL } ble_control_t;
+               CONTROL_CONFIRM, CONTROL_CANCEL, CONTROL_AUDIO, CONTROL_AUDIO_SCAN,
+               CONTROL_AUDIO_ROUTE, CONTROL_AUDIO_LINK } ble_control_t;
 static EpdRect control_rect(ble_control_t control) {
     switch (control) {
+        case CONTROL_AUDIO: return (EpdRect){315, 380, 154, 52};
+        case CONTROL_AUDIO_SCAN: return (EpdRect){36, 352, 192, 62};
+        case CONTROL_AUDIO_ROUTE: return (EpdRect){246, 352, 192, 62};
+        case CONTROL_AUDIO_LINK: return (EpdRect){456, 352, 192, 62};
         case CONTROL_TOGGLE: return (EpdRect){36, 150, 612, 60};
         case CONTROL_DISCONNECT: return (EpdRect){501, 237, 123, 56};
         case CONTROL_ADD: return (EpdRect){482, 380, 166, 52};
@@ -225,6 +241,7 @@ static void draw_home(uint8_t *fb) {
     char label[40]; snprintf(label, sizeof(label), ui_tr("已配对 %u"), s_model.bond_count);
     text(fb, (EpdRect){42, 386, 300, 38}, 24, label, false);
     button(fb, CONTROL_ADD, "添加设备", true, available());
+    button(fb, CONTROL_AUDIO, "听书耳机", false, true);
     ble_layout_t l = ble_layout();
     border(fb, l.peers, 22);
     if (!s_model.bond_count) {
@@ -322,8 +339,116 @@ static void draw_confirm(uint8_t *fb) {
     button(fb, CONTROL_CONFIRM, forget ? "确认遗忘" : "继续搜索", true, true);
     button(fb, CONTROL_CANCEL, "取消", false, true);
 }
+static size_t audio_pages(void) {
+    return (s_audio_count + BLE_ROWS - 1) / BLE_ROWS;
+}
+
+static void draw_audio(uint8_t *fb) {
+    header(fb, "蓝牙音频耳机");
+    text(fb, (EpdRect){48, 160, 588, 52}, 27,
+         s_audio_default.headset ? "听书默认输出 · 蓝牙耳机" : "听书默认输出 · 扬声器", false);
+    text(fb, (EpdRect){48, 220, 588, 50}, 24,
+         s_audio_default.address[0] ? s_audio_default.address : "尚未保存耳机", false);
+    text(fb, (EpdRect){48, 276, 588, 48}, 21,
+         s_audio_status ? s_audio_status : "选择耳机后，听书时自动连接", false);
+    const bool idle = s_audio_action == AUDIO_IDLE;
+    button(fb, CONTROL_AUDIO_SCAN, "搜索耳机", true, idle);
+    button(fb, CONTROL_AUDIO_ROUTE, "切换默认输出", false, idle && s_audio_default.address[0]);
+    button(fb, CONTROL_AUDIO_LINK, s_audio_headset_confirmed ? "切回本机" : "连接耳机",
+           false, idle && s_audio_default.address[0]);
+    for (int row = 0; row < BLE_ROWS; ++row) {
+        size_t i = s_audio_page * BLE_ROWS + row;
+        if (i >= s_audio_count) break;
+        draw_peer(fb, peer_rect(row, true), s_audio_devices[i].name, s_audio_devices[i].address, false);
+    }
+    size_t pages = audio_pages();
+    if (pages > 1) {
+        button(fb, CONTROL_SCAN_PREV, "", false, idle && s_audio_page > 0);
+        button(fb, CONTROL_SCAN_NEXT, "", false, idle && s_audio_page + 1 < pages);
+        char page[48];
+        snprintf(page, sizeof(page), ui_tr("已发现 %u 台 · %d/%d"), (unsigned)s_audio_count,
+                 (int)s_audio_page + 1, (int)pages);
+        text(fb, (EpdRect){112, 978, 460, 66}, 23, page, true);
+    }
+}
+
+static void audio_leave(void) {
+    if (s_audio_action != AUDIO_IDLE) tts_service_request_stop();
+    s_audio_action = AUDIO_IDLE;
+}
+
+static void audio_select(const char *address) {
+    esp_err_t error = tts_service_select_headset(address);
+    s_audio_status = error != ESP_OK ? "音频忙，请稍后重试" : *address ? "正在连接耳机…" : "正在切回本机输出…";
+    if (error == ESP_OK) {
+        snprintf(s_audio_target, sizeof(s_audio_target), "%s", address);
+        s_audio_action = *address ? AUDIO_CONNECT : AUDIO_LOCAL;
+    }
+}
+
+static bool audio_tick(void) {
+    if (s_audio_action == AUDIO_IDLE) return false;
+    esp_err_t result;
+    size_t count;
+    if (!tts_service_headsets(s_audio_devices, &count, &result)) return false;
+    if (s_audio_action == AUDIO_SCAN) {
+        s_audio_count = result == ESP_OK ? count : 0;
+        s_audio_status = result != ESP_OK ? "搜索失败，请重试" : count ? "选择要连接的耳机" : "未找到耳机";
+    } else if (result == ESP_OK) {
+        tts_audio_default_t updated = s_audio_default;
+        updated.headset = s_audio_headset_confirmed = s_audio_action == AUDIO_CONNECT;
+        if (updated.headset) memcpy(updated.address, s_audio_target, sizeof(updated.address));
+        s_audio_status = updated.headset ? "已确认连接耳机" : "已切回本机输出";
+        if (tts_audio_default_save(&updated) == ESP_OK) s_audio_default = updated;
+        else s_audio_status = "保存失败，请重试";
+    } else s_audio_status = "连接或切换失败，请重试";
+    s_audio_action = AUDIO_IDLE;
+    return true;
+}
+
+static bool audio_gesture(int x, int y) {
+    if (s_audio_action != AUDIO_IDLE) return false;
+    if (ui_rect_hit(control_rect(CONTROL_AUDIO_SCAN), x, y)) {
+        esp_err_t error = tts_service_scan_headsets();
+        s_audio_status = error == ESP_OK ? "正在搜索耳机…" : "音频忙，请稍后重试";
+        if (error == ESP_OK) {
+            s_audio_count = s_audio_page = 0;
+            s_audio_action = AUDIO_SCAN;
+        }
+        return true;
+    }
+    if (s_audio_default.address[0] && ui_rect_hit(control_rect(CONTROL_AUDIO_ROUTE), x, y)) {
+        tts_audio_default_t updated = s_audio_default;
+        updated.headset = !updated.headset;
+        if (tts_audio_default_save(&updated) == ESP_OK) { s_audio_default = updated; s_audio_status = NULL; }
+        else s_audio_status = "保存失败，请重试";
+        return true;
+    }
+    if (s_audio_default.address[0] && ui_rect_hit(control_rect(CONTROL_AUDIO_LINK), x, y)) {
+        audio_select(s_audio_headset_confirmed ? "" : s_audio_default.address);
+        return true;
+    }
+    if (s_audio_page > 0 && ui_rect_hit(control_rect(CONTROL_SCAN_PREV), x, y)) {
+        --s_audio_page;
+        return true;
+    }
+    if (s_audio_page + 1 < audio_pages() && ui_rect_hit(control_rect(CONTROL_SCAN_NEXT), x, y)) {
+        ++s_audio_page;
+        return true;
+    }
+    for (int row = 0; row < BLE_ROWS; ++row) {
+        size_t i = s_audio_page * BLE_ROWS + row;
+        if (i >= s_audio_count) break;
+        if (!ui_rect_hit(peer_rect(row, true), x, y)) continue;
+        audio_select(s_audio_devices[i].address);
+        return true;
+    }
+    return false;
+}
+
 void settings_bluetooth_render(uint8_t *fb) {
-    if (s_view == BLE_SCAN) draw_scan(fb);
+    if (s_view == BLE_AUDIO) draw_audio(fb);
+    else if (s_view == BLE_SCAN) draw_scan(fb);
     else if (s_view == BLE_DETAIL) draw_detail(fb);
     else if (s_view == BLE_SCAN_CONFIRM || s_view == BLE_FORGET_CONFIRM) draw_confirm(fb);
     else draw_home(fb);
@@ -338,6 +463,7 @@ void settings_bluetooth_open(void) {
     capture();
 }
 void settings_bluetooth_close(void) {
+    if (s_view == BLE_AUDIO) audio_leave();
     if (s_view == BLE_SCAN) ble_pt_scan_stop();
     s_view = BLE_HOME;
     s_ble_learning = 0;
@@ -346,7 +472,8 @@ void settings_bluetooth_close(void) {
     drain_keys();
 }
 bool settings_bluetooth_back(void) {
-    if (s_view == BLE_FORGET_CONFIRM) s_view = BLE_DETAIL;
+    if (s_view == BLE_AUDIO) { audio_leave(); s_view = BLE_HOME; }
+    else if (s_view == BLE_FORGET_CONFIRM) s_view = BLE_DETAIL;
     else if (s_view != BLE_HOME) {
         if (s_view == BLE_SCAN) ble_pt_scan_stop();
         s_view = BLE_HOME;
@@ -385,6 +512,7 @@ static void connect_peer(const char *addr) {
     capture();
 }
 bool settings_bluetooth_tick(int64_t now_ms) {
+    if (s_view == BLE_AUDIO) { drain_keys(); return audio_tick(); }
     bool changed = false;
     bool learning_lost = s_ble_learning && (!app_settings_ble_turner() || !ble_pt_running() || !ble_pt_connected() ||
                                            strcasecmp(s_learning_addr, ble_pt_connected_addr()));
@@ -439,6 +567,15 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
     if (ev->type != UI_GESTURE_TAP) return false;
     int x = ev->x0, y = ev->y0;
     if (x < 36 || x >= 648 || y < 150 || y >= UI_NAV_TOUCH_TOP) return false;
+    if (s_view == BLE_AUDIO) return audio_gesture(x, y);
+    if (s_view == BLE_HOME && ui_rect_hit(control_rect(CONTROL_AUDIO), x, y)) {
+        s_audio_default = tts_audio_default_load();
+        s_audio_status = NULL;
+        s_audio_count = s_audio_page = 0;
+        s_audio_headset_confirmed = false;
+        s_view = BLE_AUDIO;
+        return true;
+    }
     if (s_view == BLE_SCAN_CONFIRM || s_view == BLE_FORGET_CONFIRM) {
         if (ui_rect_hit(control_rect(CONTROL_CANCEL), x, y)) return settings_bluetooth_back();
         if (!ui_rect_hit(control_rect(CONTROL_CONFIRM), x, y)) return false;

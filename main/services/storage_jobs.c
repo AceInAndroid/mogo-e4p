@@ -19,7 +19,7 @@ bool storage_jobs_quiesce(unsigned timeout_ms) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (!cloudzao_quiesce(timeout_ms)) return false;
 #endif
-    return font_download_quiesce(timeout_ms) && theme_bg_quiesce(timeout_ms) &&
+    return storage_jobs_annotation_export_quiesce(timeout_ms) && font_download_quiesce(timeout_ms) && theme_bg_quiesce(timeout_ms) &&
         shutdown_wallpaper_quiesce(timeout_ms) && lock_images_quiesce(timeout_ms) &&
         book_cover_jobs_quiesce(timeout_ms) && ui_avatar_quiesce(timeout_ms) &&
         home_library_quiesce(timeout_ms);

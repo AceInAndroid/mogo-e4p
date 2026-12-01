@@ -2,30 +2,15 @@
  * 中文：选区按原文字节排序，保留组合附加符与变体选择符。
  * English: Source-ordered selection preserving combining marks and variation selectors. */
 #include "reader_selection.h"
+#include "book_utf8.h"
 #include <limits.h>
 #include <string.h>
 
-static size_t scalar(const char *text, size_t n, uint32_t *cp) {
-    if (!n) return 0;
-    const unsigned char *p = (const unsigned char *)text;
-    unsigned bytes = p[0] < 0x80 ? 1 : p[0] >= 0xc2 && p[0] <= 0xdf ? 2 :
-        p[0] >= 0xe0 && p[0] <= 0xef ? 3 : p[0] >= 0xf0 && p[0] <= 0xf4 ? 4 : 0;
-    if (!bytes || bytes > n || !p[0]) return 0;
-    uint32_t value = p[0] & (bytes == 1 ? 0x7f : (1u << (7 - bytes)) - 1);
-    for (unsigned i = 1; i < bytes; ++i) {
-        if ((p[i] & 0xc0) != 0x80) return 0;
-        value = (value << 6) | (p[i] & 0x3f);
-    }
-    if ((bytes == 2 && value < 0x80) || (bytes == 3 && value < 0x800) ||
-        (bytes == 4 && value < 0x10000) || (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) return 0;
-    *cp = value;
-    return bytes;
-}
 size_t reader_selection_utf8(const char *text, size_t bytes) {
     if (!text || !bytes) return 0;
     size_t count = 0;
     for (size_t i = 0; i < bytes;) {
-        uint32_t cp; size_t n = scalar(text + i, bytes - i, &cp);
+        uint32_t cp; size_t n = book_utf8_scalar(text + i, bytes - i, &cp);
         if (!n) return 0;
         i += n; ++count;
     }
@@ -62,13 +47,13 @@ static bool english_edge(uint32_t cp) {
         (cp >= 0x2012 && cp <= 0x201f) || cp == 0x2026 || cp == 0x3001 || cp == 0x3002 ||
         (cp >= 0x3008 && cp <= 0x3011) || cp == 0xff01 || cp == 0xff0c || cp == 0xff1f;
 }
-bool reader_selection_english_key(const char *text, char output[READER_SELECTION_BYTES + 1]) {
+bool reader_selection_english_key(const char *text, char output[READER_DICTIONARY_QUERY_BYTES + 1]) {
     output[0] = 0;
-    size_t length = text ? strnlen(text, READER_SELECTION_BYTES + 1) : 0;
-    if (!length || length > READER_SELECTION_BYTES) return false;
+    size_t length = text ? strnlen(text, READER_DICTIONARY_QUERY_BYTES + 1) : 0;
+    if (!length || length > READER_DICTIONARY_QUERY_BYTES) return false;
     size_t start = length, end = 0;
     for (size_t at = 0; at < length;) {
-        uint32_t cp; size_t n = scalar(text + at, length - at, &cp);
+        uint32_t cp; size_t n = book_utf8_scalar(text + at, length - at, &cp);
         if (!n) return false;
         if (!english_edge(cp)) {
             if (start == length) start = at;
@@ -79,7 +64,7 @@ bool reader_selection_english_key(const char *text, char output[READER_SELECTION
     bool has_letter = false, separated = false, previous_word = false;
     size_t used = 0, count = 0;
     for (size_t at = start; at < end;) {
-        uint32_t cp; size_t n = scalar(text + at, end - at, &cp);
+        uint32_t cp; size_t n = book_utf8_scalar(text + at, end - at, &cp);
         at += n;
         if (whitespace(cp)) {
             separated = true; previous_word = false;
@@ -92,7 +77,7 @@ bool reader_selection_english_key(const char *text, char output[READER_SELECTION
             else { output[used++] = (char)(0xc0 | (cp >> 6)); output[used++] = (char)(0x80 | (cp & 63)); }
         } else {
             char joiner = english_joiner(cp); uint32_t next;
-            if (!joiner || !previous_word || !scalar(text + at, end - at, &next) || !english_alnum(next))
+            if (!joiner || !previous_word || !book_utf8_scalar(text + at, end - at, &next) || !english_alnum(next))
                 return output[0] = 0, false;
             output[used++] = joiner; ++count; previous_word = false;
         }
@@ -108,11 +93,11 @@ size_t reader_selection_character(const char *text, size_t offset, char output[R
     if (offset >= length) offset = 0;
     uint32_t cp;
     size_t bytes;
-    while (offset < length && (bytes = scalar(text + offset, length - offset, &cp)) && whitespace(cp))
+    while (offset < length && (bytes = book_utf8_scalar(text + offset, length - offset, &cp)) && whitespace(cp))
         offset += bytes;
-    if (offset >= length || !(bytes = scalar(text + offset, length - offset, &cp))) return 0;
+    if (offset >= length || !(bytes = book_utf8_scalar(text + offset, length - offset, &cp))) return 0;
     size_t end = offset + bytes;
-    while (end < length && (bytes = scalar(text + end, length - end, &cp)) && continuation(cp)) end += bytes;
+    while (end < length && (bytes = book_utf8_scalar(text + end, length - end, &cp)) && continuation(cp)) end += bytes;
     if (end - offset > READER_SELECTION_BYTES) return 0;
     memcpy(output, text + offset, end - offset);
     output[end - offset] = 0;
@@ -134,21 +119,21 @@ static bool update(reader_selection_t *s, const char *text, size_t length,
     size_t lo = s->anchor < s->focus ? s->anchor : s->focus;
     size_t hi = s->anchor > s->focus ? s->anchor : s->focus;
     uint32_t cp;
-    while (lo && g[lo].start < length && scalar(text + g[lo].start, length - g[lo].start, &cp) && continuation(cp)) --lo;
+    while (lo && g[lo].start < length && book_utf8_scalar(text + g[lo].start, length - g[lo].start, &cp) && continuation(cp)) --lo;
     while (hi + 1 < count && g[hi + 1].start < length &&
-           scalar(text + g[hi + 1].start, length - g[hi + 1].start, &cp) && continuation(cp)) ++hi;
+           book_utf8_scalar(text + g[hi + 1].start, length - g[hi + 1].start, &cp) && continuation(cp)) ++hi;
     size_t start = g[lo].start, end = (size_t)g[hi].start + g[hi].length;
     if (end > length || start >= end || end - start > READER_SELECTION_BYTES) return false;
     size_t n = reader_selection_utf8(text + start, end - start);
-    if (!n || n > READER_SELECTION_SCALARS) return false;
+    if (!n) return false;
     memcpy(s->query, text + start, end - start); s->query[end - start] = 0;
     if (s->anchor <= s->focus) { s->anchor = lo; s->focus = hi; }
     else { s->anchor = hi; s->focus = lo; }
     return true;
 }
-static uint32_t glyph_scalar(const char *text, size_t length, const book_layout_glyph_t *g) {
+static uint32_t glyph_book_utf8_scalar(const char *text, size_t length, const book_layout_glyph_t *g) {
     uint32_t cp;
-    return g->start < length && scalar(text + g->start, length - g->start, &cp) ? cp : 0;
+    return g->start < length && book_utf8_scalar(text + g->start, length - g->start, &cp) ? cp : 0;
 }
 static bool adjoining(const book_layout_glyph_t *left, const book_layout_glyph_t *right) {
     return (size_t)left->start + left->length == right->start;
@@ -159,23 +144,23 @@ bool reader_selection_begin(reader_selection_t *s, const char *text, size_t leng
     size_t i = hit(g, count, x, y, false);
     uint32_t cp;
     if (i == SIZE_MAX || g[i].start >= length ||
-        !scalar(text + g[i].start, length - g[i].start, &cp) || whitespace(cp)) return false;
+        !book_utf8_scalar(text + g[i].start, length - g[i].start, &cp) || whitespace(cp)) return false;
     *s = (reader_selection_t){.active = true, .dragging = true, .anchor = i, .focus = i,
         .generation = generation, .page = page};
     if (english_letter(cp)) {
         size_t lo = i, hi = i;
         while (lo && adjoining(&g[lo - 1], &g[lo])) {
-            uint32_t prev = glyph_scalar(text, length, &g[lo - 1]);
+            uint32_t prev = glyph_book_utf8_scalar(text, length, &g[lo - 1]);
             if (english_alnum(prev)) --lo;
             else if (lo > 1 && english_joiner(prev) && adjoining(&g[lo - 2], &g[lo - 1]) &&
-                     english_alnum(glyph_scalar(text, length, &g[lo - 2]))) lo -= 2;
+                     english_alnum(glyph_book_utf8_scalar(text, length, &g[lo - 2]))) lo -= 2;
             else break;
         }
         while (hi + 1 < count && adjoining(&g[hi], &g[hi + 1])) {
-            uint32_t next = glyph_scalar(text, length, &g[hi + 1]);
+            uint32_t next = glyph_book_utf8_scalar(text, length, &g[hi + 1]);
             if (english_alnum(next)) ++hi;
             else if (hi + 2 < count && english_joiner(next) && adjoining(&g[hi + 1], &g[hi + 2]) &&
-                     english_alnum(glyph_scalar(text, length, &g[hi + 2]))) hi += 2;
+                     english_alnum(glyph_book_utf8_scalar(text, length, &g[hi + 2]))) hi += 2;
             else break;
         }
         s->anchor = lo; s->focus = hi;

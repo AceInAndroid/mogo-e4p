@@ -515,6 +515,7 @@ static int list_books(const char *root, const char *query, size_t page, transfer
 
 #ifndef WIFI_TRANSFER_HOST_TEST
 #include "wifi_transfer.h"
+#include "wifi_transfer_mdns.h"
 #include "restore_nvs.h"
 #include "transfer_signature.h"
 #include "ble_page_turner.h"
@@ -1361,6 +1362,23 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+static uint8_t s_mdns_ip[4];
+static int64_t s_mdns_last_ms;
+
+static void maybe_announce_mdns(const uint8_t ip[4], uint32_t ttl) {
+    if (s_cfg.network_only || (!ip[0] && !ip[1] && !ip[2] && !ip[3])) return;
+    wifi_mdns_service_t svc = {0};
+    uint8_t mac[6] = {0};
+    (void)esp_wifi_get_mac(WIFI_IF_STA, mac);
+    snprintf(svc.instance, sizeof(svc.instance), "mogo-%02X%02X", mac[4], mac[5]);
+    snprintf(svc.host, sizeof(svc.host), "mogo-%02x%02x", mac[4], mac[5]);
+    snprintf(svc.fw_version, sizeof(svc.fw_version), "1.2.4");
+    memcpy(svc.ipv4, ip, 4u);
+    svc.port = 80u;
+    svc.ttl = ttl;
+    (void)wifi_mdns_send_announce(&svc);
+}
+
 static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg; (void)base;
     if (id == IP_EVENT_STA_LOST_IP) {
@@ -1392,7 +1410,17 @@ static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (s_status.state != WIFI_TRANSFER_UPLOADING) s_status.state = WIFI_TRANSFER_READY;
     }
     portEXIT_CRITICAL(&s_lock);
-    if (accepted) ESP_LOGI("transfer", "sta ready url=%s", url);
+    if (accepted) {
+        uint32_t raw_ip = event->ip_info.ip.addr;
+        uint8_t ip4[4] = {(uint8_t)(raw_ip & 0xFFu), (uint8_t)((raw_ip >> 8) & 0xFFu),
+                          (uint8_t)((raw_ip >> 16) & 0xFFu), (uint8_t)((raw_ip >> 24) & 0xFFu)};
+        portENTER_CRITICAL(&s_lock);
+        memcpy(s_mdns_ip, ip4, 4u);
+        s_mdns_last_ms = esp_timer_get_time() / 1000;
+        portEXIT_CRITICAL(&s_lock);
+        maybe_announce_mdns(ip4, 120u);
+        ESP_LOGI("transfer", "sta ready url=%s", url);
+    }
 }
 
 void wifi_transfer_service_poll(void) {
@@ -1405,6 +1433,13 @@ void wifi_transfer_service_poll(void) {
     }
     const bool usable = !s_stopping && !s_config_busy && !s_connect_calling;
     const bool expired = usable && !s_connection.online && !s_connection.failed && now >= s_connection.deadline_ms;
+    bool mdns_due = false;
+    uint8_t mdns_ip[4] = {0};
+    if (usable && s_connection.online && !s_cfg.network_only && (now - s_mdns_last_ms >= 5000)) {
+        s_mdns_last_ms = now;
+        memcpy(mdns_ip, s_mdns_ip, 4u);
+        mdns_due = true;
+    }
     if (usable && s_association_peak && !s_connection.cancel_pending &&
         (s_connection.online || s_connection.pending || s_connection.failed)) {
         completed = s_association_peak;
@@ -1428,6 +1463,7 @@ void wifi_transfer_service_poll(void) {
     const bool due = usable && !expired && !cancel && !s_association_peak && !s_connection.online &&
         !s_connection.failed && s_connection.pending && now >= s_connection.next_ms;
     portEXIT_CRITICAL(&s_lock);
+    if (mdns_due) maybe_announce_mdns(mdns_ip, 120u);
     if (expired) ESP_LOGW("transfer", "sta connection timeout");
     if (cancel) {
         const esp_err_t result = esp_wifi_disconnect();
@@ -1613,6 +1649,120 @@ static bool receive_stopped(void *ctx) {
 
 static int64_t receive_now(void *ctx) { (void)ctx; return esp_timer_get_time() / 1000; }
 static int receive_body(void *ctx, char *buf, size_t n) { return httpd_req_recv(ctx, buf, n); }
+
+static esp_err_t sync_info_handler(httpd_req_t *req) {
+    if (!s_cfg.sync_info_cb)
+        return wifi_response(req, "501 Not Implemented", "{\"error\":\"sync unavailable\"}");
+    char body[512] = {0};
+    esp_err_t err = s_cfg.sync_info_cb(body, sizeof(body));
+    if (err != ESP_OK || !body[0])
+        return wifi_response(req, "500 Internal Server Error", "{\"error\":\"sync info failed\"}");
+    return wifi_response(req, "200 OK", body);
+}
+
+static esp_err_t sync_push_handler(httpd_req_t *req) {
+    if (!s_cfg.sync_push_cb || !s_buffer)
+        return wifi_response(req, "501 Not Implemented", "{\"error\":\"sync unavailable\"}");
+    char envelope[1024] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Mogo-Sync-Envelope", envelope, sizeof(envelope)) != ESP_OK || !envelope[0])
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"missing X-Mogo-Sync-Envelope\"}");
+    if (!req->content_len || req->content_len > (20u * 1024u * 1024u))
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"invalid payload size\"}");
+
+    portENTER_CRITICAL(&s_lock);
+    bool busy = s_stopping || s_files_disabled || s_status.state == WIFI_TRANSFER_UPLOADING;
+    if (!busy) {
+        s_status.state = WIFI_TRANSFER_UPLOADING;
+        snprintf(s_status.cur_name, sizeof(s_status.cur_name), "sync-push");
+        s_status.cur_bytes = 0;
+        s_status.cur_total = req->content_len;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (busy) return wifi_response(req, "409 Conflict", "{\"error\":\"device busy\"}");
+
+    char dir_path[192], staged_path[224];
+    snprintf(dir_path, sizeof(dir_path), "%s/.readpico", s_root);
+    (void)mkdir(dir_path, 0755);
+    snprintf(dir_path, sizeof(dir_path), "%s/.readpico/sync", s_root);
+    (void)mkdir(dir_path, 0755);
+    snprintf(staged_path, sizeof(staged_path), "%s/.readpico/sync/incoming.part", s_root);
+
+    FILE *fp = fopen(staged_path, "wb");
+    if (!fp) {
+        portENTER_CRITICAL(&s_lock); s_status.state = WIFI_TRANSFER_READY; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "500 Internal Server Error", "{\"error\":\"cannot open staging file\"}");
+    }
+
+    size_t remaining = req->content_len;
+    bool io_ok = true;
+    while (remaining > 0) {
+        if (receive_stopped(NULL)) { io_ok = false; break; }
+        size_t want = remaining > 16384u ? 16384u : remaining;
+        int got = httpd_req_recv(req, (char *)s_buffer, want);
+        if (got <= 0) {
+            if (got == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            io_ok = false;
+            break;
+        }
+        if (fwrite(s_buffer, 1, (size_t)got, fp) != (size_t)got) { io_ok = false; break; }
+        remaining -= (size_t)got;
+        portENTER_CRITICAL(&s_lock); s_status.cur_bytes = req->content_len - remaining; portEXIT_CRITICAL(&s_lock);
+    }
+    fflush(fp);
+    int fd = fileno(fp);
+    if (io_ok && fd >= 0) (void)fsync(fd);
+    fclose(fp);
+
+    char resp[256] = {0};
+    esp_err_t apply_err = io_ok ? s_cfg.sync_push_cb(envelope, strlen(envelope), staged_path, resp, sizeof(resp)) : ESP_ERR_TIMEOUT;
+    if (apply_err != ESP_OK) (void)unlink(staged_path);
+
+    portENTER_CRITICAL(&s_lock);
+    if (apply_err == ESP_OK) { s_status.done_count++; s_status.changed_count++; }
+    s_status.state = WIFI_TRANSFER_READY;
+    s_status.cur_name[0] = 0;
+    s_status.cur_bytes = s_status.cur_total = 0;
+    portEXIT_CRITICAL(&s_lock);
+
+    if (apply_err == ESP_OK) return wifi_response(req, "200 OK", resp[0] ? resp : "{\"ok\":true}");
+    if (apply_err == ESP_ERR_INVALID_ARG || apply_err == ESP_ERR_INVALID_SIZE || apply_err == ESP_ERR_INVALID_CRC)
+        return wifi_response(req, "400 Bad Request", resp[0] ? resp : "{\"error\":\"sync payload rejected\"}");
+    if (apply_err == ESP_ERR_TIMEOUT)
+        return wifi_response(req, "408 Request Timeout", "{\"error\":\"sync upload timeout\"}");
+    return wifi_response(req, "500 Internal Server Error", resp[0] ? resp : "{\"error\":\"sync apply failed\"}");
+}
+
+static esp_err_t tts_config_handler(httpd_req_t *req) {
+    if (!provisioning_request(req) || !s_cfg.tts_config_cb)
+        return wifi_response(req, "403 Forbidden", "{\"error\":\"请在设备热点页面配置听书\"}");
+    char body[1536];
+    if (!req->content_len || req->content_len > sizeof(body))
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"配置正文长度无效\"}");
+    bool received = receive_credentials_body(body, req->content_len, receive_body, receive_stopped, receive_now, req);
+    esp_err_t error = received ? s_cfg.tts_config_cb(body, req->content_len) : ESP_ERR_TIMEOUT;
+    clear_secret(body, sizeof(body));
+    if (error == ESP_OK) return wifi_response(req, "200 OK", "{\"ok\":true}");
+    if (error == ESP_ERR_TIMEOUT) return wifi_response(req, "408 Request Timeout", "{\"error\":\"接收配置超时\"}");
+    if (error == ESP_ERR_INVALID_ARG || error == ESP_ERR_INVALID_SIZE)
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"请检查 HTTPS 地址、模型和音色\"}");
+    return wifi_response(req, "500 Internal Server Error", "{\"error\":\"无法保存，请重试\"}");
+}
+
+static esp_err_t ai_config_handler(httpd_req_t *req) {
+    if (!provisioning_request(req) || !s_cfg.ai_config_cb)
+        return wifi_response(req, "403 Forbidden", "{\"error\":\"请在设备热点页面配置 AI 助手\"}");
+    char body[1536];
+    if (!req->content_len || req->content_len > sizeof(body))
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"配置正文长度无效\"}");
+    bool received = receive_credentials_body(body, req->content_len, receive_body, receive_stopped, receive_now, req);
+    esp_err_t error = received ? s_cfg.ai_config_cb(body, req->content_len) : ESP_ERR_TIMEOUT;
+    clear_secret(body, sizeof(body));
+    if (error == ESP_OK) return wifi_response(req, "200 OK", "{\"ok\":true}");
+    if (error == ESP_ERR_TIMEOUT) return wifi_response(req, "408 Request Timeout", "{\"error\":\"接收配置超时\"}");
+    if (error == ESP_ERR_INVALID_ARG || error == ESP_ERR_INVALID_SIZE)
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"请检查 HTTPS 地址和模型名称\"}");
+    return wifi_response(req, "500 Internal Server Error", "{\"error\":\"无法保存，请重试\"}");
+}
 
 static esp_err_t wifi_handler(httpd_req_t *req) {
     if (!provisioning_request(req))
@@ -2489,9 +2639,16 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
             else {
                 unsigned nodes = 0; uint64_t bytes = 0;
                 status = S_ISDIR(st.st_mode) ? inspect_sd_tree(source, 0, &nodes, &bytes) : 200;
-                if (status == 200) status = rename(source, target) == 0 ? 200 : 507;
+                if (status == 200 && s_cfg.file_rename_cb) {
+                    esp_err_t error = s_cfg.file_rename_cb(source, target);
+                    if (error != ESP_OK) {
+                        struct stat moved;
+                        may_have_changed = stat(source, &moved) && errno == ENOENT && !stat(target, &moved);
+                        status = may_have_changed ? 500 : error == ESP_ERR_INVALID_ARG ? 400 : 507;
+                    }
+                } else if (status == 200) status = rename(source, target) == 0 ? 200 : 507;
             }
-            if (status == 200) {
+            if (status == 200 || may_have_changed) {
                 may_have_changed = true;
                 if (!notify_sd_move_tree(source, target, 0)) status = 500;
                 sync_upload_root_after_edit("rename", source, target);
@@ -2775,7 +2932,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 20; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 24; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -2810,6 +2967,10 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/clock", .method = HTTP_POST, .handler = clock_handler },
         { .uri = "/titles", .method = HTTP_GET, .handler = titles_handler },
         { .uri = "/titles", .method = HTTP_POST, .handler = titles_handler },
+        { .uri = "/tts", .method = HTTP_POST, .handler = tts_config_handler },
+        { .uri = "/ai", .method = HTTP_POST, .handler = ai_config_handler },
+        { .uri = "/api/sync/info", .method = HTTP_GET, .handler = sync_info_handler },
+        { .uri = "/api/sync/push", .method = HTTP_POST, .handler = sync_push_handler },
         { .uri = "/wifi", .method = HTTP_POST, .handler = wifi_handler },
         { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
     };

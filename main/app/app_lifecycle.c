@@ -10,10 +10,12 @@
 #include "time_service.h"
 #include "weather_service.h"
 #include "theme_bg_service.h"
+#include "cloud_sync_service.h"
 #include "storage_jobs.h"
 #include "ota_online.h"
 #include "ota_auto.h"
 #include "network_service.h"
+#include "tts_service.h"
 #include "ble_page_turner.h"
 #include "reader_prefetch.h"
 #include "ttf_font.h"
@@ -41,6 +43,7 @@ void app_lifecycle_checkpoint(app_ctx_t *ctx, const app_desc_t *current) {
 }
 
 void app_lifecycle_begin_lock(app_ctx_t *ctx, const app_desc_t *current) {
+    tts_service_request_stop();
     s_pending_lock_ctx = ctx;
     s_pending_lock_app = current;
     if (current && current->on_before_lock) current->on_before_lock(ctx);
@@ -62,9 +65,11 @@ void app_lifecycle_cancel_lock(void) {
 }
 
 bool app_lifecycle_pause_for_lock(void) {
+    if (!tts_service_stop_sync(500)) return false;
     app_weather_cancel_join();
     pico_ota_auto_cancel();
     app_time_service_cancel();
+    if (!cloud_sync_quiesce(2000)) return false;
     if (!theme_bg_quiesce(2000)) return false;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (!cloudzao_quiesce(2000)) return false;
@@ -73,15 +78,19 @@ bool app_lifecycle_pause_for_lock(void) {
 }
 
 bool app_lifecycle_prepare_poweroff(void) {
+    if (!tts_service_stop_sync(500)) return false;
     app_weather_cancel_join();
     pico_ota_auto_cancel();
     app_time_service_cancel();
+    if (!cloud_sync_quiesce(2000)) return false;
     if (pico_online_busy() || !storage_jobs_quiesce(2000) || !network_service_pause_for_sleep()) return false;
     (void)ble_pt_stop(2000);
     return true;
 }
 
 app_lifecycle_light_t app_lifecycle_prepare_light(void) {
+    if (!tts_service_stop_sync(500)) return (app_lifecycle_light_t){0};
+    if (!cloud_sync_quiesce(2000)) return (app_lifecycle_light_t){0};
     if (!storage_jobs_quiesce(2000)) return (app_lifecycle_light_t){0};
     if (!network_service_pause_for_sleep()) return (app_lifecycle_light_t){0};
     const bool ble_stopped = ble_pt_stop_for_sleep(2000) == ESP_OK;
@@ -98,7 +107,7 @@ bool app_lifecycle_memory_clean(mm_clean_reason_t reason) {
     if (usb_storage_active() || pico_online_busy()) return false;
     // 推屏已经交还阅读借用；防御性地尝试锁，繁忙时保留所有共享字体资源。
     // Presentation has returned reader borrows; defensively try the lock and retain shared fonts while busy.
-    if (!reader_prefetch_trim()) return false;
+    if (!tts_service_stop_sync(500) || !reader_prefetch_trim()) return false;
     (void)ttf_font_cache_clear_all();
     (void)ui_font_cache_clear();
     return true;

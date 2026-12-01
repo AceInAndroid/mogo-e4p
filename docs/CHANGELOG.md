@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读页新增顶底工具栏与单书目录、笔记和书签。支持三种划线样式、多行笔记和 Markdown 导出。通过传书网页配置在线听书，可选择外放或蓝牙耳机。/ Add linked reader toolbars, a per-book center, three annotation styles, multiline notes and Markdown export. Configure online narration in the transfer page and select speaker or Bluetooth headset output.
+
 - 联网 OTA 清单接入 Inkflow，新增草稿接收与本机审核发布配置；设备保留严格下载源校验和管理员审核流程。/ Route online OTA manifests through Inkflow and add draft intake and local approval configuration, retaining strict image-source validation and administrator approval.
 - 修复目录预览乱序锚点定位、密集字体区段丢失及 EPUB 缓存边界；插图内存不足后可在空闲时有限重试，改善长目录与混合字体分页性能。/ Fix unsorted navigation anchors, dense font-run truncation and an EPUB cache boundary; add bounded idle image retries and improve long-navigation and mixed-font layout performance.
 - 文件页进入时只扫描当前目录一次；移动或改名阅读背景及父目录后同步路径，移出图片目录恢复白底。/ Scan the current directory once on Files entry; follow moved or renamed reading backgrounds and restore white outside the pictures directory.

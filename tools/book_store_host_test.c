@@ -89,6 +89,7 @@ static int mock_rename(const char* from, const char* to) {
     if (rename_error) { errno = rename_error; return -1; }
     assert(backup_exists); backup_exists = false; sd_exists = true; return 0;
 }
+esp_err_t book_annotation_store_forget(const char *path) { assert(path && *path); return ESP_OK; }
 esp_err_t book_progress_forget(const char* path) {
     ++forgets; strcpy(forgotten, path); return forget_error;
 }

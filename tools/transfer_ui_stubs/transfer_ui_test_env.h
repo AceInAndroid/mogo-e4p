@@ -5,6 +5,7 @@
  * 冻结：仅供测试。/ Frozen: Tests only.
  */
 #pragma once
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -135,10 +136,17 @@ typedef struct {
     bool enabled, sd_ready;
     uint32_t current_bytes, backup_bytes, written_lines, dropped_lines, io_errors;
 } wifi_transfer_syslog_info_t;
-typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);void(*directory_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
+typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);int(*file_rename_cb)(const char*,const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);void(*directory_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *);
     bool (*syslog_flush_cb)(uint32_t);
+    int (*tts_config_cb)(const char *, size_t);
+    int (*sync_info_cb)(char *, size_t);
+    int (*sync_push_cb)(const char *, size_t, const char *, char *, size_t);
 } wifi_transfer_cfg_t;
+#ifndef ESP_ERR_INVALID_SIZE
+#define ESP_ERR_INVALID_SIZE 6
+#endif
+static inline const char *app_settings_device_name(void) { return "mogo"; }
 typedef struct {wifi_transfer_mode_t mode;wifi_transfer_state_t state;uint32_t session_id;bool wifi_configured,network_ready,network_only;char ssid[33],wifi_ssid[33],url[64],cur_name[241];unsigned sta_count,done_count,changed_count;size_t cur_bytes,cur_total;int last_error;} wifi_transfer_status_t;
 #define WIFI_TRANSFER_PASSWORD "mogo1234"
 static wifi_transfer_status_t test_status;
@@ -209,12 +217,19 @@ static inline int wifi_transfer_forget_saved_wifi(const char *ssid) {
 }
 
 static inline int book_progress_forget(const char* path) {(void)path;return ESP_OK;}
-static esp_err_t test_progress_move_error;
-static unsigned test_progress_moves;
-static inline esp_err_t book_progress_move_path(const char *old_path, const char *new_path) {
-    (void)old_path; (void)new_path;
-    ++test_progress_moves;
-    return test_progress_move_error;
+static esp_err_t test_book_move_error, test_book_recover_error;
+static unsigned test_book_moves, test_book_recovers;
+static inline esp_err_t book_bookmark_store_relocate(const char*a,const char*b,uint32_t n){(void)a;(void)b;(void)n;return ESP_OK;}
+static inline esp_err_t book_move_recover(const char *root, esp_err_t (*extra)(const char *, const char *, uint32_t)) {
+    assert(!strcmp(root, "/sdcard") && extra == book_bookmark_store_relocate);
+    ++test_book_recovers;
+    return test_book_recover_error;
+}
+static inline esp_err_t book_move_path(const char *root, const char *old_path, const char *new_path,
+                                       esp_err_t (*extra)(const char *, const char *, uint32_t)) {
+    assert(!strcmp(root, "/sdcard") && strcmp(old_path, new_path) && extra == book_bookmark_store_relocate);
+    ++test_book_moves;
+    return test_book_move_error;
 }
 
 static char test_signature[96];

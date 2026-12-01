@@ -48,6 +48,8 @@ static void observe(int x,int y,int px,const char *s,enum EpdFontFlags align){
     int left=x-(align==EPD_DRAW_ALIGN_CENTER?w/2:align==EPD_DRAW_ALIGN_RIGHT?w:0);
     if(group_px<0)group_px=px;
     if(group_px>0)assert(group_px==px);
+    if (!(px>=14 && left>=last_right+4 && left+w<=648))
+        fprintf(stderr,"label=%s y=%d px=%d left=%d right=%d previous=%d\\n",s,y,px,left,left+w,last_right);
     assert(px>=14 && left>=last_right+4 && left+w<=648);
     if(expect_suffix && align==EPD_DRAW_ALIGN_RIGHT){
         size_t n=strlen(s),m=strlen(expect_suffix);assert(n>m && !strcmp(s+n-m,expect_suffix));

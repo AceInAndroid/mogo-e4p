@@ -119,7 +119,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
 <aside class="sidebar">
   <a class="brand" href="#files"><svg aria-hidden="true"><use href="#icon-book-open"/></svg><span>mogo<span class="brand-note">WiFi 传书</span></span></a>
   <div class="device"><div class="device-top"><svg aria-hidden="true"><use href="#icon-tablet"/></svg><span>我的墨水屏</span><span class="signal" id="deviceSignal"></span></div><span class="device-sub" id="deviceAddress">正在连接…</span></div>
-  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a><a href="#logs" data-view="logs"><svg aria-hidden="true"><use href="#icon-file-text"/></svg>系统日志</a></nav>
+  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a><a href="#logs" data-view="logs"><svg aria-hidden="true"><use href="#icon-file-text"/></svg>系统日志</a><a href="#tts" data-view="tts">AI 听书</a><a href="#ai" data-view="ai">AI 阅读助手</a></nav>
   <div class="sidebar-bottom"><div class="storage-title"><svg aria-hidden="true"><use href="#icon-hard-drive"/></svg><span>TF 卡存储</span></div><p id="storage" role="status">正在读取设备状态…</p><p class="meta">保持墨水屏停留在传输页面</p></div>
 </aside>
 <main>
@@ -160,6 +160,8 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
   <div id="wallpaper-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>你的下一张锁屏</h2><p>684 × 1216 像素<br>JPG、PNG 及浏览器支持的图片</p><button id="chooseWallpaper" class="primary"><svg aria-hidden="true"><use href="#icon-image-plus"/></svg>选择图片</button><input id="wallpaperFile" type="file" accept="image/*" aria-label="选择锁屏图片" hidden></section><section id="wallpaperTool" class="wallpaper-tool" aria-label="锁屏裁剪"><canvas id="cropPreview" width="342" height="608" tabindex="0" aria-label="684 × 1216 锁屏裁剪预览，方向键移动图片"></canvas><div class="crop-controls"><label for="cropZoom">缩放图片</label><input id="cropZoom" type="range" min="1" max="3" step="0.01" value="1"><button id="cropReset" class="secondary"><svg aria-hidden="true"><use href="#icon-rotate-ccw"/></svg>居中重置</button><button id="wallpaperSend" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>设为锁屏</button><p id="wallpaperResult" role="status">请先选择图片</p></div></section></div></div>
   <div id="signature-view" class="view" hidden><div class="settings-layout"><section id="signatureSettings" class="settings-intro"><h2>状态栏签名</h2><p>在墨水屏顶部居中显示。<br>保存后重启仍会保留，留空保存即可隐藏。</p><label class="field-label" for="signatureText">签名内容</label><input id="signatureText" type="text" maxlength="95" placeholder="写下你的签名" aria-describedby="signatureLimit" disabled><p class="meta" id="signatureLimit">最多 95 字节，约 31 个汉字</p><button id="signatureSave" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>保存签名</button><p id="signatureResult" class="result" role="status">正在读取签名…</p><button id="signatureRetry" class="secondary" hidden>重试读取签名</button></section><section class="reader-preview" aria-label="墨水屏签名效果示意"><div class="reader-screen"><div class="reader-top"><span>mogo</span><span id="signaturePreview"></span><svg aria-hidden="true"><use href="#icon-battery-full"/></svg></div><div class="reader-body"><h2>从百草园到三味书屋</h2><p>我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年，其中似乎确凿只有一些野草；但那时却是我的乐园。</p><p>不必说碧绿的菜畦，光滑的石井栏，高大的皂荚树，紫红的桑椹；也不必说鸣蝉在树叶里长吟，肥胖的黄蜂伏在菜花上……</p></div><div class="reader-footer">朝花夕拾<span>签名效果示意</span></div></div></section></div></div>
   <div id="logs-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>系统日志下载</h2><p>记录异常重启、欠载降频、刷屏异常与字体切换失败等诊断信息，方便导出分析问题原因。</p><div class="logs-actions"><button id="logsDownload" class="primary" disabled><svg aria-hidden="true"><use href="#icon-download"/></svg>下载系统日志</button><button id="logsRefresh" class="secondary"><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg>刷新状态</button></div><p id="logsResult" class="result" role="status">正在读取系统日志状态…</p></section><section class="logs-card" aria-label="系统日志状态"><h2 id="logsStatus">正在读取状态…</h2><p id="logsMeta" class="meta"></p><ul id="logsFiles" class="logs-files" aria-label="系统日志文件"></ul><p class="logs-hint">可在墨水屏「设置 → 电源管理 → 日志调试」中开启或清空系统日志。日志仅保存在本地 TF 卡，不会自动上传。</p></section></div></div>
+  <div id="tts-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>AI 听书接口</h2><p>连接墨水屏热点后填写兼容语音接口的 HTTPS 地址。使用听书时，设备会将正在朗读的句子发给该接口。</p><form id="ttsForm" autocomplete="off"><label class="field-label" for="ttsUrl">接口地址</label><input id="ttsUrl" type="url" placeholder="https://…" maxlength="224" required><label class="field-label" for="ttsKey">API Key</label><input id="ttsKey" type="password" autocomplete="new-password" maxlength="256"><label class="field-label" for="ttsModel">模型</label><input id="ttsModel" value="tts-1" maxlength="64" required><label class="field-label" for="ttsVoice">默认音色</label><input id="ttsVoice" value="alloy" maxlength="32" required><p><button id="ttsSave" type="submit" class="primary">保存接口配置</button></p><p id="ttsResult" role="status"></p></form></section></div></div>
+  <div id="ai-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>AI 阅读助手接口</h2><p>连接墨水屏热点后填写兼容 OpenAI <code>/v1/chat/completions</code> 的 HTTPS 接口地址。问书时设备仅发送当前页或选区文本。</p><form id="aiForm" autocomplete="off"><label class="field-label" for="aiUrl">接口地址</label><input id="aiUrl" type="url" placeholder="https://api.openai.com/v1" maxlength="224" required><label class="field-label" for="aiKey">API Key</label><input id="aiKey" type="password" autocomplete="new-password" maxlength="256"><label class="field-label" for="aiModel">模型</label><input id="aiModel" value="gpt-4o-mini" maxlength="64" required><p><button id="aiSave" type="submit" class="primary">保存接口配置</button></p><p id="aiResult" role="status"></p></form></section></div></div>
   <footer class="page-footer"><span>mogo / 让阅读回到阅读</span><span>本地 WiFi 传输</span></footer>
 </main>
 <dialog id="editor"><form id="editorForm"><div class="dialog-heading"><h2 id="editorTitle"></h2><button id="editorClose" type="button" class="icon-button" aria-label="关闭" title="关闭"><svg aria-hidden="true"><use href="#icon-x"/></svg></button></div><p id="editorDescription"></p><label id="editorLabel" for="editorName">名称</label><input id="editorName" type="text"><p id="editorNameBudget" class="result" aria-live="polite" hidden></p><p id="editorError" class="danger" role="alert"></p><div class="dialog-actions"><button id="editorCancel" class="secondary" type="button">取消</button><button id="editorConfirm" class="primary" type="submit">保存</button></div></form></dialog>
@@ -994,15 +996,41 @@ function downloadLogs() {
   $('logsResult').textContent=tr('开始下载 mogo-syslog.log');
 }
 function route() {
-  const view=['files','wallpaper','signature','logs'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
+  const view=['files','wallpaper','signature','logs','tts'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
   document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!==view+'-view');
   document.querySelectorAll('[data-view]').forEach(el=>{ el.classList.toggle('active',el.dataset.view===view); if(el.dataset.view===view) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current'); });
   $('mobile-upload').hidden=view!=='files';
-  $('pageTitle').textContent={files:tr('文件传输'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名'),logs:tr('系统日志')}[view];
-  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。'),logs:tr('导出本地诊断日志，帮助定位重启、刷屏与字体异常。')}[view];
+  $('pageTitle').textContent={files:tr('文件传输'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名'),logs:tr('系统日志'),tts:tr('AI 听书'),ai:tr('AI 阅读助手')}[view];
+  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。'),logs:tr('导出本地诊断日志，帮助定位重启、刷屏与字体异常。'),tts:tr('管理听书服务地址、模型和音色。'),ai:tr('管理 AI 阅读助手接口地址与模型。')}[view];
   if(view==='logs') loadLogs();
   window.scrollTo(0,0);
 }
+$('aiForm').onsubmit=async event=>{
+  event.preventDefault();
+  const key=$('aiKey'), button=$('aiSave'), result=$('aiResult');
+  if(button.disabled) return;
+  button.disabled=true;
+  result.textContent=tr('正在保存…');
+  try {
+    const response=await fetch('/ai',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({base_url:$('aiUrl').value,api_key:key.value,model:$('aiModel').value})});
+    result.textContent=response.ok?tr('已保存接口配置'):response.status===403?tr('请连接墨水屏热点后再保存'):tr('保存失败，请检查配置');
+  } catch {result.textContent=tr('保存失败，请重试');}
+  finally {key.value='';button.disabled=false;}
+};
+$('ttsForm').onsubmit=async event=>{
+  event.preventDefault();
+  const key=$('ttsKey'), button=$('ttsSave'), result=$('ttsResult');
+  if(button.disabled) return;
+  button.disabled=true;
+  result.textContent=tr('正在保存…');
+  try {
+    const response=await fetch('/tts',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({base_url:$('ttsUrl').value,api_key:key.value,model:$('ttsModel').value,voice:$('ttsVoice').value})});
+    result.textContent=response.ok?tr('已保存接口配置'):response.status===403?tr('请连接墨水屏热点后再保存'):tr('保存失败，请检查配置');
+  } catch {result.textContent=tr('保存失败，请重试');}
+  finally {key.value='';button.disabled=false;}
+};
 $('editorName').oninput=updateEditorNameBudget;
 $('editorForm').onsubmit=event=>{ event.preventDefault(); return submitEditor(); };
 $('editorClose').onclick=$('editorCancel').onclick=()=>{ if(!busy) $('editor').close(); };

@@ -30,6 +30,8 @@ def unit():
     fixture = (ROOT / "tools/bluetooth_ui_host_test.c").read_text()
     mocks, tests = fixture.split("// PRODUCTION_CONTROLLER\n")
     code += '\n#include "memory_peak.h"\n'
+    code += re.search(r"^#define TTS_HEADSETS_MAX [0-9]+$",
+                      (ROOT / "main/services/tts_service.h").read_text(), re.M).group() + "\n"
     code += mocks
     code += re.sub(r'^#include[^\n]*\n', '', (ROOT / 'main/apps/settings_bluetooth.c').read_text(), flags=re.M)
     settings = ROOT / 'main/apps/app_device_settings.c'
