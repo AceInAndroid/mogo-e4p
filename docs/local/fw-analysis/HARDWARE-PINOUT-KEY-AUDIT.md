@@ -66,7 +66,7 @@ mogo `IO_*` 编号 = IOE bit index（P1x → 8+x），与原厂 `EPD_IO_*` 完�
 | 0x6B | CX25601N 充电 | `CX25601N_ADDR=0x6B` | ✅ |
 | 0x51 | PCF8563 RTC | `PCF8563_ADDR=0x51` | ✅ |
 | 0x3C | GC2145 SCCB 探针 | 无 | 原厂独有 |
-| 0x2A | （无此设备） | CW32 PMU 探测——**S3 原板遗留**，S31 镜像共享探测，日志 `PMU / CW32 0x2A not ready` 属预期 | mogo 历史 |
+| 0x2A | （无此设备） | **S31 实际不探测**：`device_power` 仅编译 metalio shim（CMakeLists 只含 `device_power_metalio.c`，只挂 BQ/CX/RTC 且返回 ESP_OK）；`PMU_I2C_ADDR=0x2A` 是 `pmu_protocol.h` 遗留枚举（被 ui_nav/app_main/app_device_settings 作协议常量引用），`board_init.c` 的 `PMU / CW32 0x2A not ready` 为遗留文案，正常不打印 | mogo 历史 |
 
 ## 4. 键值规范（物理键 → 逻辑键 → 事件语义）
 
@@ -84,11 +84,11 @@ mogo `IO_*` 编号 = IOE bit index（P1x → 8+x），与原厂 `EPD_IO_*` 完�
 
 | 物理键 | 位置 | 原厂语义 | mogo 语义 |
 |---|---|---|---|
-| 音量+ | TCA P10 低有效 | `InputKeyVolumeUp`：50ms 轮询 + 30µs×1000=30ms 去抖；500ms 长按（`BOARD_BOOT_LONG_PRESS_MS`）；单击/双击合并（`CONFIG_BUTTON_SHORT_PRESS_TIME_MS`） | 阅读模式 30ms 轮询边沿（`READER_VOLUME_POLL_MS`）→ 翻页（支持 `volume_reverse`）；`KEY_DEBOUNCE_MS=30` 同值 |
+| 音量+ | TCA P10 低有效 | `InputKeyVolumeUp`：50ms 轮询 + 30000µs=30ms 去抖；500ms 长按（`BOARD_BOOT_LONG_PRESS_MS`）；单击/双击合并（`CONFIG_BUTTON_SHORT_PRESS_TIME_MS`）；音量动作=±10 档 + Max/Min/Mute → `SetOutputVolume`（binding_dispatch.cc） | 阅读模式 30ms 轮询边沿（`READER_VOLUME_POLL_MS`）→ 翻页（支持 `volume_reverse`）；`KEY_DEBOUNCE_MS=30` 同值 |
 | 音量- | TCA P11 低有效 | 同上 `InputKeyVolumeDown` | 同上（dir 相反） |
-| 电源键 | TCA P17 低有效 | **长按 3000ms → 关机脉冲**（`BOARD_POWER_LONG_PRESS_MS`）；单击=亮/灭屏事件 | **长按 1000ms（`KEY_LONG_MS`）→ 锁屏**（阅读正文可配为翻页 `reader_power_lock`）；短按 `KEY_SHORT` → 正常锁屏；**关机仅经菜单 APP_SLEEP_OFF**：P13 脉冲列 15 次×高低各 100ms |
+| 电源键 | TCA P17 低有效 | **长按 3000ms → 关机脉冲请求**（`BOARD_POWER_LONG_PRESS_MS`）；单击 `InputTakePowerClick` → Power Click 绑定分发（`input_dispatch.cc`），待机画面中单击=唤醒退出（`power_policy_standby_lp.cc`） | **长按 1000ms（`KEY_LONG_MS`）→ 锁屏**（阅读正文可配为翻页 `reader_power_lock`）；短按 `KEY_SHORT` → 正常锁屏；**关机仅经菜单/关机风格（APP_SLEEP_OFF）**：P13 脉冲列 15 次×高低各 100ms，按 train 反复打，打满仍不掉电则 `esp_deep_sleep_start()` 兜底（device_power_metalio.c:1663–1681） |
 | BOOT/上键 | GPIO61（上拉） | BOOT 键，GPIO 中断，500ms 长按阈值 | `board_read_up_key()` 按需配置、轮询去抖；长按 `UP_KEY_LONG_MS=1000` → 上移 |
-| BLE 翻页器 | NimBLE central | （原厂此路径未见实现） | HID 特殊键（ENTER/方向/PGUP/PGDN…）+ 可打印字符，`ble_pt_pop_key`（已量产，见 HARDWARE-INTERFACES） |
+| BLE 翻页器 | NimBLE central | 原厂有完整实现：`boards/common/bluetooth/ble_page_turner.cc`（1661 行，NimBLE 扫描/连接/事件队列，设置页 pager 标签），按键档案 4 款：`free2_buttons.h` / `free3r_buttons.h` / `smart1e_buttons.h` / `hbtr_gesture_buttons.h`（HID Report Reference 解析） | 独立实现的生产组件：bond ≤4、每台学 4 键，HID 特殊键（ENTER/方向/PGUP/PGDN…）+ 可打印字符，`ble_pt_pop_key`（见 HARDWARE-INTERFACES）；角色相同，代码不同源 |
 
 ✅ 共享规范：去抖 30ms 同值；关机脉冲 `PWR_PULSE_COUNT=15`、`PWR_PULSE_INTERVAL_MS=100` 逐字一致（原厂 config.h ↔ mogo device_power_metalio.c）。
 ⚠️ 语义差异：**电源键长按**——原厂=关机（3s），mogo=锁屏（1s）。属产品决策，mogo 若保持现行为不需改动；Phase 4 若加"长按关机"入口须注意 1s 锁屏阈值先行抢占。
@@ -106,8 +106,8 @@ mogo `IO_*` 编号 = IOE bit index（P1x → 8+x），与原厂 `EPD_IO_*` 完�
 | 放电马达脉冲 | 3000ms | bt_power_reset 场景 mogo 由 Phase 4 落地（见协议文档） | ✅ |
 | BT 复位断电 | 3000ms | 同上 | ✅ |
 | 关机脉冲 | 15×100ms | 同值 | ✅ |
-| 浅睡唤醒 | — | GPIO 唤醒=IOE INT（EXT 级真深睡改 EXT1 由 sleep.c 实现），`board_ioe_sleep/wake` 收口 | mogo 更完整（深睡/脉冲断电分层） |
-| 待机策略 | 无操作 5min→浅睡待机；待机累计 1800s（档 1800/3600/10800/86400）→自动关机 | 锁屏 10min→真深睡（EXT1 电源键短按回检查点）；主动关机走脉冲 | 体系不同，见 §6 |
+| 浅睡唤醒 | — | 浅睡 `app_s31_light_sleep_start`，唤醒源=`gpio_wakeup_enable(BOARD_IOE_INT, LOW)`+timer+SC7A20H INT1（同线 GPIO2）；`board_ioe_sleep/wake` 收口 | mogo 自有体系 |
+| 待机/关机分层 | 无操作 5min→浅睡待机；待机累计 1800s（档 1800/3600/10800/86400）→自动关机 | 关机风格可配：light-only=纯浅睡无截止；full off=锁屏图后立即脉冲断电；其余=10 分钟深档升级脉冲断电；脉冲打满不掉电→`esp_deep_sleep_start()` 兜底；脉冲断电后**长按**开机（sleep.c 头注 2026-11-02 修订） | 体系不同，见 §6 |
 | CPU 频率 | 动态 idle 320/240/160 | `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y` 固定 320 | 见 §6 |
 | 充电档位 | {500,1000,1500} 默认 1000 | 合法 {1000,1500} 默认 1A（`charge_current_valid`），VREG 4400mV | 见 §6 |
 | 满电判定 | 4300mV（退出 4280） | `BATT_FULL_MV=4360` 涓流判满 + 300s 近零电流确认 + 自校准日志体系 | 见 §6 |
@@ -124,12 +124,12 @@ mogo `IO_*` 编号 = IOE bit index（P1x → 8+x），与原厂 `EPD_IO_*` 完�
 
 | # | 项 | 原厂 | mogo | 定性 |
 |---|---|---|---|---|
-| 1 | 电源键长按 | 3s→关机 | 1s→锁屏（关机仅菜单路径） | 产品决策；Phase 4 加电源入口时注意阈值抢占顺序 |
+| 1 | 电源键长按 | 3s→关机脉冲 | 1s→锁屏（关机仅菜单/关机风格路径） | 产品决策；Phase 4 加电源入口时注意阈值抢占顺序 |
 | 2 | 前光 PWM 上限 | 10% | 15% | 产品标定差异，mogo 更亮 |
 | 3 | VCOM 标定窗口 | 1000–3000mV | 500–2500mV | 标定窗口不同；mogo 出厂页为唯一写入口（冻结红线不变） |
 | 4 | 充电电流档位 | 500/1000/1500 | 1000/1500 | mogo 有意收窄（CX25601N 同芯片） |
 | 5 | 满电阈值 | 4300（回滞 4280） | 4360 + 300s 电流确认 | mogo 自校准体系；勿混用两套判定 |
-| 6 | CPU 调频 | 空闲 160/240/320 动态 | 恒 320MHz | mogo 未做 idle 调频；功耗优化候选项 |
+| 6 | CPU 调频 | 空闲 160/240/320 动态 | 恒 320MHz（浅睡内 CPU 保持策略见 s31_sleep_compat） | mogo 未做 idle 调频；功耗优化候选项 |
 | 7 | Wi-Fi 发射功率 | 上限 12dBm | 默认 | mogo 可加 `BOARD_WIFI_MAX_TX_POWER` 等价配置 |
 | 8 | RTC INT（P16） | 原厂事件驱动（低=有事件） | 位已在输入掩码，时基 I2C 轮询 | mogo 未消费；做闹钟/唤醒功能时 P16 已可用 |
 | 9 | 相机（GPIO46/54–57, SCCB 0x3C） | 有 | 无 | 原厂独有；P05 电源位 mogo 已保留 |
