@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mogo_cloud
+      POSTGRES_USER: mogo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-db-password}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mogo -d mogo_cloud"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mogo-cloud:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DB_DRIVER: "postgres"
+      DB_DSN: "postgres://mogo:${POSTGRES_PASSWORD:-change-me-db-password}@postgres:5432/mogo_cloud?sslmode=disable"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>= 16 chars)}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      DEV_MODE: ${DEV_MODE:-false}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      R2_REGION: ${R2_REGION:-auto}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_PUBLIC_DOMAIN: ${R2_PUBLIC_DOMAIN:-}
+      OTA_DEFAULT_VERSION: ${OTA_DEFAULT_VERSION:-}
+      OTA_DEFAULT_URL: ${OTA_DEFAULT_URL:-}
+      OTA_DEFAULT_SHA256: ${OTA_DEFAULT_SHA256:-}
+      OTA_DEFAULT_SIZE: ${OTA_DEFAULT_SIZE:-0}
+      OTA_DEFAULT_NOTES: ${OTA_DEFAULT_NOTES:-}
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  pg_data:

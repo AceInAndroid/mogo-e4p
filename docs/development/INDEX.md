@@ -25,6 +25,7 @@ This page owns navigation, authority and scope, not per-task summaries. Use the 
 - [日历锁屏](guides/CALENDAR.md)：两款样式、北京时间、离线数据、v38备份和生成许可。/ Two faces, Beijing time, offline data, v38 backup and asset generation.
 - [壁纸](guides/LOCK_STYLE_PICKER.md)：待机和关机壁纸、书籍封面、异步图片加载、TF双槽及取消边界。/ Standby and shutdown art, book covers, asynchronous images, SD dual slots and cancellation boundaries.
 - [CloudZao 传输](guides/CLOUDZAO_TRANSFER.md)：直连收件、发版接入配置与 TF 交还。/ Direct reception, release configuration and TF handoff.
+- [伴侣 App 开发规格](guides/COMPANION_APP.md)：Phase 4 iOS/Android 伴侣 App 开发计划、iOS 18 风格 UI/UX、模块划分、需求与双端/云端协议契约。/ Phase 4 companion app milestones, iOS-style UI/UX, client modules, requirements and wire contracts.
 - [组件与天气](guides/WEATHER.md)：首页布局、选城、网络生命周期与缓存。/ Home layout, city selection, networking and cache.
 - [迷你书库](guides/MINI_LIBRARY.md)：扇页选书、随机/最近模式、封面缓存与动画清理。/ Fan-deck selection, random/recent modes, cover caching and motion cleanup.
 - [阅读手账](guides/READING_JOURNAL.md)：当月逐日统计、日历、六图轮换与本机存储边界。/ Monthly daily records, calendar, six-scene rotation and local persistence limits.
